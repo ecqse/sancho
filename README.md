@@ -1,5 +1,7 @@
 # Sancho
 
+**中文** | [English](README.en.md)
+
 > 踏实可靠的本地 AI 桌面侍从 —— 名字取自《堂吉诃德》里的 Sancho Panza。
 
 Windows 桌面 AI 客户端（Electron）。**自带 API Key（BYOK）、数据只存本机、每一步出网都有账可查。**
@@ -20,7 +22,7 @@ Windows 桌面 AI 客户端（Electron）。**自带 API Key（BYOK）、数据�
 
 ## 安装
 
-从 [Releases](../../releases) 下载（若暂无 Release，按下方「从源码运行」）：
+从 [Releases](https://github.com/ecqse/sancho/releases) 下载：
 
 - **便携版** `Sancho-x.y.z-portable.exe`：免安装单文件，双击即用
 - **安装包** `Sancho-x.y.z-setup.exe`：可选安装目录、当前用户安装、带卸载器

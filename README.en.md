@@ -1,0 +1,87 @@
+# Sancho
+
+[中文](README.md) | **English**
+
+> Your dependable local AI desktop squire — named after Sancho Panza from *Don Quixote*.
+
+A Windows desktop AI client (Electron). **Bring your own API key (BYOK), all data stays on your machine, and every outbound network request is logged and inspectable.**
+Speaks three protocols — **OpenAI-compatible / Anthropic / Gemini** — so DashScope (Qwen), DeepSeek, Moonshot, Ollama, Claude, Gemini and more all plug right in.
+
+## Features
+
+- 💬 **Chat**: streaming output, reasoning/thinking display, Markdown & code highlighting, multi-session history with in-session search, "continue generation" from where it stopped, stop anytime and keep what was generated
+- 🖼 **Images**: paste / drag & drop / attach (png / jpg / webp / gif, ≤8MB each, requires a vision-capable model), full-size viewer, copy message with images
+- 🛠 **Local tools**: the model can read files, search content, write files and run commands — every mutating action **pops a confirmation bar**, and file operations are locked inside the configured "workspace" (path-prefix + realpath double validation; symlinks blocked too)
+- 🔒 **Privacy engineering**:
+  - API keys encrypted at rest via the OS keychain (Windows DPAPI, bound to the current user)
+  - **Egress ledger**: every network request is accounted for (shape only, never content), inspectable anytime
+  - **Credential masking**: suspected keys in tool output / chat content are automatically redacted — never written to disk, never sent out
+  - Temporary sessions leave no trace; sensitive paths hard-denied; local-data overview with one-click cleanup
+- 📊 **Usage dashboard**: per-day / per-session token counts and estimated cost; editable price table with official-price sync
+- 🎨 Dark / light themes, greeting pool, IME-friendly Enter-to-send (Shift+Enter for newline)
+
+## Install
+
+Download from [Releases](https://github.com/ecqse/sancho/releases):
+
+- **Portable** `Sancho-x.y.z-portable.exe`: single file, no installation, double-click to run
+- **Installer** `Sancho-x.y.z-setup.exe`: choose install directory, per-user install, includes uninstaller
+
+> ⚠ **SmartScreen will warn on first run** ("Windows protected your PC"): this project has no code-signing certificate, so both artifacts trigger it.
+> Click "More info → Run anyway". If that bothers you, build from source yourself.
+
+## Quick start
+
+1. After launch, click **⚙ Settings** (bottom left) and fill in three fields:
+
+   | Field | Description | Example |
+   |---|---|---|
+   | Base URL | Service endpoint, usually ends with `/v1` | `https://api.deepseek.com/v1` |
+   | API Key | Your provider's key | `sk-...` |
+   | Model | Model ID; click "Fetch list" to pull available models | `deepseek-chat` |
+
+2. To let the model touch local files, also set a **workspace** (the security boundary for tools).
+3. Back in the chat area, just start talking. Enter sends, Shift+Enter adds a newline; while generating, "Send" becomes "Stop".
+
+## Run from source
+
+Requires Node.js 18+ (Windows):
+
+```powershell
+git clone https://github.com/ecqse/sancho.git
+cd sancho
+npm install
+npm start
+```
+
+```powershell
+npm test          # full unit suite (pure node + electron entries, one command)
+npm run e2e       # end-to-end (fresh profile, mock server, report)
+npm run dist      # build portable + NSIS installer → dist\
+```
+
+## Data & privacy
+
+- Sessions and settings live in `%APPDATA%\sancho\` (the legacy `%APPDATA%\mini-chat\` directory is migrated automatically on first launch; the old directory is kept as a backup)
+- **No server, no accounts, no telemetry**: chats go directly to the model provider you configured; nothing else leaves your machine
+- Images are stored externally by content hash (deduplicated), not stuffed into the session store
+- Keys are encrypted with the OS secure storage; if unavailable, you get an explicit warning — never a silent plaintext fallback
+
+## License
+
+**Source-available with commercial restrictions** (Sancho Source-Available License v1.0, full text in [LICENSE](LICENSE)):
+
+- ✅ **Free for personal use**: use, study, modify the source, and share non-commercially (keep the license, mark your changes)
+- ❌ **Commercial / organizational use requires a license**: internal deployment in an organization, integration into a product or service offered to others, or charging based on it — obtain a commercial license first (open an issue in this repository to talk)
+- ⚠ This is **not** an OSI-approved "open source" license (it contains commercial-use restrictions)
+
+## How this project is built
+
+All code in this project is written by AI; the project owner only sets requirements, picks the direction, and decides what to change and what to strengthen.
+
+## Known limitations
+
+- Windows only (no macOS / Linux plans for now)
+- **UI is currently Chinese-only** (an English UI is under consideration)
+- Only one generating request at a time
+- No code signing (see the SmartScreen note above)
