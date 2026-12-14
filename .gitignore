@@ -1,0 +1,62 @@
+node_modules/
+# e2e profile 一律不进仓库：里面是机器本地状态（Cache / GPUCache / leveldb / store.json）。
+# 原来只写了 `test/userdata-e2e*`，而两段式 e2e（图片外置、保存期限）各要**自己**一份 profile，
+# 新那份就露在 `git status` 里了（2026-09-19 批次 20 发现）。写成通配是因为这类目录只会随场景增加，
+# 漏一条的代价是某天把一个上百 MB 的 profile 连缓存二进制一起提交上去。
+test/userdata-*/
+# 2026-09-16 手工 npx electron . 留下的 profile 快照（含 Cache/GPUCache/leveldb 等机器二进制）。
+# 里面的 store.json 已核对过是**空库无凭证**（sessions 0 · apiKey 空 · 无 sk- 串），但 profile 本身不该进仓库。
+test/userdata-shot/
+# 根目录这份是历史残留（早期在仓库根直接 npx electron . 留下的），e2e 一律用 test\userdata-e2e
+/userdata-e2e/
+test/cherry-export/
+dist/
+*.log
+test/e2e-tool-test.txt
+
+# 临时诊断产物（AI 会话生成，勿提交）
+# ⚠ 上面那几条 `_*` 只挡「文件名以 _ 开头」的；`_scan/` 这个目录里的文件名不都带前缀（apps.txt / hang.js …），
+# 于是整目录会一直挂在 `git status` 里（2026-09-23 实测）。同一条政策：临时诊断产物不入仓库，目录留着（探针还能复跑）。
+_*.txt
+_*.js
+_*.ps1
+_*.log
+_*.err
+_*.json
+# 2026-10-18：漏了这一条 —— node tools/run-tests.js > test\_all.out 这类跑法每跑一次就在仓库根多一个未跟踪文件，_* 政策等于漏网。
+_*.out
+# 2026-10-26 补漏（同一条政策的第三、四次漏网）：截图 .png 与 markdown .md 不在上面的扩展名清单里，
+# 于是 test/_shot*-*.png（18 张对比截图）和 test/_tmp-check-codemap.md 一直挂在 git status 里。
+_*.png
+_*.md
+# diff_demo/：新旧版渲染对比的一次性产物（raw.txt / report_utf8.txt 那批），同属临时诊断产物。
+diff_demo/
+# 2026-12-11：gh_* 是 GitHub 仓库调研抓下来的原始 API 响应（dockerosx / reimsgo / hackintosh 那批
+# json/md），一次性参考资料，同属临时诊断产物政策。文件留在原位可查，不入仓库。
+gh_*.json
+gh_*.md
+# 删除审计账（清理动作的 jsonl 留痕）：机器本地记录，含被删文件名，不该进仓库。
+_deletion-log.jsonl
+store.backup-*.json
+_scan/
+
+# CPA 备考模块退役（2026-12 用户拍板「先去掉，有时间再做」）：
+# cpa/ 是题库与作答流水（用户数据，含教材衍生内容），留在盘上不进仓库；模块回来时直接续用。
+/cpa/
+test/test-cpa-grade.js
+# 商业模式分析（2026-12 内部复盘笔记，含获客/定价思路），不入公开仓库。
+docs/business-model-analysis.md
+# 内部开发文档（2026-12 首次公开前拍板：不随仓库公开，文件留在盘上开发照用）。
+# 公开克隆里没有这些文件：check-codemap / fix-codemap-lines / verify-commits 会明说 SKIP 并 exit 0，
+# run-tests 对 test-verify-commits-tool 打 SKIP（见各工具头部注释）。
+/HANDOFF.md
+/CODEMAP.md
+/CHANGELOG-batches.md
+/docs/
+
+# 探针归档批次：历史临时产物统一挪进 _scratch/（root/ = 原仓库根那批，test/ = 原 test/ 那批）。
+# 只挪不删（观察期后可清）；留在原位的五个是有主文件，勿挪：
+#   _deletion-log.js + _deletion-log.jsonl + _pre_hash.json（哈希链三件套，路径写死在脚本里）
+#   _old_table_repair.js（回滚参考）、test/_sim26.js（smooth-pace.js:61 注释引用）
+# _scan/ 不在归档范围：它是学习页的活资料库（build_library.py 生成链 + test-library 真讲义冒烟都指着它）。
+_scratch/

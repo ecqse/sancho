@@ -1,0 +1,2813 @@
+/* styles.css — Sancho 视觉体系
+   低饱和灰阶 + 大留白 + 圆角；唯一 accent（暖赭）只用于发送钮/焦点环/选中态
+   半径体系 4/8/12/16，阴影体系 sm/md/lg，全局复用 */
+:root,
+html[data-theme='light'] {
+  /* 主滚动条槽宽（唯一出处）：#messages 的滚动条宽 + 两列的左右补偿共用这一个数 ——
+     正文列被 scrollbar-gutter:stable 在**右侧**扣掉这一槽，左侧 padding 镜像让出同量，
+     880 栏才对**窗口**真居中；输入区（不滚动的 #composer）两侧补同样的量 ⇒ 同轴 + 居中。
+     （2026-12 两修：先修同轴——只补右时输入框比正文右偏槽宽一半；再修居中——
+     只补右时整列比窗口中线偏左 7px，用户打字时总想把框往右拽。）
+     改滚动条宽只改这里，各处自动跟上。 */
+  --msg-gutter: 14px;
+  /* 滚动条三态色（细线式重设计，见文件尾滚动条段）：静止低存在感 / 滚动中更淡 / 进滑轨显形 */
+  --sb-idle: rgba(38, 41, 46, 0.16);
+  --sb-scrolling: rgba(38, 41, 46, 0.08);
+  --sb-hover: rgba(38, 41, 46, 0.32);
+  --sb-active: rgba(38, 41, 46, 0.45);
+  --bg: #f5f6f8;
+  --float: rgba(255, 255, 255, 0.86);
+  /* 输入条/回底钮专用实底（2026-12「字会重叠」修复）：backdrop-filter 退役 ——
+     磨砂的模糊晕会越出圆角边界，把框外正文洇成双影（用户截图实锤）。
+     2026-12 用户再拍板「输入框的颜色跟背景保持一致」：值直接 = --bg（不再是预混白）。
+     仍是不透明实底 ⇒ 框下正文照样被干净盖住，只是框与页面同色、彻底融进背景。 */
+  --composer-bg: #f5f6f8;
+  --card: #ffffff;
+  --ink: #26292e;
+  --ink-soft: #3c4148; /* 长文正文色：比标题浅一档，标题/正文靠色差分层（学习视图用） */
+  --dim: #6e747d; /* 对比度达标：浅底上 ≥4.5:1 */
+  --hairline: #e6e8ec;
+  --hover: #eef0f3;
+  --active: #e4e7eb;
+  --accent: #8f6b4a; /* 唯一强调色：低饱和赭褐，只用于发送钮/焦点环（划选高亮走功能色 --selection-bg，不借 accent） */
+  --accent-hi: #a5825f; /* 聚焦线条用的高亮赭褐 */
+  --accent-soft: rgba(143, 107, 74, 0.12);
+  /* 划选高亮（2026-12「选中的时候这个蓝色也太丑了」）：柔蓝灰淡纱 ——
+     划选是功能色（与滚动条灰同族），macOS/Notion 验证过的「选中」直觉色；
+     20% 罩浅底 ≈ #cddbea，墨字原样保留，不像污渍也不像荧光笔。 */
+  --selection-bg: rgba(47, 111, 179, 0.20);
+  --selection-img-bg: rgba(47, 111, 179, 0.10); /* 图片上的选中罩更淡：图要看得清 */
+  --code-bg: #f1f3f5;
+  --danger: #c0392b;
+  --warn: #8a6512; /* 提示色（不是报错）：琥珀，浅底上对比度达标 */
+  /* 等宽栈补中文字体：拉丁走 Consolas，中文走雅黑/苹方，避免掉进宋体兜底 */
+  --font-mono: Consolas, 'Cascadia Code', 'SF Mono', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', monospace;
+  --danger-bg: rgba(192, 57, 43, 0.08);
+  --warn-bg: rgba(138, 101, 18, 0.08);
+  --radius-1: 4px;
+  --radius-2: 8px;
+  --radius-3: 12px;
+  --radius-4: 16px;
+  --shadow-sm: 0 1px 2px rgba(25, 30, 40, 0.05);
+  --shadow-md: 0 8px 24px rgba(25, 30, 40, 0.07);
+  --shadow-lg: 0 20px 60px rgba(25, 30, 40, 0.16);
+  --focus-ring: 0 0 0 3px rgba(143, 107, 74, 0.16);
+  /* 问候语逐字彩（2026-12 用户点名「一个字一个色」；随后「颜色有点淡」→ 整族加深加饱和一档）。
+     只给 .empty-state h1 .greet-ch 用（app.js 逐字包 span），别处不借 —— 唯一 accent 的规矩不动。 */
+  --greet-1: #7a5230; /* 深赭 */
+  --greet-2: #2e6b52; /* 深松绿 */
+  --greet-3: #3a5a80; /* 深黛蓝 */
+  --greet-4: #96482a; /* 深陶土 */
+  --greet-5: #5f4680; /* 深暮紫 */
+  --greet-6: #5c6b2a; /* 深橄榄 */
+  --font-sans: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Source Han Sans SC', 'Noto Sans SC', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --font-serif: 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
+}
+html[data-theme='dark'] {
+  /* 滚动条三态色（深色侧）：亮线压暗底，透明度比 light 高一档（暗底上低透明度看不见） */
+  --sb-idle: rgba(232, 234, 237, 0.18);
+  --sb-scrolling: rgba(232, 234, 237, 0.09);
+  --sb-hover: rgba(232, 234, 237, 0.34);
+  --sb-active: rgba(232, 234, 237, 0.48);
+  --bg: #17191c;
+  --float: rgba(30, 33, 38, 0.86);
+  --composer-bg: #17191c; /* = --bg（用户拍板与背景同色；理由见 light 侧） */
+  --card: #212429;
+  --ink: #e8eaed;
+  --ink-soft: #c9cdd2; /* 长文正文色：深色下比标题暗一档，同样靠色差分层 */
+  --dim: #8b9199;
+  --hairline: #2c3036;
+  --hover: #24282c;
+  --active: #2b3036;
+  --accent: #b58e6a;
+  --accent-hi: #c4a184;
+  --accent-soft: rgba(181, 142, 106, 0.14);
+  --selection-bg: rgba(122, 162, 204, 0.30); /* 柔蓝灰深色侧：罩暗底 ≈ 石板蓝，亮字原样（同滚动条纪律：透明度高一档） */
+  --selection-img-bg: rgba(122, 162, 204, 0.16);
+  --code-bg: #14161a;
+  --danger: #e07b6a;
+  --warn: #d9b26a;
+  --font-mono: Consolas, 'Cascadia Code', 'SF Mono', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', monospace;
+  --danger-bg: rgba(224, 123, 106, 0.1);
+  --warn-bg: rgba(217, 178, 106, 0.1);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 20px 60px rgba(0, 0, 0, 0.5);
+  --focus-ring: 0 0 0 3px rgba(181, 142, 106, 0.2);
+  /* 问候语逐字彩（深色侧）：同六色相提亮，深底对比度均 ≥4.5:1 */
+  --greet-1: #b58e6a;
+  --greet-2: #7fb39c;
+  --greet-3: #8aa8c8;
+  --greet-4: #c9906f;
+  --greet-5: #a995c4;
+  --greet-6: #a3ad72;
+}
+
+* { box-sizing: border-box; }
+/* display 类规则会覆盖 hidden 属性（如 #image-overlay 的 flex），必须显式兜底 */
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.7 var(--font-sans);
+  letter-spacing: 0.1px;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+/* 划选高亮：不用浏览器默认实心系统蓝（跟低饱和灰阶体系打架，用户真机截图实锤）。
+   柔蓝灰淡纱、字色保持 --ink 不强制反白（标题/正文/灰字的层次划选时不丢）。
+   图片是替换元素，选中罩直接盖在像素上 —— 单独更淡一档，既看得出「选中了」又看得清图。
+   输入框/代码块同样生效（Blink 的 ::selection 覆盖表单控件）。 */
+::selection { background: var(--selection-bg); color: var(--ink); }
+img::selection { background: var(--selection-img-bg); }
+/* 背景空气感：极淡双色径向光晕 + 2% 噪点 */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  /* 背景均匀化（用户原话「黑色背景看着有色差」）：撤掉两角径向光晕 —— 它们让左上/右下比中间亮一档，
+     同一块「黑」读出两种颜色。只留极淡噪点（去色带），底色 = 纯 --bg，与窗体 backgroundColor 完全一致。 */
+  background:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/><feColorMatrix type='saturate' values='0'/></filter><rect width='120' height='120' filter='url(%23n)' opacity='0.02'/></svg>");
+  opacity: 0.55;
+}
+html[data-theme='dark'] body::before { opacity: 0.35; }
+
+#app { position: relative; height: 100vh; z-index: 1; }
+
+/* ---------- 悬浮工具层 ---------- */
+#sidebar { position: absolute; inset: 0; pointer-events: none; z-index: 30; }
+#rail {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+}
+.rail-btn {
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  font-size: 17px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rail-btn:hover { color: var(--accent-hi); }
+/* 新对话：无填充，赭橙线条幽灵钮 */
+#new-chat { color: var(--accent); }
+#new-chat:hover { color: var(--accent-hi); }
+/* 统一点击反馈：按下沉 1px + 微透，松手弹回。
+   不用缩放（灰底按钮缩小会露出一圈环）、不用填色、不用投影 */
+.rail-btn:active,
+#send-btn:active:not(:disabled),
+#attach-btn:active,
+#composer-model:active,
+#composer-auto:active,
+.chip:active,
+.copy-btn:active,
+.msg-tools button:active,
+.rail-btn-small:active,
+#model-menu-list button:active,
+#model-picker-list button:active,
+dialog button:active,
+.session-menu button:active,
+.pricing-del:active,
+.pricing-up:active,
+.pricing-down:active,
+.pricing-add:active,
+#undo-btn:active,
+.dialog-close:active,
+.think-collapse:active,
+#scroll-bottom:active,
+.tool-confirm-actions button:active,
+.btn-allow-all:active,
+.tool-card-head:active,
+.msg-error-retry:active,
+.data-row.openable:active,
+.btn-primary:active {
+  transform: translateY(1px);
+  opacity: 0.7;
+}
+.rail-btn, #send-btn, #attach-btn, #composer-model, #composer-auto, .chip, .copy-btn,
+.msg-tools button, .rail-btn-small,
+#model-menu-list button, #model-picker-list button,
+dialog button, .session-menu button,
+.pricing-del, .pricing-up, .pricing-down, .pricing-add, #undo-btn, .dialog-close,
+#scroll-bottom, .tool-confirm-actions button, .btn-allow-all, .msg-error-retry, .btn-primary,
+.tool-card-head,
+.data-row.openable {
+  transition: transform 90ms ease-out, opacity 90ms ease-out, background-color 120ms ease-out, color 120ms ease-out;
+}
+/* 主题切换：图标旋转交叉 */
+#theme-toggle { transition: transform 200ms ease-out, background-color 120ms ease-out, color 120ms ease-out, opacity 90ms ease-out; }
+#theme-toggle:active { transform: rotate(90deg) translateY(1px); }
+.rail-spacer { display: none; }
+
+#session-panel {
+  position: absolute;
+  left: 62px;
+  top: 14px;
+  bottom: 100px;
+  width: 250px;
+  /* 可拖宽（用户原话「搜索框不能拉伸吗，部分文字被隐藏了看不见」）：右下角原生 resize 手柄，
+     横向 220–480px。overflow 已是 hidden（resize 生效的前提），不另改布局。 */
+  resize: horizontal;
+  min-width: 220px;
+  max-width: 480px;
+  pointer-events: auto;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-4);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* 抽屉动效：展开 180ms 滑入，收起 120ms（visibility 延迟切换保证可点性同步） */
+#session-panel {
+  transition: opacity 180ms ease-out, transform 180ms ease-out, visibility 0s linear 0s;
+}
+body.rail-only #session-panel {
+  display: flex;
+  opacity: 0;
+  transform: translateX(-10px);
+  visibility: hidden;
+  transition: opacity 120ms ease-in, transform 120ms ease-in, visibility 0s linear 120ms;
+}
+#session-search-wrap {
+  padding: 8px 8px 4px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  gap: 6px;
+}
+#session-search {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+  outline: none;
+}
+#session-search:focus {
+  border-color: var(--dim);
+}
+.rail-btn-small {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rail-btn-small:hover {
+  color: var(--ink);
+}
+#session-list { flex: 1; overflow-y: auto; padding: 10px 8px; }
+.session-item {
+  position: relative;
+  padding: 9px 32px 9px 12px;
+  border-radius: var(--radius-2);
+  cursor: pointer;
+  /* 2026-12 用户原话「对话搜索框还是看不到全文」：单行截断改两行 clamp ——
+     长标题至少露出两倍信息，悬浮 title 仍给全文（sidebar.js 那份没动）。
+     徽标/⋯/运行点都是行内或绝对定位子节点，clamp 的 -webkit-box 不影响它们。 */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  color: var(--ink);
+  font-size: 14px;
+  margin-bottom: 2px;
+  transition: color 120ms ease-out;
+}
+.session-item:hover { color: var(--accent); }
+.session-item.active { color: var(--accent); font-weight: 600; }
+.session-item .menu-btn {
+  position: absolute;
+  right: 4px;
+  top: 8px; /* 两行 clamp 后条目高度不定：钉在第一行右侧，不再垂直居中（居中会漂到两行中间） */
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  border-radius: var(--radius-2);
+  padding: 2px 7px;
+  display: none;
+}
+.session-item:hover .menu-btn { display: block; }
+.session-item .menu-btn:hover { color: var(--ink); }
+.session-menu {
+  position: fixed;
+  z-index: 60;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  padding: 5px;
+  box-shadow: var(--shadow-sm);
+  animation: pop-in 150ms ease-out;
+  transform-origin: top right;
+}
+.session-menu.closing {
+  animation: pop-out 120ms ease-in forwards;
+}
+@keyframes pop-out {
+  to { opacity: 0; transform: scale(0.96); }
+}
+.session-menu button {
+  display: block;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  padding: 7px 16px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-2);
+  font-size: 14px;
+}
+.session-menu button:hover { background: var(--hover); }
+.session-menu button.danger { color: var(--danger); }
+
+/* ---------- 轮次容器 ----------
+   2026-12：轮次折叠功能整体退役（「收起对话」钮连功能一起删，逐轮目录行 .round-line 一并移除）——
+   历史默认全展开，问题目录（Ctrl+F）仍负责「忘了问过什么」那件事。 */
+.round { position: relative; }
+
+/* ---------- 长会话容器化（2026-12-07 掉帧第二线，用户「软件用着掉帧」）----------
+   批次 33 把「建」省掉后剩下的下界是**一次整页布局**（perf-probe：240 轮只搬不建 176.8ms）。
+   content-visibility:auto 让屏外 .msg-wrap 子树跳过布局/绘制，contain-intrinsic-size 的
+   `auto <est>` 记住见过的真实高度、没见过的用估值占位。探针实锤（_scratch/cv-probe.js，240 轮）：
+   冷建 268→165ms、只搬 353→7ms、热切 130→9ms；流式每帧 0.1ms、Ctrl+F 可搜屏外、跳转落点精确。
+   ⚠ 估值 420px 不是拍的：cv-probe 量得真实轮高中位 812px（每轮 user+ai 两个 wrap），
+   160px 的拍脑袋值让总高漂 57%（滚动条拇指虚大、上滚位置漂），406px 校准后漂 2%。
+   420 对短轮会话略偏大（总高估高），但「auto」记忆会在滚过之后逐轮收敛到真值。
+   ⚠ 配套纪律（改这里前先读）：
+   ① cv:auto 自带 layout/style/paint 包含 ⇒ .msg-wrap 成为内部 absolute/fixed 后代的包含块。
+      仓里 fixed 浮层（ctx-menu/migration-notice/boot-fail）都挂 body，不在 wrap 内，不受影响；
+      往气泡里加 fixed 元素前必须想起这条。
+   ② 屏外子树不布局 ⇒ 跨多轮的**缓动**跳转会在滚动途中因估值→真值替换而漂靶
+      （cv-probe jumpCal 实锤 1690px 偏差）。smoothScrollToNode 已改「先钉靶再短缓动」，
+      别在长距离上用 smoothScrollTo 缓动到某个 rect 算出来的绝对位置。
+   ③ 思考 summary 的 margin-left:-10px 探出 wrap 左缘，paint 包含会剪掉那 10px 胶囊边 ——
+      已修：details 垫 padding-left:10px + summary -10px 抵消（见 .thinking-details 注释）。
+   ④ **open 思考块必须豁免 cv**（cv-verify 对照实验实锤，2026-12-07）：wrap 顶滚出视口后
+      （长思考吸顶阅读正是这个形状），cv:auto 把整个 wrap 子树跳过命中/绘制 —— 吸顶 summary
+      的 rect 还在（getBoundingClientRect 报 52px）但 elementFromPoint 三点全命不中、
+      命中栈里连 msg-bubble/details 都没有；自然位（wrap 顶在屏内）同样命不中，
+      豁免 cv 后立刻命中 ⇒ 不是 sticky 的锅，是 cv 相关性判定与「祖先盒出屏但 sticky 后代
+      仍该可见」的组合 bug。豁免只影响**正展开思考**的那一两个 wrap（罕见且通常在读），
+      性能收益不受损。别把这条豁免删了「优化」—— 删了就是吸顶胶囊点不动。 */
+.msg-wrap { content-visibility: auto; contain-intrinsic-size: auto none auto 420px; }
+.msg-wrap:has(.thinking-details[open]) { content-visibility: visible; }
+/* ⑤ **最后一轮必须豁免 cv**（2026-12 用户报「输入完界面纯白」「输出完了才跳回」，blank-probe 实锤）：
+   发送/流式/收尾都发生在最后一轮，而它刚建出来时 cv 只有 420px 占位高 —— 「底部」是估值撑的
+   假底：发送瞬间视口被钉到假底落在空白区（白屏 ~1.5s）；收尾时 scrollHeight 读数与滚动钳制区
+   在占位态下不一致（探针实锤 want 3428 → got 2570，同帧迭代/跨帧重试都逼不出真高）。
+   豁免后最后一轮高度恒真，scrollHeight 含真高，落底一次到位。性能不受损：豁免的只有 1 轮
+   （用户正在看/正在生成的那轮），前面几百轮照旧跳过。别删这条「优化」—— 删了就是白屏回归。 */
+/* 「.round 兄弟里的最后一个」而非 :last-child（2026-12 白屏回归修，blank5-probe 实锤）：
+   sb.js 自绘滚动条把 .sb-bar（div）append 进 #messages 末尾，:last-child 从此匹配不到任何
+   .round —— 本豁免整体失效，末轮 cv:auto 占位 420px 撑出假底：follow=true 钉底/收尾钳制都落在
+   估值空白区（视口 visText=0，真内容在上方几千 px），正是用户「输出完界面空白，滚下鼠标才出内容」。
+   :nth-last-child(1 of .round) 只在 .round 里数倒数（Chromium 111+），sb-bar/日期分隔条
+   等非 round 兄弟一律不干扰。别改回 :last-child，也别用 :last-of-type（sb-bar 也是 div，
+   照样把末轮挤掉）—— 改回去就是白屏回归（test-cv-exemption.js 钉着）。 */
+.round:nth-last-child(1 of .round) .msg-wrap { content-visibility: visible; }
+
+/* ---------- 问题目录（2026-12）：点开即列「我问过什么」，点条目展开该轮并滚过去；
+   过滤框可留空 —— 用户原话「我不要对话框，很多时候我自己都忘记当时问的是什么了」 ---------- */
+#msg-search {
+  position: absolute;
+  top: 44px; /* nav-bar 之下：它是常驻翻阅工具，不盖标题栏 */
+  right: 16px; /* 与入口钮同轴 */
+  z-index: 7; /* 盖在 nav-bar(5) 之上：开着时它就是当前任务 */
+  width: min(400px, calc(100% - 96px));
+  pointer-events: auto;
+}
+#msg-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--bg);
+  box-shadow: var(--shadow-md);
+}
+#msg-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  outline: none;
+}
+#msg-search-count { flex: none; font-size: 12px; color: var(--dim); }
+#msg-search-close {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+#msg-search-close:hover { color: var(--ink); }
+#msg-search-panel {
+  margin-top: 6px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--bg);
+  box-shadow: var(--shadow-md);
+  max-height: min(62vh, 520px); /* 目录是主形态：给足高度，长对话一屏多翻几问 */
+  overflow-y: auto;
+}
+.ms-hit {
+  display: block;
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.ms-hit:last-child { border-bottom: none; }
+.ms-hit:hover { background: var(--hover); }
+.ms-hit.active { background: var(--active); }
+.ms-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 2px; }
+.ms-kind {
+  flex: none;
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--hairline);
+  color: var(--dim);
+}
+.ms-kind-q { color: var(--accent); border-color: var(--accent); }
+/* 目录行的轮号（#1 #2…）：与 kind 标签同几何，赭橙 —— 它是「第几问」的锚 */
+.ms-idx {
+  flex: none;
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+/* 目录行（无过滤词）：问题预览就是正文，用墨色不用灰 —— 认出来靠它 */
+.ms-hit:not(.ms-filtered) .ms-q { color: var(--ink); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.ms-q {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dim);
+}
+.ms-time { flex: none; font-size: 11px; color: var(--dim); opacity: 0.75; }
+.ms-snip {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ms-snip mark { background: transparent; color: var(--accent); font-weight: 600; }
+.ms-none { padding: 10px; color: var(--dim); font-size: 12.5px; }
+/* 跳转高亮：只挂 .msg-wrap 的 class（不碰气泡内部 —— paintLagSweep 盯着 .md 的内容），1.6s 后由定时器摘 */
+.msg-flash > .msg-bubble {
+  animation: msg-flash-fade 1.6s ease-out;
+}
+@keyframes msg-flash-fade {
+  0% { box-shadow: 0 0 0 2px var(--accent); }
+  70% { box-shadow: 0 0 0 2px var(--accent); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-flash > .msg-bubble { animation: none; box-shadow: 0 0 0 2px var(--accent); }
+}
+
+/* ---------- 主区 ---------- */
+#main { position: absolute; inset: 0; display: flex; flex-direction: column; }
+
+#nav-bar {
+  position: absolute;
+  top: 0;
+  /* 左端让开悬浮图标栏（rail：left 14 + 宽 40 + 呼吸位）。
+     ⚠ 不许引用 --sidebar-w 那个变量：它是固定侧栏时代的遗物，悬浮 rail 改版时已删 ——
+     未定义变量让整条 left 声明作废，顶带从窗口最左铺开、渐变罩住图标栏（回归修复，2026-12）。 */
+  left: 68px;
+  right: 0;
+  height: 56px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  /* 顶部软淡出：滚上来的内容先溶进底色再经过标题区，杜绝标题压在正文上。
+     渐变尾用 --bg 同色透明端（transparent 在部分 GPU 路径上向透明黑插值会洇偏色）。
+     2026-12 回退自绘标题栏（用户「越改越丑，我之前的挺好看的」）：恢复原生框，
+     本带回到「会话内才出现的标题带」原职，左端对齐侧栏右缘；空态隐藏见 rail-only 老口径。 */
+  background: linear-gradient(to bottom, var(--bg) 55%, color-mix(in srgb, var(--bg) 0%, transparent));
+}
+/* 空态：顶带隐藏（2026-12 回归修复「指到框头不显示标题/顶部淡化/内容搜索都没了」）。
+   ⚠ 判据必须是 no-msgs（这条会话没有正文）而不是 rail-only（侧栏收起）——
+   boot 默认就 rail-only（沉浸式），拿它藏整条 = 标题 hover、顶部渐变、「问过的」钮**永远**不出现。
+   老口径「空态只留问候语」的本意是空会话，回退自绘标题栏那笔（6fbbf6f）把判据错接成了 rail-only。 */
+body.no-msgs #nav-bar { display: none; }
+/* 大标题默认隐去（沉浸式阅读：标题一直杵在顶上会跟正文抢注意力），鼠标移到标题那条带子上才浮现。
+   为什么必须写 pointer-events:auto：#nav-bar 整条是 pointer-events:none（好让底下的正文能被点），
+   子元素不显式打开就**收不到 hover** → 标题永远浮不出来（「改了没生效」的经典形状）。 */
+#nav-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dim);
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
+#nav-title:hover { opacity: 1; }
+/* 2026-12：「收起对话」钮（#collapse-all）连功能一起删 —— 显隐判据太碎，用户看到的就是
+   「有时有有时没有」。nav-bar 右侧现在只剩问题目录那颗图标钮。 */
+
+/* 会话内检索入口（2026-12）：幽灵钮几何（细描边、圆角、hover 转赭橙），停 nav-bar 右侧。
+   文字标签已删（用户原话「问过的这几个字太丑陋了」）→ 纯图标钮。
+   nav-bar 是 pointer-events:none，这里必须自己开 auto（陷阱：不开就永远点不到）。 */
+#open-msg-search {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  font-size: 12.5px;
+  font-family: inherit;
+  padding: 5px 9px;
+  border-radius: var(--radius-2);
+  cursor: pointer;
+  transition: color 120ms ease-out, background-color 120ms ease-out;
+}
+#open-msg-search:hover { color: var(--accent); background: var(--hover); }
+#open-msg-search:active { transform: translateY(calc(-50% + 1px)); opacity: 0.7; }
+
+/* 并行运行指示：侧栏会话条目右侧的小圆点。
+   跑动=呼吸的赭橙；待你确认=更醒目的实点 + 轻微脉冲，提示"这个会话在等你点" */
+.session-item .eph-badge {
+  margin-left: 6px;
+  padding: 0 4px;
+  font-size: 11px;
+  border-radius: 3px;
+  background: rgba(120, 120, 120, 0.16);
+  opacity: 0.8;
+  vertical-align: 1px;
+}
+.session-item .run-dot {
+  position: absolute;
+  right: 26px;
+  top: 14px; /* 同 ⋯：钉第一行（条目两行 clamp 后高度不定，垂直居中会漂） */
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.55;
+  animation: runBreath 1.4s ease-in-out infinite;
+}
+.session-item .run-dot.wait {
+  background: var(--accent-hi);
+  opacity: 1;
+  width: 8px;
+  height: 8px;
+  animation: runPulse 0.9s ease-in-out infinite;
+}
+.session-item.needs-you { color: var(--accent); }
+@keyframes runBreath { 0%, 100% { opacity: 0.35; } 50% { opacity: 0.8; } }
+@keyframes runPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: 0.7; } }
+
+/* 底部避让由 JS 按输入框实际高度动态设置（输入框高 + 24）
+   overflow-anchor: none —— 关掉浏览器滚动锚定，滚动完全由我们管理，
+   否则锚定与流式自动滚底互相拉扯，整页内容抖动
+   scrollbar-gutter: stable —— 滚动条槽位常驻，出现/消失不吃宽度，内容不横跳
+   overflow-x: hidden —— 页边时间戳不产生横向滚动条 */
+#messages {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  /* 左 padding 也补一个槽（2026-12 居中修）：右侧被滚动条槽吃掉 --msg-gutter，
+     左侧镜像让出同量 ⇒ 880 栏对**窗口**真居中（此前整列偏左槽宽一半 = 7px，
+     用户打字时总觉得框偏左想往右拽）。sb.js 的 paddingRight 补偿只加右侧，不受此影响。 */
+  padding: 52px 48px 24px calc(48px + var(--msg-gutter));
+}
+/* 居中阅读栏：你的话与回答同栏配对，两侧留白均等，行宽放宽不急着转行 */
+.msg-wrap { max-width: 880px; margin: 0 auto; padding: 0; }
+.msg-user { margin-bottom: 10px; } /* 轮次内紧凑 */
+.msg-ai { margin-bottom: 28px; } /* 轮次间呼吸 */
+
+.day-divider {
+  max-width: 880px;
+  margin: 20px auto 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.day-divider::before,
+.day-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--hairline);
+}
+
+.msg-bubble { border-radius: var(--radius-4); padding: 4px 2px; overflow-wrap: break-word; }
+/* 用户消息：无填色块，右对齐纯文字——靠位置区分说话人，零贴纸感 */
+.msg-user { display: flex; flex-direction: column; align-items: flex-end; }
+.msg-user .msg-bubble {
+  background: transparent;
+  padding: 2px 0;
+  white-space: pre-wrap;
+  max-width: 70%;
+  color: var(--ink);
+}
+.msg-ai { position: relative; }
+.msg-ai .msg-bubble { background: transparent; }
+/* 长文置顶折叠摘要 */
+.doc-summary { margin-bottom: 16px; }
+.doc-summary summary {
+  cursor: pointer;
+  color: var(--accent); /* 仅文字着色，无底色 */
+  font-size: 12.5px;
+  user-select: none;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+.doc-summary summary::-webkit-details-marker { display: none; }
+.doc-summary .doc-summary-body {
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.7;
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--accent-soft);
+}
+/* hover 工具条：复制 / 重新生成 / 朗读 */
+.msg-tools {
+  position: absolute;
+  right: 4px;
+  top: 2px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.msg-ai:hover .msg-tools { opacity: 1; }
+/* 工具钮：幽灵按钮 + 单色细线 SVG，无描边圆圈 */
+.msg-tools button {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.msg-tools button { color: var(--accent); }
+.msg-tools button:hover { color: var(--accent-hi); }
+.msg-user .msg-text { display: block; }
+.msg-user img.thumb {
+  max-width: 220px;
+  max-height: 160px;
+  border-radius: var(--radius-3);
+  margin: 6px 6px 0 0;
+  cursor: zoom-in;
+  display: block;
+}
+/* 图片缺失占位（悬空 blobRef / 文件被删 / 协议 4xx）：虚线框 + 小字，绝不白屏、不重试 */
+.img-missing {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 84px;
+  min-height: 84px;
+  padding: 6px 10px;
+  border: 1px dashed var(--dim);
+  border-radius: 8px;
+  color: var(--dim);
+  font-size: 11.5px;
+  background: transparent;
+  vertical-align: bottom;
+}
+/* 元信息：消息下方一行小字（回答左下 / 你的话右下），时间+token 常显，不占页边不压元素 */
+.msg-meta {
+  font-size: 11.5px;
+  color: var(--dim);
+  margin: 6px 2px 0;
+  white-space: nowrap;
+}
+/* 回复模型小字：这条回答是谁答的；无章老消息显示「未知」（不回填猜测值）。
+   前缀「 · 」由 JS 拼在 textContent 里，长 id 用省略号收口，避免撑破 meta 行 */
+.meta-model {
+  display: inline-block;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+.meta-model.is-unknown { opacity: 0.8; }
+/* 推断态（服务器未盖章 → 回落「发起时锁定的模型」）：点线下划线 + cursor:help，
+   配合文案里的「(推)」，视觉上不冒充服务器盖的章 */
+.meta-model.is-inferred { cursor: help; text-decoration: underline dotted; text-underline-offset: 2px; }
+/* 自动选型小字：这条是 ⚡ 自动挑的模型，括号里是判定出的任务类型；完整理由在 title 里 */
+.meta-route { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; cursor: help; }
+.msg-stopped { color: var(--dim); font-size: 12px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--dim); }
+/* 撞工具轮上限的备注（CODEMAP 陷阱 84）：外形同 msg-stopped，说清「为什么停在这」。
+   它是**渲染层加的**，不进 msg.content —— 旧实现把这句话塞进正文，于是它会随对话落盘、
+   被「复制全文」一起复制走，而且每撞一次上限就在正文里叠一句。 */
+.msg-roundcap { color: var(--dim); font-size: 12px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--dim); }
+/* 继续生成按钮：赭橙幽灵钮，与 msg-stopped 同层 */
+.msg-continue {
+  display: inline-block;
+  margin-top: 10px;
+  padding: 5px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12.5px;
+  cursor: pointer;
+  font: inherit;
+}
+.msg-continue:hover { background: var(--accent-soft); }
+.msg-continue:active { transform: translateY(1px); opacity: 0.7; }
+.stream-cursor { display: inline-block; width: 3px; height: 1em; margin-left: 2px; vertical-align: -0.15em; background: var(--accent); animation: cursor-blink .9s steps(2, start) infinite; }
+@keyframes cursor-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+.msg-error {
+  margin-top: 8px;
+  padding: 9px 13px;
+  color: var(--danger);
+  border-radius: var(--radius-3);
+  background: var(--danger-bg);
+  white-space: pre-wrap;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.msg-error-retry {
+  flex: none;
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--danger);
+  font-size: 12px;
+  padding: 3px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.msg-error-retry:hover {
+  background: var(--danger-bg);
+}
+
+/* 等待首字的"正在思考"跳动指示器 */
+.thinking-ind {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 2px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.thinking-ind .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dim);
+  animation: think-bounce 1.2s infinite ease-in-out;
+}
+.thinking-ind .dot:nth-child(2) { animation-delay: 0.15s; }
+.thinking-ind .dot:nth-child(3) { animation-delay: 0.3s; }
+.thinking-ind .thinking-label { margin-left: 4px; }
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes think-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+
+.thinking-block.live {
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  padding: 4px 2px 8px;
+  opacity: 0.85;
+  /* 高度封口（清单第 8 条）：live 块就在正文 .md 正上方，它高一分、正文就被顶下去一分。
+     用 max-height 而不是 height —— 思考短时按内容长（不留空白），超过 4 行就钉住不再变，
+     于是「整段没有换行的长思考」不会长成一堵墙，尾巴滑动时折行数的变化也传不到正文。
+     flex + justify-content: flex-end 让**最新的几行留在下沿**，多出来的部分从**上方**裁掉
+     —— block 默认的 overflow 裁的是下沿，那会把正在出的新字切掉（这条由 e2e 用
+     Range 量「最后两个字符还在不在盒子里」钉着）。 */
+  max-height: calc(4 * 1.6em + 12px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+/* 思考折叠态：纯文字标签（无底色胶囊），不割裂版面 */
+/* padding-left:10px（2026-12-07 容器化配套）：summary 的 margin-left:-10px 让它探出 .msg-wrap
+   左缘，而 cv:auto 的 paint 包含把探出区剪掉（cv-verify 实锤：探出区 elementFromPoint 命不中）。
+   给 details 自己垫 10px 内边距 ⇒ summary 的 -10px 恰好回到 wrap 左缘（光学起点不变），
+   胶囊整体收进包含块内。正文/收起钮同步 +10px 补偿，屏上位置逐像素不变。 */
+.thinking-details { margin-bottom: 10px; padding-left: 10px; }
+.thinking-details summary {
+  cursor: pointer;
+  color: var(--dim);
+  font-size: 12.5px;
+  user-select: none;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* 与全站小控件同一枚胶囊（圆角 + 悬停底色）：
+     之前是一条没边界的裸字，和学习视图那些控件摆在一起像两套界面。
+     margin-left 把胶囊的内边距垫回去 —— 文字的光学起点不许因为加样式而右移。 */
+  padding: 3px 10px;
+  margin-left: -10px;
+  border-radius: 999px;
+  transition: color 120ms ease, background 120ms ease;
+}
+.thinking-details summary::-webkit-details-marker { display: none; }
+.thinking-details summary svg,
+.doc-summary summary svg { transition: transform 0.15s ease; }
+.thinking-details[open] summary svg,
+.doc-summary[open] summary svg { transform: rotate(90deg); }
+/* 悬停底色只给收起态：展开态的 summary 是吸顶的，底色必须是页面底色（见下条注释），
+   换成 hover 灰会在吸顶条上留下一块和身下正文对不上的色块 */
+.thinking-details:not([open]) summary:hover { color: var(--ink); background: var(--hover); }
+/* 展开时 summary 吸顶 —— app.js 的 makeThinkingDetails 注释、e2e 的 thinkSummarySticky 都指着这条。
+   出发点：一段几万字的思考展开后，想收回去得先滑回顶上，滑的那段路比内容还长。
+   三个要点缺一不可，而**缺了都不报错**（只是悄悄不吸），所以写在这里当路标：
+   ① 滚动祖先是 #messages（overflow-y: auto），中间不许再出现 overflow: hidden。
+      带 overflow: hidden 的 .thinking-block.live 是**实时块**，与本块是兄弟、不是祖先；
+      .msg-bubble / .msg-ai 也都没有 overflow（sticky 撞上任何一个 overflow 祖先都会静默失效）。
+   ② 本元素原样式是 display: inline-flex，而 **sticky 对 inline 级盒子不生效** —— 必须换成块级，
+      再用 width: fit-content 把视觉宽度收回去（否则整行都成了可点区，行宽观感也变了）。
+   ③ 必须有不透明底色：吸住时下面的正文会从它身下滚过，没有底色就是文字叠文字。
+      #messages / .msg-bubble 都是透明的，所以取 body 的底色即可。 */
+.thinking-details[open] > summary {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  width: fit-content;
+  background: var(--bg);
+  /* 胶囊外再垫一圈同底色光晕：吸顶时正文从它身下滚过，光靠胶囊自己
+     会在胶囊左右留两道「字缝」（fit-content 宽度只有标签那么宽） */
+  box-shadow: 0 0 0 10px var(--bg);
+  padding: 3px 10px 4px;
+  margin-left: -10px;
+  border-radius: 999px;
+}
+.thinking-details .think-count { color: var(--dim); opacity: 0.75; font-size: 11.5px; }
+/* 正文末尾那颗「收起」：曾是全屏唯一一颗没上过样的浏览器默认钮（方角、灰渐变底），
+   和谁摆在一起都突兀。细线描边 + 圆角 + 悬停换色，与全站小控件同一家族。
+   左边距 14px 对齐思考正文（2px 边线 + 12px 内边距）—— 它是这块内容的收尾，不是飘在外的挂件。 */
+.think-foot { margin: 8px 0 2px 24px; } /* 14+10：details 垫了 10px（见上），收起钮光学位置不变 */
+.think-foot .think-collapse {
+  border: 1px solid var(--hairline); border-radius: var(--radius-2); background: transparent;
+  color: var(--dim); padding: 3px 14px; font-size: 12px; cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+.think-foot .think-collapse:hover { color: var(--ink); border-color: var(--dim); background: var(--hover); }
+.thinking-details .thinking-body,
+.doc-summary .doc-summary-body {
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  margin-top: 8px;
+  padding: 2px 2px 2px 12px;
+  border-left: 2px solid var(--hairline);
+  transform-origin: top left;
+}
+/* details 垫了 10px（容器化配套，见 .thinking-details）：正文左移 10px 补偿，光学位置不变。
+   只补 thinking 这份 —— doc-summary 不在 details 里，没吃到那 10px。 */
+.thinking-details .thinking-body { margin-left: -10px; }
+/* 展开入场动画**只在展开态挂**（2026-12 修，主题切换「思考过程」跳动/不丝滑的根因之二）：
+   旧写法把 unfold 无条件挂在正文上 —— 收起态（details 内容 display:none）动画停在 t=0 挂着不放，
+   主题切换等样式重算会把它唤醒推进，收起的正文竟开始淡入（探针实测 bodyOpacity 0→0.167）。
+   改成 [open] 选择器：收起时 animation:none，展开那一刻动画从头跑一次，语义正好是「展开入场」。 */
+.thinking-details[open] .thinking-body,
+.doc-summary[open] .doc-summary-body { animation: unfold 160ms ease-out; }
+@keyframes unfold {
+  from { opacity: 0; transform: scaleY(0.9); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+
+/* 空状态：光学中心略高 + 品牌化问候 + 建议 chips */
+.empty-state {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 30px 6vh; /* 空态重心回落光学中心，底部不再留整片空白 */
+  color: var(--dim);
+  gap: 0;
+  text-align: center;
+}
+/* 空态：输入框上移居中，与问候语成组；发出首条消息后回底部 */
+body.no-msgs #composer {
+  top: 50%;
+  bottom: auto;
+  margin-top: 40px; /* 与问候语间距约 110px：两个重视觉块各自呼吸，不再显挤 */
+}
+.empty-state h1 {
+  font-size: 28px;
+  margin: 0;
+  color: var(--ink);
+  font-weight: 300;
+  letter-spacing: 3px;
+}
+.empty-state h1 .brand {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  letter-spacing: 1px;
+  color: var(--accent);
+  margin-right: 0.75em; /* 以留白代标点断句 */
+}
+/* 逐字彩（2026-12 用户点名「你好…一个字一个色」）：app.js 把问候正文逐字包成 .greet-ch，
+   六色按字序轮转（nth-child 6n+k）。空格不包 span（white-space 由 h1 继承，字距 letter-spacing 照旧）。
+   颜色只住这里 —— JS 只管切字不管配色，换主题/调色不用动代码。 */
+.empty-state h1 .greet-ch:nth-child(6n+1) { color: var(--greet-1); }
+.empty-state h1 .greet-ch:nth-child(6n+2) { color: var(--greet-2); }
+.empty-state h1 .greet-ch:nth-child(6n+3) { color: var(--greet-3); }
+.empty-state h1 .greet-ch:nth-child(6n+4) { color: var(--greet-4); }
+.empty-state h1 .greet-ch:nth-child(6n+5) { color: var(--greet-5); }
+.empty-state h1 .greet-ch:nth-child(6n+6) { color: var(--greet-6); }
+
+/* Markdown 排版尺度：铺满阅读栏（880px），段距 = 1.6× 行高 */
+.md { min-width: 0; max-width: 100%; line-height: 1.75; }
+.md > :first-child, .md > .md-block:first-child > :first-child { margin-top: 0; }
+.md > :last-child, .md > .md-block:last-child > :last-child { margin-bottom: 0; }
+.md p { margin: 2.8em 0; } /* 1.6 × 1.75em 行高 */
+.md ul, .md ol { margin: 0.9em 0; }
+.md h1, .md h2, .md h3, .md h4 {
+  font-size: 17px; /* 正文 +2 */
+  font-weight: 600;
+  margin: 28px 0 12px; /* 标题前留白 > 后留白 */
+}
+.md h1 { font-size: 19px; }
+.h-num { color: var(--accent); } /* 序号染赭橙 */
+.md mark {
+  background: var(--accent-soft); /* 加粗通胀治理：次要强调用赭橙底色 */
+  color: inherit;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.md pre {
+  background: var(--code-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 0 0 var(--radius-3) var(--radius-3);
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 0;
+  font-family: var(--font-mono);
+  line-height: 1.7;
+}
+.md code { font-family: var(--font-mono); font-size: 13px; }
+.md :not(pre) > code {
+  background: var(--code-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-1);
+  padding: 1px 6px;
+  white-space: nowrap; /* 行内代码不折成两截，宁可整体换行 */
+}
+/* 代码高亮收编为两档灰：关键字/标题加粗墨色，其余淡灰——不引入 github 主题的杂色 */
+.md .hljs-comment, .md .hljs-quote { color: var(--dim); opacity: 0.75; font-style: italic; }
+.md .hljs-keyword, .md .hljs-selector-tag, .md .hljs-title, .md .hljs-name,
+.md .hljs-section, .md .hljs-built_in { color: var(--ink); font-weight: 600; }
+.md .hljs-string, .md .hljs-number, .md .hljs-literal, .md .hljs-attr, .md .hljs-attribute,
+.md .hljs-variable, .md .hljs-template-variable, .md .hljs-type, .md .hljs-regexp,
+.md .hljs-symbol, .md .hljs-bullet, .md .hljs-link, .md .hljs-meta { color: var(--dim); }
+/* 表格保持原生 table 布局（行高由内容决定，不会叠字）；横向滚动交给外层容器 */
+.md .table-wrap { overflow-x: auto; }
+.md table { border-collapse: collapse; width: 100%; }
+.md th, .md td { border: 1px solid var(--hairline); padding: 6px 12px; vertical-align: top; }
+/* 表格有内容没能显示出来时的提示（2026-10-20「千问那边表格总是塌」排查）：marked 对「行比表头
+   多一格」是**静默丢最后一列**，界面上看起来只是一张少了一列的卡片，比整表塌成 <p> 更难发现 ——
+   渲染层因此挂一条 .md-warn。用警告色（不是错误红）：表还在，只是有格子没显示出来。 */
+.md-warn {
+  margin: 6px 0 10px;
+  padding: 6px 12px;
+  border-left: 3px solid var(--warn);
+  background: var(--warn-bg);
+  color: var(--dim);
+  font-size: 12.5px;
+  line-height: 1.6;
+  border-radius: 0 var(--radius-2) var(--radius-2) 0;
+}
+.md blockquote { border-left: 3px solid var(--hairline); margin: 8px 0; padding: 2px 12px; color: var(--dim); }
+.code-block { margin: 10px 0; }
+.code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--hover);
+  border: 1px solid var(--hairline);
+  border-bottom: none;
+  border-radius: var(--radius-3) var(--radius-3) 0 0;
+  padding: 5px 12px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.copy-btn {
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  font-size: 12px;
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.copy-btn:hover { color: var(--accent); }
+/* 复制失败（批次 15）：红字/红图标 —— 失败必须看得见，静默的失败等于「按钮坏了」（见陷阱 53） */
+.copy-btn.copy-failed, .msg-tools .copy-failed { color: var(--danger); }
+
+/* 右键菜单（批次 21，清单第 15 条）：浮层贴指针、钳在视口内（位置由 openCtxMenu 算）；
+   `.ctx-item` 也进了下面的焦点环名单（新增可点元素要加进去，见陷阱 22） */
+#ctx-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 152px;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  box-shadow: var(--shadow-md);
+}
+/* 兜底：这里显式写了 display，UA 样式表里那条 [hidden] 会被盖掉 —— 不写这条，菜单会一直挂在屏上 */
+#ctx-menu[hidden] { display: none; }
+.ctx-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: var(--radius-2);
+  cursor: pointer;
+}
+.ctx-item:hover { background: var(--hover); color: var(--accent); }
+.ctx-item.copy-failed { color: var(--danger); } /* 复制失败：与代码块那颗钮同一套红字（陷阱 53） */
+
+/* ---------- 输入区：全屏最高视觉优先级 ---------- */
+#composer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  /* 左右各补一个槽（2026-12 对齐修 + 居中修）：#messages 右侧被滚动条槽常驻扣掉
+     --msg-gutter、左侧镜像让出同量，880 栏对窗口真居中；输入区两侧补同样的量 ⇒
+     既与正文同轴，也对窗口居中（只补右会让整列偏左槽宽一半，用户打字时想往右拽）。
+     悬浮的工具条/回底钮都锚在 stack 上，跟着一起对齐。 */
+  padding: 0 calc(48px + var(--msg-gutter)) 32px calc(48px + var(--msg-gutter));
+  pointer-events: none;
+}
+#composer-row, #attach-row { max-width: 880px; margin: 0 auto; }
+#attach-row { display: flex; gap: 10px; flex-wrap: wrap; padding-bottom: 10px; pointer-events: auto; }
+/* 发送前本地拦截的警告条（如「这一条消息单独就超窗」）：红字，紧贴输入条上方 */
+.composer-warn {
+  max-width: 880px;
+  margin: 0 auto 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-2);
+  pointer-events: auto;
+}
+.composer-warn[hidden] { display: none; }
+
+/* 临时会话标记（清单第 20 条「临时对话界面区分」）：挂在主区输入条上方 —— 侧栏那个 .eph-badge
+   会被「新建对话即收起面板」藏起来（见 app.js 里 ephMarkerFor 的注释）。
+   它不是警告（黄/红），是**状态**：灰字 + 虚线边，与 .composer-warn 的红字明确区分。 */
+#eph-note {
+  max-width: 880px;
+  margin: 0 auto 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--dim);
+  border: 1px dashed var(--hairline);
+  border-radius: var(--radius-2);
+  pointer-events: auto;
+}
+#eph-note[hidden] { display: none; }
+/* 形态也跟着变：输入条那条细线改虚线 —— 只靠一行小字的话，它被人忽略时就没有任何信号了 */
+body.is-ephemeral #composer-row { border-style: dashed; }
+
+/* 学习会话标记 #study-note 与 is-study 签名已随学习功能 2026-12 退役删除。 */
+.attach-thumb { position: relative; }
+.attach-thumb img {
+  width: 132px;
+  height: 132px;
+  object-fit: cover;
+  border-radius: var(--radius-4);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-sm);
+  display: block;
+}
+.attach-thumb button {
+  position: absolute; top: 8px; right: 8px;
+  width: 24px; height: 24px; border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  cursor: pointer; font-size: 12px; line-height: 1;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.attach-thumb:hover button { opacity: 1; }
+
+/* 附件行的「一共几个 · 多大」（批次 22）：一行小字，贴在附件行末。
+   写它是因为缩略图看不出体积 —— 「我到底传了几张、一共多大」在发出前就该能看见。 */
+.attach-sum-meta { align-self: flex-end; margin-left: auto; font-size: 12px; color: var(--dim); }
+
+/* 拖放落点提示（批次 22）：只接管文件拖拽（见 app.js bindDropUpload），拖进来时给个「放这儿」的信号 */
+#composer.drop-on { background: var(--accent-soft); }
+#composer-row {
+  position: relative; /* 模型下拉的定位锚：菜单贴着输入条右上角弹出 */
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  background: transparent;
+  /* 2026-12 重做（用户原话「对话内容页面…不要加边框颜色了…不用的时候尽量减少存在感，
+     在我输入时可以有点击特效」）：整圈彩色描边退役 —— 阅读时它一直是全屏最亮的一条线。
+     新形态 = **只留一条底线**（Material 式下划线输入）：
+       · 静置：底线就是赭橙（2026-12 用户点名「橙色线条常驻」—— 旧版静置灰线、悬停才点亮退役）；
+       · 悬停/聚焦/有草稿：一道从左往右「点亮」的扫线（::after，accent-hi 比常驻线亮半档）；
+       · 空会话页（no-msgs）没有正文要护，保留整圈灰细线让输入框可辨认（不再是彩色）。
+     不用阴影/光环（用户此前明确否过）；框底 2026-12 起是**与页面同色的实底**（--composer-bg = --bg，用户拍板；
+     毛玻璃的模糊晕越界洇字已实锤退役，见下方对话页实底卡注释），文字滚到框下被干净盖住。
+     临时会话虚线态（is-ephemeral 只改 style）继续成立。 */
+  border: 1px solid transparent;
+  /* 底线本体改由 ::before 画（2026-12「两边延伸一小段曲线」）：border-bottom 的圆角端点止于框缘、
+     探不出去，而伪元素可以越界 —— 于是 border-bottom 让位成透明，::before 画一条比框宽 12px、
+     两端上翘 6px 的常驻赭橙线（见下方 ::before 块）。临时会话虚线态例外：虚线仍走 border（那里 ::before 不画）。 */
+  border-bottom-color: transparent;
+  border-radius: var(--radius-4);
+  padding: 6px 6px 6px 10px;
+  transition: border-color .18s ease;
+}
+/* 空会话页：整圈灰细线（无正文可读，输入框是页面主角，要一眼找得到）；底线仍归 ::before 的常驻赭橙。
+   收起态例外：线态只留底边（v3 同槽几何，整圈描边会把它变回一颗框）。 */
+body.no-msgs #composer-row { border-color: var(--hairline); border-bottom-color: transparent; }
+body.no-msgs #composer-row[hidden] { border-color: transparent; }
+/* 点亮态：聚焦 / 悬停 / 框里有字（草稿不因失焦而「消失」—— :has 判 textarea 非空）。
+   底线本来就常驻赭橙（2026-12 用户拍板），交互时的增量只剩 ::after 那道扫线（accent-hi 亮半档）。
+   :not([hidden]) 守住收起态：row 透明但仍占槽，鼠标停在槽上会命中 :hover，
+   不加守卫就会在「线」下面叠一道扫线（v3 同槽叠放的副作用）。 */
+#composer-row::after {
+  content: '';
+  position: absolute;
+  left: 12px; right: 12px; bottom: -1px; /* 压住底边那 1px，圆角两端留白不越界 */
+  height: 1px;
+  background: var(--accent-hi);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform .22s ease-out;
+  pointer-events: none;
+}
+#composer-row:not([hidden]):focus-within::after,
+#composer-row:not([hidden]):hover::after,
+#composer-row:not([hidden]):has(#input:not(:placeholder-shown))::after {
+  transform: scaleX(1);
+}
+/* 按下沉 0.5px 退役（2026-12 用户点名「字保持不动」，与 line 那颗同批）：点进输入框那一下
+   整条下沉会把 placeholder/光标一起挪 0.5px，正是「闪/动」的来源之一。反馈改由扫线/聚焦环承担。 */
+/* 对话页：实底卡（2026-12「字会重叠」修复）。旧版毛玻璃 blur(20px) 的采样晕会**越出圆角矩形**，
+   把框外滚过的正文洇成一圈双影（用户截图实锤：框沿文字重影、hover 工具钮与正文叠印）。
+   backdrop-filter 整族退役，换 --composer-bg 实底（2026-12 用户拍板 = --bg 与页面同色）：
+   不透明底天然盖住框下正文，边界干净利落，还省掉每帧整条输入区的模糊重算。 */
+body:not(.no-msgs) #composer-row {
+  background: var(--composer-bg);
+}
+body:not(.no-msgs) #scroll-bottom {
+  background: var(--composer-bg);
+}
+/* 2026-12 v3「同一颗框，闲时塌成一条线」（用户原话「这个切换方式还是不太行，看着诡异」——
+   v2 是两颗不同的 DOM 互换：线钮 38px 直角无底 ⇄ 框 50px 圆角磨砂卡 + pop-in 缩放，
+   尺寸/几何/材质三样全跳、互相瞬切，看着像两个东西在闪）。
+   v3：**线钮与框共用同一套几何**（同宽 880 / 同 padding / 同圆角 / 同 1px 描边位），
+   收起态只是把高度塌到 30px、描边与底全透明 —— 看着就是一条线；
+   展开/收起走 CSS transition（高度/圆角/底色/描边一起渐变），两颗 DOM 交叉淡入淡出，
+   不再有「A 消失 B 弹出」的硬切。线态底 = 页面色 --bg（遮正文但不显框，见 #composer-line 内注释）；
+   展开态的实底/描边/点亮扫线全保留在下面 #composer-row 那套里。
+   #composer 是 pointer-events:none，两颗都必须自己开 auto（陷阱 2）。
+   形态签名跟着走：临时会话虚线（is-ephemeral）。 */
+#composer-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 880px;
+  width: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-bottom-color: transparent; /* 底线归 ::before（与展开态同口径：两端延伸小曲线，见下方 ::before 块） */
+  border-radius: 10px; /* 与展开态同值：切换时圆角不跳（线态只有底边可见，圆角看不出来） */
+  /* 2026-12「字会重叠」修复②：线态底必须**遮光**。旧版 transparent —— 收起态整槽全透明，
+     滚动时正文从槽下穿过，与「说点什么…」文案直接叠印（用户截图实锤）。
+     用页面底色 --bg：与页面同色 ⇒ 看着仍是一条线不是一颗框，但正文滚到槽下被干净盖住。
+     （--composer-bg 此后也 = --bg（用户拍板同色），两处取值一致，写 --bg 是语义直给。） */
+  background: var(--bg);
+  color: var(--dim);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  /* 2026-12「无感」：它看着是 placeholder 不是按钮 —— 光标用 text（与 textarea 同款），
+     悬停不变色（旧 :hover 提亮 = 「这是个按钮」的信号，退役）。键盘焦点环仍留（:focus-visible）。 */
+  cursor: text;
+  pointer-events: auto;
+  opacity: 1;
+  /* 2026-12「说点什么闪一下/保持不动」修①：opacity **不进 transition**（显隐瞬切）。
+     旧版两颗交叉淡入淡出（line .15s / row .18s）：中途两层字都不满 opacity，叠起来比单層暗
+     ⇒ 文案「闪一下」。新口径 = **任何时刻至少有一层字是满 opacity**：
+       · 展开：line 瞬隐 + row 瞬显（row 的 opacity 也不进 base transition，见下）⇒ 字瞬时交接，不淡；
+       · 收起：line 瞬显（本条）+ row 淡出（[hidden] 里挂 opacity .18s）⇒ 满字盖在淡出的框上，不暗。
+     材质（描边/底色）的丝滑改走 border-color/background-color 的 color transition，不靠 opacity。 */
+  transition: border-color .18s ease, color .18s ease;
+}
+/* 悬停提亮退役（2026-12「无感」）：placeholder 不该对鼠标有反应。 */
+/* 按下沉 0.5px 退役（2026-12 用户点名「字保持不动」）：沉的那一下就是文案位移的来源之一。 */
+#composer-line:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+/* 交叉淡出：hidden 不再 display:none，而是淡到 0 + 禁命中（app.js 只改 hidden，动画归这里）。
+   display:flex !important 必须写：文件头那条 [hidden]{display:none!important}（63 行）优先级最高，
+   不给这两颗开例外，下面的 opacity/transition 一行都轮不到 —— 收起/展开全是瞬切（v3 的「生硬」实锤根因）。 */
+#composer-line[hidden] { display: flex !important; opacity: 0; pointer-events: none; }
+/* 文案与框内 placeholder **逐像素同位**（2026-12「保持不动」修②）：瞬时交接的前提是两层字重合，
+   差 1px 就是「跳一下」。旧版 align-items:center + padding 12 把字放在 +12.25px，而 textarea 的
+   placeholder 在 +11px（框 50 − 底 7 − 高 38 + 内边 6）⇒ 差 1.25px。改 flex-start 对齐；stop 各自 align-self:center。 */
+#composer-line .cl-text { flex: 1; }
+/* 线尾小圆点退役（2026-12 用户原话「右边为什么有个点，看着很污染」）：草稿信号不再用一颗点，
+   草稿本身保留在框里、点开即见，收起态不需要额外装饰。DOM/逻辑同步删除（index.html / app.js）。 */
+/* 线尾风车（2026-12「它在思考的时候也应该变成线」）：流式中且收起态才亮（syncComposerLine 管 hidden）。
+   点它=停止生成，与框里 #send-btn 的风车同一张 SVG（app.js 绑定时灌 WINDMILL_SVG）、同一套旋转。
+   30px 命中区（50px 槽内上下各余 10px，不撑槽）；button 里嵌 span[role=button]，键盘激活由 app.js 的 keydown 补。 */
+#composer-line .cl-stop {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  cursor: pointer;
+  border-radius: 50%;
+}
+#composer-line .cl-stop:hover { color: var(--accent-hi); }
+#composer-line .cl-stop:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+#composer-line .cl-stop svg { animation: windmill 1.6s linear infinite; }
+/* 2026-12 bug 修（用户原话「在思考的时候，想说的什么这几个字位置跳了一下」）：
+   风车显隐**只动 visibility，绝不 display:none**。旧版 [hidden]{display:none} 让风车在
+   流式起止那一刻**进出布局**：槽高从单行自然高 ~51.1 被 30px 的风车（+上下 padding 24 = 54）
+   顶到 54，流收尾又塌回 51.1 —— #composer 跟着 ResizeObserver → fitMessagesPadding 改底部避让，
+   整条输入区上/下挪 ~3px，「说点什么…」在发送后与收尾时各跳一下（思考期起止同理）。
+   visibility:hidden 仍占布局 ⇒ 风车**永远占着那 30px**，槽高恒定 54，两态零位移；
+   不可见也不可命中（点击/键盘都到不了它），app.js 照旧只管 hidden 属性，语义不变。
+   ⚠ display:flex 必须带 **!important**（2026-12 二次修，用户复报「还是跳」）：84 行全局
+   [hidden]{display:none!important} 会盖掉不带 !important 的例外 —— 上一版正是漏了它，
+   规则整条被吞、风车照旧进出布局（探针实锤 hidden 态 computed display=none）。
+   同口径先例：#composer-line[hidden] / #composer-row[hidden] 两颗都带。
+   验证探针：_scratch/cl-stop-jump-verify.js（真 CSS + 真 #main/#composer 定位链，
+   闲→流式→停三态 .cl-text top / 槽高 / composer 高全等；去掉 !important 即红）。 */
+#composer-line .cl-stop[hidden] { display: flex !important; visibility: hidden; }
+body.is-ephemeral #composer-line { border-bottom-style: dashed; }
+
+/* 展开态：与线钮**同槽同宽同 padding 同高**。v3 实测修订（2026-12，用户原话「点什么这几个字
+   点开是一个位置，点开后是另外一个位置…你好 2 个字的位置也会变…线到框生硬」）：
+   几何**恒定**（两态都 50px），开合只动材质（描边/底色/透明度）+ 一道扫线。
+   为什么不再做 30⇄50 的高度动画：槽高每变 1px，app.js 的 fitMessagesPadding 就把
+   #messages 底部避让改 1px，空态「你好」跟着挪 —— 高度动画正是位移的来源，不是丝滑的来源。
+   transition 挂在常态上（不是 [hidden] 上），收起方向才有动画可走。
+   常态不写 height（auto，textarea 长高时框跟着长）；height 不进 transition ——
+   auto⇄px 不可插值，写了反而在打字长高时引入延迟。 */
+#composer-row {
+  box-sizing: border-box;
+  min-height: 50px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 10px;
+  opacity: 1;
+  /* opacity 恒 1（2026-12 终版）：文字永不淡入淡出（淡 = 「闪」），丝滑只交给材质两个 color transition。
+     .26s + ease-out 曲线比旧 .22s ease 更柔（用户原话「点击后的动画能再丝滑一点吗，有点硬」）。 */
+  transition: border-color .26s cubic-bezier(.22,.61,.36,1), background-color .26s cubic-bezier(.22,.61,.36,1);
+}
+/* 收起态：**几何一格不动**（min-height/padding 与展开态同值），只把材质全透明 + 禁命中。
+   display:flex !important：给 63 行那条全局 [hidden]{display:none!important} 开例外 ——
+   不开的话整颗直接消失，槽高塌 0，线钮（absolute 贴底）跟着掉一截：点击位与展开位错开的根因。
+   children 用 visibility:hidden（不是 display:none）：仍占布局 ⇒ 槽高恒定；
+   visibility 不可命中，收起态的点击全归叠在上面的线钮。
+   ::after 扫线藏掉：收起态鼠标停在槽上时 :hover 会点亮它。 */
+#composer-row[hidden] {
+  display: flex !important;
+  /* 2026-12「bug还在」终修：收起态把 row 的盒子**钉死单行高 + overflow:hidden**。
+     上一版只靠 JS 复位 textarea 内联 height，但任何残留/后续写回的高度都会把流内 row 撑高，
+     槽跟着高 → line(inset:0) 铺满整槽：文案飘顶、风车居中、橙线掉底（用户截图实锤的分离态）。
+     CSS 钉死 height 后，无论 textarea 内联 height 是多少，收起态槽恒 = 51 ⇒ 分离态不可能再出现。
+     overflow:hidden 把超高的 textarea 裁在盒内，不会画到槽外去盖正文。 */
+  height: 51px;
+  overflow: hidden;
+  /* opacity 不再归 0（2026-12 终版）：row 恒不透明，收起时靠「line 提层 + 不透明底盖住」隐藏，
+     而不是靠 row 自己淡出 —— 旧版 row 淡出那 180ms 描边鬼影浮在 line 上 = 收回「闪一下」的根因。
+     材质（描边/底）仍走 color transition 平滑归透明，只是被上面的 line 盖住看不见。 */
+  pointer-events: none;
+  border-color: transparent;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  /* 2026-12「无感」终版：收起态**回到流内**（上一版 absolute 退流是为了躲长草稿撑槽，
+     但退流后槽高 = min-height 50 ≠ 展开态自然高 51.6，点开那一下整条长 1.6px = 「闪」）。
+     长草稿改由 app.js 在收起时把 textarea 内联 height 复位成单行（值保留），
+     于是收起态自然高 = 展开态空框自然高，**两态几何逐像素同值**，开合零位移。
+     展开时 setComposerOpen 调 autoResize() 按草稿恢复高度。 */
+  /* 收起方向材质平滑归透明（与 base 同曲线）；文字/命中靠 children visibility + line 提层瞬时交接。 */
+  transition: border-color .26s cubic-bezier(.22,.61,.36,1), background-color .26s cubic-bezier(.22,.61,.36,1);
+}
+#composer-row[hidden] > * { visibility: hidden; }
+#composer-row[hidden]::after { transform: scaleX(0); }
+/* 开框那一次「线→框」扫线：setComposerOpen 在 false→true 时挂 260ms 的 .just-opened，
+   底线从左到右扫开一次再交还给 :hover/:focus-within 那套（聚焦后 :focus-within 本来就点亮，
+   摘类无跳变）。只此一次，不是常驻动画。 */
+#composer-row.just-opened::after { transform: scaleX(1); }
+/* 两颗叠进同一个槽：row 在流内撑槽高（**恒定 ≥50**，两态同几何），line **绝对定位铺满整槽**
+   （inset:0，不再 height:30 贴底 —— 贴底版收起时线比框矮 20px，点击位与展开位错开）。
+   叠槽容器 .composer-stack 只包这两颗（index.html），toast/警告条/附件行仍按原顺序占位。
+   line 绝对定位 ⇒ 画在流内 row 之上：收起态它接住点击；展开态它 opacity:0 + pointer-events:none，
+   命中全归 row。pointer-events:none 的祖先（#composer）不影响子级自己开 auto（陷阱 2）。 */
+.composer-stack {
+  position: relative;
+  min-height: 51px; /* 槽高地板 = 单行自然高（边框1.6+padding12+textarea37.5≈51.1）：收起态恒等于它，展开空框也≈它 ⇒ 开合零位移 */
+  max-width: 880px;
+  margin: 0 auto;
+}
+/* 收起态槽高**钉死单行**（2026-12 bug 修，用户截图实锤：长草稿收起后「说点什么…」飘在半空、
+   橙线掉到页面最底）。根因：row 虽然材质透明，却仍在流内撑槽 —— textarea 被草稿撑到多高，
+   槽就跟着多高（探针实测 30 行草稿 → 槽 214px），而 line 是 inset:0 铺满整槽，
+   文案被推到槽中部、::before 底线跟着槽底走。旧口径「几何恒定」只对空草稿成立。
+   修法：app.js 在收起时把 textarea 内联 height 复位单行（值保留），row 留在流内 ⇒ 槽高回落单行；
+   展开那一刻 autoResize 按草稿恢复，不丢字不跳位。 */
+.composer-stack > #composer-row { width: 100%; max-width: none; margin: 0; }
+.composer-stack > #composer-line {
+  position: absolute;
+  inset: 0;
+  /* 2026-12「点空白收回闪一下」修：line 必须画在 row **之上**。旧版两颗都 position 且 z-index auto，
+     按 DOM 顺序 row（在后）盖在 line 上 ⇒ 收回那 180ms 里 row 半透明的描边/底浮在 line 上面，
+     像一个框的鬼影淡出 = 「闪一下」。line 提上来 + 它的不透明 --bg 底，一旦显形就整颗盖住 row，
+     row 在下面的材质淡出完全看不见 ⇒ 收回干净利落无鬼影。展开态 line opacity:0 不遮 row。 */
+  z-index: 1;
+  height: auto;
+  /* 文案与框内 textarea 首字**同起点同基线**：左 = 框 padding 12 + 附件钮 36 + gap 6 + 输入框内边 4 = 58；
+     上下 12 = (50 − 2 边框 − 26 行高)/2。26 = 15px × 1.7 —— #input 是 font:inherit（吃 body 的 15px/1.7），
+     线钮基座那句 font-size:14px 必须在本块压回 15px，否则行高 23.8 vs 25.5，首行差 ~1px（「逐像素同位」就破了）。 */
+  /* top 12 = row 的 padding-top 6 + textarea 的 padding-top 6（边框两颗同值，自动抵消）：
+     去掉 attach 的 margin-bottom 后 textarea 是最高的孩子 ⇒ 它的顶边就贴在 row 内容顶，
+     placeholder 起点 = 边框 + 6 + 6，与本值逐像素同位（探针核过 x/y 全等）。 */
+  padding: 12px 12px 12px 58px;
+  align-items: flex-start;
+  font-size: 15px;
+  max-width: none;
+  margin: 0;
+}
+#composer-line .cl-stop { align-self: center; }
+/* 展开态 = 磨砂卡（对话页）：整圈 hairline 描边淡入 + 圆角 10px（与线钮同值，不跳）。
+   不用 pop-in 缩放 —— 那是 v2「看着诡异」的来源之一：缩放会带动整条输入区位移。 */
+body:not(.no-msgs) #composer-row { border-color: var(--hairline); border-bottom-color: transparent; }
+body:not(.no-msgs) #composer-row[hidden] { border-color: transparent; }
+
+/* 底线两端的延伸小曲线（2026-12 用户点名「橙色线条能两边延伸一小段曲线吗」）。
+   做法：::before 画一条与框**同宽**（left/right:0）的 1px 底线，左右底角取框的 10px 圆角 ——
+   底线两端的弧正好贴着框左右侧边线的下圆角走（重合），不越界（用户澄清「不是真的长出输入框」）。
+   为什么不用 border 拼：border-bottom 的圆角端点止于框缘、且与侧边线圆角是两套半径；伪元素可独立取半径对齐。
+   三条纪律：
+     ① 只画在**看得见底线的那一颗**上：收起态归 line、展开态归 row（[hidden] 那颗 opacity 0，
+        伪元素跟着隐，不用另写守卫）；两颗的 ::before 同几何 ⇒ 开合时曲线不跳。
+     ② 临时会话（is-ephemeral）底线是
+        **虚线**，实线曲线接不上虚线节奏 —— 那一态不画（border 自己的圆角端仍在）。
+     ③ pointer-events:none：底线不抢点击（#composer 本就 none，这里显式写防将来改动）。 */
+#composer-row::before, #composer-line::before {
+  content: '';
+  position: absolute;
+  /* 2026-12 用户澄清「曲线要跟点开后输入框的侧边线曲线重合，不是真的长出输入框」：
+     旧版 left/right:-6px 把线探出框外 6px（「真的长出去」），退役。现在 left/right:0 与框同宽，
+     圆角取框的 10px ⇒ 底线两端的弧正好贴着框左右侧边线的下圆角走（重合），不越界。 */
+  left: 0; right: 0; bottom: -1px; /* 压住底边那 1px，与 border-bottom 同线位 */
+  height: 10px;                    /* = 框圆角 10px：弧高与侧边线下圆角同半径，曲线重合 */
+  border-bottom: 1px solid var(--accent);
+  border-bottom-left-radius: 10px;
+  border-bottom-right-radius: 10px;
+  pointer-events: none;
+}
+/* 临时会话：虚线底线走 border，这里把让位出去的底色补回来（::before 不画 —— 实线曲线接不上虚线节奏）。
+   必须放在所有 border-color 规则**之后**：no-msgs / not-no-msgs 那几条同优先级、靠顺序取胜，
+   写早了会被它们的 transparent 盖掉 ⇒ 虚线态整条底线消失。 */
+body.is-ephemeral #composer-row::before, body.is-ephemeral #composer-line::before { content: none; }
+body.is-ephemeral #composer-row, body.is-ephemeral #composer-line { border-bottom-color: var(--accent); }
+#attach-btn {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  /* margin-bottom:2px 退役（2026-12「无感」）：它曾把附件钮抬 2px，使 row 的内容高 = 38 >
+     textarea 的 37.5 ⇒ 展开态自然高 51.6 ≠ 收起态槽高 50，点开那一下整条长 1.6px、
+     placeholder 跟着挪（探针实锤的「闪」）。去掉后 textarea 是最高的孩子，两态自然高逐像素同值。 */
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#attach-btn { color: var(--accent); }
+#attach-btn:hover { color: var(--accent-hi); }
+#input {
+  flex: 1; resize: none; border: none; border-radius: 0;
+  background: transparent; color: var(--ink); padding: 6px 4px;
+  font: inherit; max-height: 200px; outline: none;
+}
+#input::placeholder { color: var(--dim); }
+/* 模型名幽灵钮：无边框，文字 + caret；hover 浮浅灰底（与回形针/发送钮同一语言） */
+#composer-model {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--accent);
+  max-width: 200px;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-2);
+  padding: 5px 8px;
+  cursor: pointer;
+  margin-bottom: 2px;
+}
+#composer-model .model-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#composer-model .model-caret { flex: none; display: inline-flex; opacity: .75; transition: transform 150ms ease-out; }
+/* 菜单打开：箭头翻转 180°，从「朝上（将弹出方向）」变「朝下（点击收回）」 */
+#composer-model .model-caret.open { transform: rotate(180deg); }
+#composer-model:hover { color: var(--accent-hi); background: var(--hover); }
+/* 自动选模型开关（四角星图标）：关着时只有轮廓（暗色），开着时赭橙高亮——
+   一眼能看出「我现在是不是在自动换模型」。 */
+#composer-auto {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--dim);
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-2);
+  padding: 0;
+  cursor: pointer;
+  margin-bottom: 2px;
+  /* #composer 是 pointer-events:none，其内元素必须自行打开命中（陷阱 2） */
+  pointer-events: auto;
+  opacity: .55;
+}
+#composer-auto:hover { background: var(--hover); opacity: .85; }
+#composer-auto.on { color: var(--accent); opacity: 1; background: var(--hover); }
+
+/* 模型下拉：悬浮于输入条上方，方向键可选 */
+/* 下拉以锚点为原点缩放淡入 150ms / 收起 120ms；用 visibility 延迟切换绕开全局 [hidden] 的 display:none */
+/* 模型下拉锚定输入条（880 居中栏）右端上方：随输入条走，空态居中时也贴着输入条 */
+#model-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: 300px;
+  pointer-events: auto;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transform-origin: bottom right;
+  transition: opacity 150ms ease-out, transform 150ms ease-out, visibility 0s;
+}
+#model-menu[hidden] {
+  display: block !important;
+  opacity: 0;
+  transform: scale(0.96);
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease-in, transform 120ms ease-in, visibility 0s linear 120ms;
+}
+/* 下拉过滤框 */
+#model-menu-filter {
+  display: block;
+  width: calc(100% - 10px);
+  margin: 5px 5px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+  outline: none;
+}
+#model-menu-filter:focus { border-color: var(--dim); }
+/* 限高跟视口走：矮窗口/空态居中时菜单不会顶出屏幕上缘 */
+#model-menu-list { max-height: min(260px, 38vh); overflow-y: auto; padding: 5px; }
+#model-menu-list button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  border-radius: var(--radius-2);
+}
+/* 模型下拉列表项与设置内列表项共用 .mini-item 几何；此处仅补菜单容器细节 */
+#model-menu-list button { border-radius: var(--radius-2); }
+#model-menu-list button:hover { background: var(--hover); } /* 指针悬停填充色 */
+#model-menu-list button.active { background: var(--hover); }
+#model-menu-list button.selected { color: var(--accent); font-weight: 600; }
+/* 发送钮：纯图标，无底无边；可发与否靠箭头浓淡区分 */
+#send-btn {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--accent);
+  font-size: 17px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#send-btn:hover:not(:disabled) { color: var(--accent-hi); }
+/* 禁用：图标浓度不变（与回形针/模型名同权重），仅光标提示不可点 */
+#send-btn:disabled {
+  cursor: not-allowed;
+}
+/* 风车态：赭橙叶片 */
+#send-btn.stop {
+  background: transparent;
+  color: var(--accent);
+}
+#send-btn.stop:hover { color: var(--accent-hi); }
+#send-btn.spinning svg { animation: windmill 1.6s linear infinite; }
+@keyframes windmill {
+  to { transform: rotate(360deg); }
+}
+
+/* ---------- 选项芯片：```choices 围栏块渲染成可点 chip 组 ---------- */
+.choices-box { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; counter-reset: choice; }
+.choice-chip {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--hairline);
+  background: var(--card);
+  color: var(--ink);
+  border-radius: var(--radius-2);
+  padding: 8px 14px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  counter-increment: choice;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+/* 自动序号：纯 CSS 计数器；伪元素不进 textContent，不影响点击发送文本与选中态比较 */
+.choice-chip::before { content: counter(choice) '.'; flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
+.choice-chip:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.choice-chip:active:not(:disabled) { transform: translateY(1px); opacity: 0.7; }
+.choice-chip.chosen { border-color: var(--accent); color: var(--accent); }
+.choice-chip.chosen::before { color: var(--accent); }
+.choices-box.picked .choice-chip { cursor: default; }
+.choices-box.picked .choice-chip:not(.chosen) { opacity: 0.45; }
+/* 多选组：序号换成复选框，勾选项赭褐高亮，组底发送钮合并发送 */
+.choices-box.multi .choice-chip::before {
+  content: '';
+  display: inline-block;
+  width: 13px; height: 13px;
+  border: 1px solid var(--dim);
+  border-radius: 4px;
+  vertical-align: -2px;
+}
+.choices-box.multi .choice-chip.checked { border-color: var(--accent); color: var(--accent); }
+.choices-box.multi .choice-chip.checked::before {
+  content: '✓';
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-size: 10px; line-height: 12px; text-align: center;
+}
+.choices-send {
+  margin-top: 8px;
+  align-self: flex-start;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  border-radius: var(--radius-2);
+  padding: 6px 16px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+.choices-send:hover:not(:disabled) { background: var(--accent-soft); }
+.choices-send:active:not(:disabled) { transform: translateY(1px); opacity: 0.7; }
+.choices-send:disabled { opacity: 0.45; cursor: not-allowed; }
+/* 确认条「全部允许」：整行宽，与逐项允许同视觉语言 */
+.btn-allow-all { width: 100%; margin-top: 8px; }
+
+/* 键盘可达性：主色细环只给键盘焦点 */
+#attach-btn:focus-visible,
+#msg-search-close:focus-visible,
+.ms-hit:focus-visible,
+#open-msg-search:focus-visible,
+#composer-model:focus-visible,
+#composer-auto:focus-visible,
+#send-btn:focus-visible,
+.rail-btn:focus-visible,
+.chip:focus-visible,
+.copy-btn:focus-visible,
+.session-item:focus-visible,
+.choice-chip:focus-visible,
+.choices-send:focus-visible,
+.mini-btn:focus-visible,
+.setnav-item:focus-visible,
+.data-row.openable:focus-visible,
+.seg-btn:focus-visible,
+.switch:focus-visible,
+.msg-continue:focus-visible,
+.ctx-item:focus-visible,
+.tool-card-head:focus-visible,
+.tool-details summary:focus-visible,
+.tool-confirm-actions button:focus-visible,
+.btn-allow-all:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* 删除撤销提示条：输入条上方居中，10 秒窗口 */
+/* 撤销条与提示条**同一条规则**（同一个位置、同一套几何）—— 区别只在语义：
+   撤销条有 10 秒窗口且**到点会真的执行删除**（那是待办，不是提示），提示条只是说一句话。
+   两条都在 #composer（pointer-events:none）里，所以各自恢复可点。 */
+#undo-toast, #toast {
+  max-width: 880px;
+  margin: 0 auto 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  pointer-events: auto;
+  font-size: 13px;
+  color: var(--dim);
+  animation: pop-in 150ms ease-out;
+}
+#undo-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+#undo-btn:hover { color: var(--accent-hi); }
+
+/* 提示条（清单第 7 条「提示框统一」）：点了就收（它自己也会到点消失）；
+   失败用 danger 红 —— 与 .composer-warn 同一个色系（红在这个视觉体系里只用于报错）。 */
+#toast { cursor: pointer; }
+#toast.toast-err { color: var(--danger); }
+
+/* 工具调用确认条：在 #composer（pointer-events:none）内，必须自行恢复可点；
+   限高 + 内部滚动：参数很长时条不许高过视口，顶部请求必须滚得到。
+   ⚠ 位置纪律（2026-12 三修）：必须插在 **.composer-stack 之外**的上方（tool-confirm.js：
+   stack.parentNode.insertBefore(bar, stack)）。槽是叠槽（line inset:0 铺满整槽 + 不透明底），
+   条子若进槽内流（无论排第几）槽高就被撑到条高、线底把条子拦腰盖住（用户截图 + 探针实锤）。
+   槽外占流 ⇒ 槽高恒定 51、线/框/条互不侵占；max-width/margin 与槽同值 ⇒ 同轴。 */
+.tool-confirm-bar {
+  max-width: 880px;
+  margin: 0 auto 10px;
+  max-height: 38vh;
+  overflow-y: auto;
+  pointer-events: auto;
+  background: var(--bg); /* 实底遮住身后消息，不用毛玻璃 */
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  padding: 12px 16px;
+  animation: pop-in 150ms ease-out;
+}
+/* 工具执行进度条（批次 14）：与确认条同一套外形（实底、细线、圆角、同一个 .tool-card-head），
+   因为它是同一件事的第三阶段。区别：不可点，也不吸滚动条 —— 它只报「第几个、共几个」。
+   2026-12 二修（跳位根因②）：**悬浮不占流**。旧版它是 .composer-stack 的流内孩子，每个工具
+   开始执行插一条（~50px）、结果到达摘一条 → #composer（bottom:0 绝对定位）高度 ±50px →
+   整条输入区（含「说点什么…」）上跳再落回，一轮几十个工具就跳几十次（用户截图实锤）。
+   现在 absolute 钉在 stack 顶上方 10px：进出布局零影响，输入区/底部避让/正文全不动；
+   宽度与 stack 同（left/right:0），实底遮正文，pop-in 只动 opacity/scale 不动几何。
+   线态下也显示（syncComposerLine 不再因它强制展开）：风车在线上转、进度悬在线上方。 */
+.tool-run-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 10px);
+  pointer-events: auto; /* #composer 是 pointer-events:none，见陷阱 2 */
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  padding: 10px 16px;
+  animation: pop-in 150ms ease-out;
+}
+/* 活体指示（与「等待首字」的跳动圆点同一条理由）：静止的一行字和「卡死」在屏幕上没有区别。
+   全局那条 prefers-reduced-motion 会把它的时长压到 0.01ms（等于不动），不必再单写一份。 */
+.tool-run-bar .run-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: run-pulse 1.1s ease-in-out infinite;
+}
+@keyframes run-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+/* 参数预览限三行：点击展开全文（批准前必须能看全），再点收起 */
+.tool-confirm-args {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+.tool-confirm-args.expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+}
+/* 说人话主行（2026-12）：确认条里「动作 + 哪个文件夹里的哪个文件」那句，正常字重、正文色 ——
+   它是给人读的第一行；原始参数降级为下面的 .raw 小字（可展开兜底，安全闸门不藏真参数）。 */
+.tool-confirm-human {
+  font-size: 13px;
+  color: var(--ink);
+  margin-bottom: 4px;
+  word-break: break-all;
+}
+/* 翻译在场时：名字位是中文动作词，不再用等宽字体（等宽是给函数名/路径的） */
+.tool-confirm-name.human,
+.tool-name.human {
+  font-family: inherit;
+}
+/* 原始参数兜底行：默认一行截断（人话已在上面说清），点击展开看全 —— 与旧 .tool-confirm-args
+   同一套展开机制（.expanded），只是默认更矮、颜色更淡，明示「这是兜底不是主行」。 */
+.tool-confirm-args.raw {
+  -webkit-line-clamp: 1;
+  font-size: 11px;
+  opacity: 0.75;
+}
+.tool-confirm-args.raw.expanded {
+  -webkit-line-clamp: unset;
+  opacity: 1;
+}
+.tool-confirm-item {
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+.tool-confirm-item:last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.tool-confirm-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.tool-confirm-name {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 标签不用填充贴纸：纯文字着色 */
+.tool-confirm-badge {
+  font-size: 11px;
+}
+.tool-confirm-badge.auto {
+  color: var(--accent);
+}
+.tool-confirm-badge.manual {
+  color: var(--dim);
+}
+/* 可点撤销的信任徽标（按钮语义）：与静态徽标同样式，只多出「可点」的两个暗示（手型 + 虚线下划线）。
+   ⚠ 它也是 .tool-confirm-bar 里的 <button>，会吃到上面那条基础钮规则（0,1,1）——
+   min-height/font-size 必须在这里显式压回去（0,2,0），否则一颗 11px 的文字徽标被撑成 32px 的钮。 */
+.tool-confirm-badge.revocable {
+  background: none;
+  border: 0;
+  padding: 0;
+  min-height: 0;
+  font-size: 11px;
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+.tool-confirm-badge.revocable:hover {
+  color: var(--ink);
+}
+.tool-confirm-args {
+  font-size: 12px;
+  color: var(--dim);
+  margin-bottom: 8px;
+  word-break: break-all;
+}
+/* 越界落点红字：重定向目标在工作目录之外（红=报错/危险，与 .composer-warn 同一色系） */
+.tool-confirm-warn {
+  margin-bottom: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger);
+  word-break: break-all;
+}
+/* 第三刀：越界落点的逐次豁免勾选框（一次性、绑定这一条命令）。amber 色系 —— 它是「放宽」不是「报错」，
+   与上方红字警告形成「危险 → 你可以选择放行这一次」的视觉顺序 */
+.tool-confirm-waive {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--warn);
+  cursor: pointer;
+}
+.tool-confirm-waive input { margin-top: 2px; accent-color: var(--warn); }
+/* 未设置工作目录：黄字提示（amber=提醒，不是 danger；命令照旧可允许/拒绝，不静默拒绝） */
+.tool-confirm-note {
+  margin-bottom: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--warn);
+  word-break: break-all;
+}
+/* 决策钮收进头行右侧（2026-12 重排，用户原话「就是单纯放大了一下，极其的丑」）：
+   工具名+徽标在左、允许/拒绝在右，一条工具一行头，不再让两颗大胶囊独占一整行。
+   命中区不缩回「误触」量级：32px 高 + 8px 间距（相反语义仍分开），只是不再 40px 大字撑场面。 */
+.tool-confirm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto; /* 顶到头行最右 */
+  flex: none;
+}
+/* 已决态同样收在头行右侧（✓ 已允许 / ✗ 已拒绝），纯文字着色，不占按钮位 */
+.tool-decided { margin-left: auto; flex: none; font-size: 12px; }
+.tool-decided.ok { color: var(--accent); }
+.tool-decided.no { color: var(--dim); }
+/* 确认按钮：线条语言（胶囊 + 描边），不用填充块。
+   ⚠ 选择器挂在 .tool-confirm-bar 上而不是 .tool-confirm-actions：「全部允许」是**直接挂在条上**的
+   （app.js renderToolConfirmBar 末尾 bar.appendChild(all)），它不在 .tool-confirm-actions 里 ——
+   老选择器命中不到它，于是那颗键一直长着**浏览器默认按钮**的样子（方角、灰底、系统字体），
+   与旁边两颗胶囊钮不是一族（用户原话：「『全部允许』的按键 ui 线条设计与其他按键不统一」）。 */
+.tool-confirm-bar button {
+  min-height: 32px;
+  padding: 5px 18px;
+  border-radius: 999px;
+  /* 描边用赭橙而不是 hairline（2026-12 用户原话「现在按钮全是灰的，还是要有个颜色的边框线」）：
+     hairline 太淡，整条确认条上没有任何一颗钮看起来「可按」。着色只加在**边框**上、
+     字色仍是 --dim、底仍透明 —— 三颗钮（允许/拒绝/全部允许）一起变，同款原则不破。 */
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--dim);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+/* 允许/拒绝**完全同款**（2026-12，用户原话「光同意有颜色不是诱导我点嘛」）：
+   旧版给允许加赭橙描边+淡赭橙底、拒绝纯灰 —— 视觉上把「允许」捧成主路径，等于诱导用户
+   点那个会真执行动作的钮。安全决策不该有视觉偏向：两颗钮同描边、同字色、同透明底，
+   全部走上面 .tool-confirm-bar button 的基础规则，这里不再给任何一颗开小灶。
+   ⚠ 「同款」≠「全灰」：后来整排灰到用户找不到钮（见上），纠偏是给**所有颗**统一上
+   赭橙描边，而不是回到给允许单独着色 —— 颜色可以醒目，偏向不可以有。
+   （历史教训保留：「全部允许」直接挂在条上、不在 .tool-confirm-actions 里，
+   老选择器命中不到它 → 它曾长成浏览器默认按钮。现在统一走基础规则，天然同族；
+   e2e allowAllStyled 钉「与逐项钮 computed 逐项相等」，同款化后依然成立。） */
+.tool-confirm-bar button:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+/* 「全部允许」挂在条尾（不在逐项 actions 里）：右对齐成一条安静的收尾动作，
+   与逐项允许钮同族（e2e 钉的是 computed 圆角/边色/字色逐项相等，不依赖位置）。 */
+.tool-confirm-bar .btn-allow-all {
+  display: block;
+  margin: 10px 0 0 auto;
+}
+
+/* 用量看板 v2：数字先行 + 纯 CSS 柱状趋势；价目表是唯一需要输入的地方。
+   旧版三张描边卡 + 两张全量表格把「看一眼花了多少」变成「读台账」，这里只留：
+   总额三数 / 14 天花费柱 / 花费 Top5 会话 / 价目表编辑器。 */
+#usage-dialog {
+  width: min(680px, 94vw); max-height: 84vh; padding: 0;
+  border: 1px solid var(--hairline); border-radius: var(--radius-4);
+  background: var(--bg); color: var(--ink); box-shadow: var(--shadow-md);
+  overflow: hidden; /* 滚动只交给 .usage-content，dialog 自己不滚（双层滚动=滑块出格） */
+}
+#usage-dialog::backdrop { background: rgba(20, 24, 30, 0.25); }
+/* max-height 扣掉上下边框 2px：旧版 content 84vh + dialog 84vh + 边框 → 内容比窗高 2px，
+   滚动条/末行被裁在窗外（用户原话「用量统计界面的滑块设计出格了」）。 */
+.usage-content { padding: 22px 26px; max-height: calc(84vh - 2px); overflow-y: auto; }
+.usage-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+.usage-header h2 { margin: 0; font-family: var(--font-serif); font-size: 18px; font-weight: 400; letter-spacing: 1px; }
+.dialog-close { background: transparent; border: none; color: var(--dim); font-size: 20px; cursor: pointer; padding: 4px 8px; border-radius: var(--radius-2); }
+.dialog-close:hover { color: var(--ink); }
+.usage-summary { display: flex; gap: 40px; padding: 2px 2px 16px; border-bottom: 1px solid var(--hairline); margin-bottom: 18px; }
+.usage-stat { display: flex; flex-direction: column; gap: 2px; }
+.usage-value { font-size: 22px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.usage-label { font-size: 12px; color: var(--dim); }
+.usage-section { margin-bottom: 20px; }
+.usage-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 10px; color: var(--ink); }
+.usage-hint { font-weight: 400; font-size: 12px; color: var(--dim); }
+.usage-empty { font-size: 12.5px; color: var(--dim); padding: 6px 2px; }
+/* 柱状趋势：高度 = 当日花费 / 14 天内最高日；纯 CSS，不引图表库 */
+.usage-chart { display: flex; align-items: flex-end; gap: 6px; height: 96px; padding: 0 2px; }
+.bar-col { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; }
+.bar { width: 100%; max-width: 26px; border-radius: 4px 4px 0 0; background: var(--accent-soft); }
+.bar-col:hover .bar { background: var(--accent); }
+.bar-day { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.usage-top { display: flex; flex-direction: column; }
+.top-row { display: flex; align-items: baseline; gap: 10px; padding: 6px 2px; border-bottom: 1px solid var(--hairline); font-size: 13px; }
+.top-row:last-child { border-bottom: none; }
+.top-rank { flex: none; width: 14px; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.top-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-tokens { flex: none; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.top-cost { flex: none; font-variant-numeric: tabular-nums; font-weight: 600; }
+/* 按模型一览（2026-12「计量面板一点也不准」）：行形状与 Top 会话同款，未配价标记用弱色不刺眼 */
+.usage-models { display: flex; flex-direction: column; }
+.model-row { display: flex; align-items: baseline; gap: 10px; padding: 6px 2px; border-bottom: 1px solid var(--hairline); font-size: 13px; }
+.model-row:last-child { border-bottom: none; }
+.model-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+.model-prov { color: var(--dim); font-size: 11px; }
+.model-tokens { flex: none; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.model-cost { flex: none; font-variant-numeric: tabular-nums; font-weight: 600; }
+.model-unpriced { color: var(--dim); font-weight: 400; font-size: 12px; }
+/* 价目表：行内编辑，无外框；输入框平时透明、hover 显细边、focus 显边 */
+.pricing-editor { display: flex; flex-direction: column; }
+.pricing-row {
+  display: grid; grid-template-columns: minmax(120px, 1.2fr) auto 1.4fr auto;
+  gap: 10px; align-items: center; padding: 6px 2px;
+  border-bottom: 1px solid var(--hairline); font-size: 13px;
+}
+.pricing-row:last-child { border-bottom: none; }
+/* #pricing-editor 前缀是必需的：通用 dialog input 规则带属性选择器，特异性更高，
+   不加 id 前缀压不住它（价目表输入框要「平时无边框、hover 才显形」） */
+#pricing-editor .pricing-row input {
+  padding: 5px 8px; border: 1px solid transparent; border-radius: var(--radius-2);
+  background: transparent; color: var(--ink); font-size: 13px; width: 100%;
+}
+#pricing-editor .pricing-row input:hover { border-color: var(--hairline); }
+#pricing-editor .pricing-row input:focus { border-color: var(--dim); outline: none; }
+.pricing-nums { display: flex; align-items: center; gap: 4px; }
+.pricing-nums input { width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.pricing-nums .slash { color: var(--dim); }
+.pricing-model { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
+.pricing-del { border: none; background: transparent; color: var(--dim); cursor: pointer; border-radius: 50%; width: 24px; height: 24px; font-size: 12px; }
+.pricing-del:hover { color: var(--danger); }
+#pricing-editor .pricing-row.add input { border-color: var(--hairline); }
+.pricing-add { border: none; background: transparent; color: var(--accent); cursor: pointer; font-size: 12.5px; padding: 4px 6px; }
+.pricing-add:hover { color: var(--accent-hi); }
+.pricing-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 10px; }
+/* 同步官方价（2026-12）：次级动作（补账），视觉重量低于「保存」主钮；转圈期间禁用防连点 */
+.pricing-sync { border: 1px solid var(--hairline); background: transparent; color: var(--ink); border-radius: var(--radius-2); padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
+.pricing-sync:hover { border-color: var(--dim); }
+.pricing-sync:disabled { color: var(--dim); cursor: default; }
+.btn-primary { background: var(--accent); color: #fff; border: none; border-radius: var(--radius-2); padding: 7px 16px; font-size: 13px; cursor: pointer; }
+.btn-primary:hover { background: var(--accent-hi); }
+
+/* 调试面板 */
+.debug-header {
+  font-size: 12px;
+  color: var(--dim);
+  margin-bottom: 8px;
+}
+.debug-content {
+  background: var(--code-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  max-height: 300px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 上下文截断提示 */
+.context-notice {
+  text-align: center;
+  font-size: 12px;
+  color: var(--dim);
+  padding: 8px 16px;
+  margin: 8px 0;
+  background: var(--hover);
+  border-radius: var(--radius-2);
+}
+
+/* 工具调用卡片（历史消息中的工具调用） */
+.tool-card {
+  margin: 6px 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+}
+/* 卡片头 = 一行摘要，可点（是 <button> 不是 <div>：键盘要能 Tab 到、Enter 能开，见陷阱 22） */
+.tool-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: .02em;
+  color: var(--dim);
+  text-align: left;
+  cursor: pointer;
+}
+.tool-card-head:hover { color: var(--ink); }
+.tool-card-head .tc-caret { flex: none; width: 10px; }
+.tool-card-head .tc-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
+.tool-card-body { margin-top: 8px; }
+.tool-item {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--hairline);
+}
+.tool-item:last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.tool-name {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.tool-status {
+  font-size: 12px;
+}
+.tool-status.status-completed { color: var(--accent); }
+.tool-status.status-rejected { color: var(--danger); }
+.tool-status.status-running { color: var(--dim); }
+.tool-details {
+  font-size: 12px;
+}
+.tool-details summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  cursor: pointer;
+  color: var(--dim);
+  user-select: none;
+}
+.tool-details summary::before { content: '▸'; flex: none; font-size: 10px; }
+.tool-details[open] summary::before { content: '▾'; }
+.tool-details summary .tool-name { flex: none; }
+.tool-details summary .tool-brief { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
+.tool-details summary .tool-status { flex: none; }
+.tool-details summary:hover {
+  color: var(--ink);
+}
+.tool-args, .tool-result {
+  margin-top: 8px;
+}
+.tool-args strong, .tool-result strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--dim);
+  font-weight: 500;
+}
+.tool-args pre, .tool-result pre {
+  background: var(--code-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  padding: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+}
+
+/* 回到底部：与输入条同列（880 居中栏）右对齐，紧贴其上方，视觉成组。
+   2026-12 二修：wrap 也**悬浮不占流**（absolute 钉在 .composer-stack 顶上方）——
+   旧版流内占位，显隐一次输入区高度就变一次（±36px），与工具条插拔同族的跳位源。
+   与 .tool-run-bar 同锚点：两者同时在场时 wrap 在上、条在下（wrap bottom 偏移更大），不叠印。 */
+#scroll-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 56px);
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+#scroll-bottom {
+  pointer-events: auto;
+  margin-bottom: 10px; /* 间距挂在按钮上：隐藏时不留空缝 */
+  border: 1px solid var(--hairline); border-radius: 999px;
+  background: transparent; /* 与输入框同款：同色底 + 线条 */
+  color: var(--accent); cursor: pointer; padding: 6px 15px; font-size: 13px;
+}
+
+/* 学习目录 / 随堂答疑 / 讲义长文排版 / 折条（批次 48–56）样式已随学习功能 2026-12 退役整体删除。 */
+
+/* ---------- 设置对话框 ---------- */
+dialog {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-4);
+  background: var(--bg);
+  color: var(--ink);
+  width: 460px;
+  padding: 0;
+  box-shadow: var(--shadow-md);
+}
+dialog::backdrop {
+  background: rgba(20, 24, 30, 0.25);
+  transition: opacity 200ms ease-out;
+}
+dialog[open]::backdrop { opacity: 1; }
+@starting-style {
+  dialog[open]::backdrop { opacity: 0; }
+}
+/* 弹窗浮起：scale 0.98→1 + 上浮 6px */
+dialog[open] {
+  animation: dialog-in 200ms ease-out;
+}
+@keyframes dialog-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+/* 掉帧收口（2026-12）原为「dialog 开着 → 关 backdrop-filter」；毛玻璃已随「字会重叠」修复
+   整族退役（输入条/回底钮改预混实底），此规则无事可做，删除。 */
+/* 设置窗体限高 + 内部滚动：内容再长也不超出窗口（旧问题：首尾伸出屏幕外） */
+dialog form { padding: 20px 26px 0; display: flex; flex-direction: column; gap: 0; max-height: min(78vh, 720px); }
+
+/* 设置窗 v3：左导航 + 右滚动区 + 行式设置（左名字/说明，右控件）。
+   v2 的毛病：每组一张描边卡 + 灰底输入框，框套框显臃肿；v3 去掉卡边框与卡底，
+   分组之间只用一条细分隔线，输入框透明坐在窗底上、hover/focus 才显边框。
+   骨架未变：.settings-shell > .settings-nav + .settings-main（.settings-body 滚动 +
+   .settings-foot 常驻底栏）；新设置项仍加在 .settings-body 内（低频进 #settings-advanced）。
+   2026-12 重设计：高级/隐私从 details 折叠区改成常开 section（用户原话「设置滑块还是要点一下
+   才能滑到高级设置」）—— 五个分区一条滚动流，左导航只负责定位，没有「先展开」这道闸。 */
+#settings-dialog { width: min(880px, 96vw); }
+#settings-dialog form { padding: 0; max-height: min(86vh, 860px); }
+.settings-shell { display: flex; flex: 1; min-height: 0; }
+.settings-nav {
+  flex: none; width: 148px; display: flex; flex-direction: column; gap: 4px;
+  padding: 20px 12px 16px 18px; border-right: 1px solid var(--hairline);
+}
+.settings-head { padding: 0 8px 12px; }
+.settings-sub { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--dim); }
+.setnav-item {
+  border: none; background: transparent; text-align: left; cursor: pointer;
+  color: var(--dim); font: inherit; font-size: 13px;
+  padding: 8px 12px; border-radius: var(--radius-2);
+  transition: background 120ms ease-out, color 120ms ease-out;
+}
+.setnav-item:hover { background: var(--hover); color: var(--ink); }
+.setnav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.settings-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.settings-body {
+  flex: 1; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 0;
+  padding: 14px 28px 20px; scroll-behavior: smooth;
+}
+/* flex: 0 0 auto 不是装饰：.settings-body 是**列向 flex**，默认 flex-shrink:1 —— 内容一多，
+   各分区会被压着缩，容器反而不溢出、滚动条不出现（「滚轮滑不到下面的隐私分区」其中一个成因）。
+   固定住各自高度，溢出交给 overflow-y 去滚。 */
+.settings-body > * { scroll-margin-top: 6px; flex: 0 0 auto; }
+
+/* 权限清单（清单第 11 条）：每行与其它 .set-row 同款，只在「关掉」时点一下名 ——
+   一列绿开关扫过去看不出「哪几项现在是关着的」，而这份清单的价值恰恰是那几项。 */
+#perm-list { display: flex; flex-direction: column; gap: 8px; }
+.perm-row.off .set-name,
+.perm-row.off .set-desc { color: var(--danger); }
+.perm-row.off .set-desc { opacity: 0.8; }
+/* 分组：无边框无底色，靠一条顶分隔线分区；首组贴顶不加线 */
+.set-group, #settings-advanced, #settings-data { background: transparent; border: none; border-top: 1px solid var(--hairline); border-radius: 0; }
+.settings-body > :first-child { border-top: none; }
+.set-group { padding: 16px 2px 12px; display: flex; flex-direction: column; gap: 8px; }
+.set-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.set-group-title { font-size: 12px; font-weight: 600; color: var(--dim); letter-spacing: 1.5px; }
+.set-group-tools { display: flex; align-items: center; gap: 6px; }
+.mini-btn {
+  border: 1px solid var(--hairline); border-radius: 999px; background: transparent;
+  color: var(--dim); font: inherit; font-size: 12px; padding: 3px 11px; cursor: pointer;
+}
+.mini-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.mini-btn:disabled { opacity: 0.5; cursor: default; }
+.settings-foot {
+  flex: none; padding: 12px 28px 16px; background: var(--bg);
+  border-top: 1px solid var(--hairline);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.foot-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.security-note { font-size: 12px; color: var(--dim); opacity: 0.85; }
+.security-note.warn { color: var(--danger); opacity: 1; }
+/* 高级/隐私分区（2026-12 起是常开 section，不再是 details）：标题走 .set-group-head 同款，
+   内容 .adv-body 行距比 .set-group 紧一档（行式设置自带 12px 上下 padding）。 */
+#settings-advanced .adv-body, #settings-data .adv-body { display: flex; flex-direction: column; gap: 18px; padding: 8px 2px 14px; }
+/* 小节（2026-12 密度收口）：高级/隐私内部按语义分组 —— 组内行与行之间只隔 2px（行自带 9px padding），
+   组与组之间 18px 留白 + 一行小节头。治「17 行平铺一屏全是行」：眼睛先扫到 5 个小节头，再进组看行。 */
+.set-sub { display: flex; flex-direction: column; gap: 2px; }
+.set-sub-head {
+  font-size: 11px; font-weight: 600; color: var(--dim); opacity: 0.75;
+  letter-spacing: 1px; padding: 0 0 4px;
+}
+/* 行式设置：左名字/说明、右控件；stack = 控件换行占满（工作目录/规则/提示词这类长内容） */
+/* flex-direction 必须显式写 row：dialog label 的老规则是 column，会把 label.set-row 竖排（开关掉到文字下面居中） */
+.set-row { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 18px; padding: 9px 0; }
+.set-row.stack { flex-direction: column; align-items: stretch; gap: 6px; }
+.set-txt { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+/* 设置窗字阶三档（「字体大小都不统一」的收口）：13 = 名字/标题/按钮/输入框，12 = 一切说明文字，
+   11 = 微徽标与 ▸ 标记；body 的 15px 只留给聊天正文，不进对话框。 */
+.set-name { font-size: 14px; color: var(--ink); }
+/* 说明文字默认收两行：隐私区几条说明是段落级的，全摊开时一屏全是灰字（「设置界面太拥堵」的成因）。
+   全文不删 —— 悬停/焦点落在该行就展开（开关在行内，摸开关也算），点说明本身加 .open 钉住展开再读。
+   权限清单行豁免：关掉时的红字状态要靠说明一眼可见，不许收。 */
+/* 2026-12 密度收口：默认收**一行**（原两行）—— 一屏灰字减半；悬停/焦点/点击钉住展开的
+   三支逻辑原样（下方规则未动），权限行豁免也原样。全文一个字没删。 */
+.set-desc {
+  font-size: 12px; line-height: 1.55; color: var(--dim);
+  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+}
+.set-row:hover .set-desc, .set-row:focus-within .set-desc, .set-desc.open {
+  display: block; -webkit-line-clamp: unset;
+}
+/* 掉帧收口（2026-12）：滚动期间冻结 hover/focus 展开 —— 光标停在正文上滚动时，行接连进出
+   hover 会让 5130px 的列反复整体重排（掉帧主因，内容还在光标下跳）。.scrolling 由
+   settings-core 的 scroll 监听挂/摘（停滚 160ms 解冻）；点击钉住(.open)不受影响。 */
+.settings-body.scrolling .set-row:hover .set-desc,
+.settings-body.scrolling .set-row:focus-within .set-desc {
+  display: -webkit-box; -webkit-line-clamp: 1;
+}
+.settings-body.scrolling .set-desc.open { display: block; -webkit-line-clamp: unset; }
+.perm-row .set-desc { display: block; -webkit-line-clamp: unset; }
+/* 余额查询结果挂在名称下方当状态行；空时不占行（2026-12 恢复余额功能时一并恢复） */
+#balance-result:empty { display: none; }
+.set-row > input[type='text'], .set-row > input[type='password'],
+.set-row .row > input[type='text'], .set-row .row > input[type='password'] { width: 250px; }
+.set-row.stack .row > input[type='text'] { width: auto; flex: 1; min-width: 0; }
+input.num { width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+input.num.wide { width: 110px; }
+.num-pair { display: flex; align-items: center; gap: 6px; flex: none; }
+.num-pair .unit { font-size: 12px; color: var(--dim); }
+.set-row textarea { width: 100%; resize: vertical; }
+textarea.code { font-family: var(--font-mono); font-size: 12px; line-height: 1.6; }
+/* 开关滑块：取代裸复选框（旧版一排方框既丑又点不准）；开态用唯一强调色 */
+.switch {
+  appearance: none; -webkit-appearance: none; flex: none;
+  width: 34px; height: 20px; margin: 0; border: none; border-radius: 999px;
+  background: var(--active); position: relative; cursor: pointer;
+  transition: background 140ms ease-out;
+}
+.switch::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: left 140ms ease-out;
+}
+.switch:checked { background: var(--accent); }
+.switch:checked::after { left: 17px; }
+/* 取向分段控件（取代原生 select）：值仍写进隐藏输入 #set-autoroute-optimize */
+.seg { display: inline-flex; flex: none; border: 1px solid var(--hairline); border-radius: 999px; padding: 2px; gap: 2px; }
+.seg-btn { border: none; background: transparent; border-radius: 999px; padding: 3px 12px; font: inherit; font-size: 12px; color: var(--dim); cursor: pointer; }
+.seg-btn:hover { color: var(--ink); }
+.seg-btn.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+/* 「这些东西都在哪儿」清单（清单第 4 条）：行复用 .data-row.openable（可点开看实物），
+   徽标说清「含不含对话正文」—— 那是用户决定先清哪几份的依据，扫一眼就该看得出来。 */
+.data-badge {
+  flex: none; font-size: 11px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--hairline); color: var(--dim);
+}
+.data-badge.warn { border-color: var(--warn); color: var(--warn); }
+/* 容器定 12 = 说明档：行内正文（.data-meta 那段「里面是什么」）原先跟着 button 的 font:inherit
+   吃到 body 的 15px，比隔壁 .set-desc 大出三档 —— 「字体大小都不统一」就是它。名字单独抬到 13 与 .set-name 同档。 */
+#data-describe { display: flex; flex-direction: column; font-size: 12px; }
+#data-describe .data-name { font-size: 13px; }
+.data-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; }
+.data-summary { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--ink); }
+/* 这些行是 <button>（可点开目录），而 dialog button 带着 white-space:nowrap（给保存/取消钮的），
+   会继承进行内正文：每行被压成单行、横向溢出到窗边被裁断，连省略号都没有（「不是一样的？」截图）。
+   上一轮收 .set-desc 管不到这里 —— 成因不同，在这儿复位。 */
+.data-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 4px 0; border-bottom: 1px solid var(--hairline); white-space: normal; }
+/* 「打开目录」出口（批次 13）：总览每一行都是可点按钮 —— 有数字也得有路看见实物。
+   按钮的默认外观（灰底、边框、居中字、系统字体）必须清干净：这些行是**数据表的一行**，不是控件。
+   末行那条 border-bottom:none 靠文件顺序压过这里（同权重），所以本块必须写在它前面。 */
+.data-row.openable { width: 100%; text-align: left; font: inherit; color: var(--ink); background: none; border: none; border-bottom: 1px solid var(--hairline); cursor: pointer; }
+.data-row.openable:hover, .data-row.openable:focus-visible { background: var(--hover); }
+/* 「↗ 打开」只在悬停/聚焦时现形：平时不抢注意力，要找它的时候一定看得见 */
+.data-open-hint { flex: none; font-size: 12px; color: var(--dim); opacity: 0; transition: opacity 120ms ease-out; }
+.data-row.openable:hover .data-open-hint, .data-row.openable:focus-visible .data-open-hint { opacity: 1; }
+.data-row:last-child { border-bottom: none; }
+.data-name { flex: none; width: 148px; color: var(--dim); }
+.data-meta { flex: 1 1 auto; min-width: 0; }
+.data-size { flex: none; font-variant-numeric: tabular-nums; }
+/* 「什么时候写 · 怎么清」一行按 .set-desc 同款规矩收一行：悬停/聚焦该行展开全文。
+   这里没有「点击钉住」：整行是按钮，点击的语义是「打开目录」，不能兼作展开。 */
+.data-note {
+  flex: 1 1 100%; font-size: 12px; color: var(--dim); opacity: 0.85;
+  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+}
+.data-row:hover .data-note, .data-row:focus-visible .data-note { display: block; -webkit-line-clamp: unset; }
+.data-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
+.data-actions .mini-btn.danger { color: var(--danger); border-color: var(--hairline); }
+.data-actions .mini-btn.danger:hover:not(:disabled) { color: #fff; background: #c0392b; border-color: #c0392b; }
+/* 两段式防误删的武装态（2026-12）：第一次点只变红说话，4 秒内再点同一下才执行。
+   红底白字 + 加粗：与「普通可点」一眼可分，手滑的那一下不会看起来像已经删了。 */
+.data-actions .mini-btn.arming { color: #fff; background: #c0392b; border-color: #c0392b; font-weight: 600; }
+#data-status { min-height: 15px; }
+/* 出网台账查看器（2026-12「为什么我自己不可以读」）：行是可点按钮（点开原始记录），
+   与 .data-row.openable 同一条纪律 —— 数据表的一行，不是控件：默认外观清干净。
+   容器限高滚动：一卷几千行不许把设置页撑到天际。 */
+.egress-view { max-height: 320px; overflow-y: auto; font-size: 12px; border: 1px solid var(--hairline); border-radius: var(--radius-2); padding: 2px 8px; }
+.egress-row-wrap { border-bottom: 1px solid var(--hairline); }
+.egress-row-wrap:last-child { border-bottom: none; }
+.egress-row {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; width: 100%;
+  padding: 3px 0; text-align: left; font: inherit; color: var(--ink);
+  background: none; border: none; cursor: pointer; white-space: normal;
+}
+.egress-row:hover, .egress-row:focus-visible { background: var(--hover); }
+.egress-time { flex: none; font-variant-numeric: tabular-nums; color: var(--dim); }
+.egress-kind { flex: none; min-width: 52px; }
+.egress-host { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.egress-model { flex: none; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.egress-bytes { flex: none; font-variant-numeric: tabular-nums; }
+.egress-imgs { flex: none; color: var(--warn); }
+/* 原始行：等宽小字，长行折行不横滚（取证字段 sha/rid 一屏内读得完） */
+.egress-raw { font-family: var(--font-mono, monospace); font-size: 11px; color: var(--dim); padding: 2px 0 6px; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* 卷/种类下拉是原生 <select>（两个低频筛选不值得自绘），类名刻意**不叫 .mini-select** ——
+   那是自绘下拉组件的类（Provider 管理段），同名会被它的 display:flex 等几何盖掉原生行为。 */
+.egress-select { font: inherit; font-size: 12px; color: var(--ink); background: var(--bg, transparent); border: 1px solid var(--hairline); border-radius: var(--radius-2); padding: 2px 6px; }
+#egress-status { min-height: 15px; }
+dialog h2 { margin: 0 0 2px; font-family: var(--font-serif); font-size: 18px; font-weight: 400; letter-spacing: 1px; }
+dialog label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--dim); }
+dialog input[type='text'], dialog input[type='password'], dialog input[type='number'], dialog textarea, dialog select {
+  border: 1px solid var(--hairline); border-radius: var(--radius-2); background: transparent;
+  color: var(--ink); padding: 8px 12px; font: inherit; font-size: 13px; outline: none;
+  transition: border-color 120ms ease-out;
+}
+/* select 的下拉面板用系统底色（transparent 在部分 Windows 主题下会让选项白字白底） */
+dialog select option { background: var(--bg); color: var(--ink); }
+dialog input:hover, dialog textarea:hover, dialog select:hover { border-color: var(--dim); }
+dialog input:focus, dialog textarea:focus, dialog select:focus { border-color: var(--dim); }
+dialog .row { display: flex; gap: 8px; align-items: center; }
+dialog .row.end { justify-content: flex-end; }
+dialog .inline { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); }
+/* dialog 动作钮（2026-12 重做，用户拍板「按钮太丑陋了」）：旧版「1px 灰描边 + 灰填充 + 12px 大圆角」
+   三层叠在一起，读感是十年前的系统控件。撤描边、只留一层低存在感填充；圆角收到 radius-2
+   （与 .choices-send 同档）；hover 加深一档（--active）。按下反馈走文件头那份全站 :active 白名单
+   （dialog button 在列，沉 1px + 微透），transition 也在头部统一列表里 —— 这里只补 filter。
+   实心钮（primary / danger-solid）不再描同色边：边与底同色时描边只会在抗锯齿边缘洇出一圈脏边。 */
+dialog button {
+  border: none; border-radius: var(--radius-2); background: var(--hover);
+  color: var(--ink-soft); padding: 8px 20px; cursor: pointer; font-size: 13px; white-space: nowrap;
+  transition: transform 90ms ease-out, opacity 90ms ease-out, background-color 120ms ease-out,
+    color 120ms ease-out, filter 120ms ease-out;
+}
+dialog button:hover:not(:disabled) { background: var(--active); }
+dialog button.primary { background: var(--accent); color: #fff; font-weight: 500; }
+dialog button.primary:hover:not(:disabled) { background: var(--accent-hi); }
+/* dialog 按钮的键盘焦点环：dialog button 不在上面那份 :focus-visible 白名单里，
+   程序性 focus（如退出框默认焦点落在「取消」）会命中 Chromium UA 默认焦点环 —— 一圈黑黄双环，
+   和应用视觉语言完全两回事（用户实锤「这个黄色的边框线太丑陋了」）。统一换成全站 --focus-ring。 */
+dialog button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+dialog .hint { font-size: 12px; color: var(--dim); }
+dialog .hint.dim { opacity: 0.75; }
+#settings-status.err { color: var(--danger); }
+/* 设置项里的危险提示（明文 http 的 Base URL）：与状态栏同一个红，字号走 dialog .hint */
+dialog .hint.err { color: var(--danger); }
+
+/* 模型列表：与接口下拉 / 输入框模型下拉同一套几何（圆角卡片 + hover 填充 + 赭橙选中）；
+   .mini-item 的几何在下方「统一下拉语言」里统一定义，这里只管容器 */
+#model-picker {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  background: var(--bg);
+  max-height: min(200px, 26vh);
+  overflow-y: auto;
+  padding: 5px;
+  animation: pop-in 150ms ease-out;
+}
+/* 精选列表：模型名 + 优点注解两行 */
+.pick-name { font-size: 13px; }
+.pick-note { font-size: 11px; color: var(--dim); }
+.pick-empty { padding: 10px 12px; font-size: 12px; color: var(--dim); }
+
+/* ---------- Provider 管理 ---------- */
+/* 接口卡内下拉占满整行：列向 flex 下 .provider-select-wrap 的 flex:1 会纵向拉伸，必须显式收回 */
+#provider-section .provider-select-wrap { flex: none; width: 100%; }
+#provider-section .hint { margin-left: 110px; }
+/* 接口卡字段横排（2026-12 密度收口）：旧竖排 label（标签一行+框一行）与右邻行式设置两种语言混排，
+   纵向白花一倍高度。改左标签右框，标签 96px 固定宽对齐成一条竖线；框占满剩余。
+   复用 .set-row 的 row 几何，但字段没有说明行 → padding 再收一档。 */
+.set-row.field { padding: 6px 0; gap: 14px; }
+.set-row.field .field-name {
+  flex: none; width: 96px; font-size: 13px; color: var(--dim);
+}
+.set-row.field > input, .set-row.field > select { flex: 1; min-width: 0; width: auto; }
+/* 余额区两框与余额行之间给一点呼吸（原来三块紧贴） */
+#balance-section { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; }
+#balance-aliyun-fields { display: flex; flex-direction: column; gap: 2px; }
+/* ---------- 统一下拉语言：设置内接口下拉 / 模型列表 / 输入框模型下拉共用一套几何 ----------
+   旧实现接口下拉是原生 <select>：箭头恒朝下不会动、弹出列表是 OS 风格，
+   与应用自绘的模型下拉（圆角卡片 + hover 填充 + 赭橙选中）观感割裂 → 统一为 .mini-select/.mini-menu */
+.provider-select-wrap { position: relative; flex: 1; min-width: 0; }
+.mini-select {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 120ms ease-out;
+}
+.mini-select:hover { border-color: var(--dim); }
+.mini-select:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.mini-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* caret 与输入框模型 pill 同一几何；开合翻转 180°（旧原生 select 箭头恒朝下不动的观感问题） */
+.mini-select-caret { flex: none; display: inline-flex; opacity: .75; transition: transform 150ms ease-out; }
+.mini-select.open .mini-select-caret { transform: rotate(180deg); }
+.mini-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 5;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  box-shadow: var(--shadow-sm);
+  padding: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+  animation: pop-in 150ms ease-out;
+}
+.mini-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  border-radius: var(--radius-2);
+}
+.mini-item:hover, .mini-item.active { background: var(--hover); }
+.mini-item.selected { color: var(--accent); font-weight: 600; }
+/* 下拉项在 .mini-menu（overflow-y:auto）里，外扩 box-shadow 焦点环会被裁掉 → 用内缩 outline */
+.mini-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#del-provider.danger { color: var(--ink); border-color: var(--hairline); }
+#del-provider.danger:disabled { opacity: 0.35; pointer-events: none; }
+#del-provider.danger:hover:not(:disabled) { color: #fff; background: #c0392b; border-color: #c0392b; }
+
+/* ---------- 退出确认框（v3：应用内，替代系统 MessageBox） ---------- */
+#quit-dialog { width: min(380px, 92vw); }
+.quit-box { padding: 22px 24px 18px; display: flex; flex-direction: column; gap: 10px; }
+.quit-title { font-size: 15px; font-weight: 600; color: var(--ink); }
+.quit-desc { font-size: 13px; line-height: 1.6; color: var(--dim); }
+.quit-box .row.end { margin-top: 8px; }
+/* 「退出」是危险动作：实心红，一眼分得出主次。hover 不再用 opacity —— 那会把白字一起冲淡、
+   读感像禁用态；改 brightness 压暗一档（明暗主题各自的红都适用），字保持纯白。 */
+#quit-confirm.danger-solid { background: var(--danger); color: #fff; font-weight: 500; }
+#quit-confirm.danger-solid:hover { background: var(--danger); filter: brightness(0.92); }
+
+/* ---------- 图片大图（2026-12 升级：左右翻页 + 引用到输入框） ----------
+   遮罩本体仍是「点空白 = 关」（cursor: zoom-out），但箭头/底栏/图自身各自 stopPropagation ——
+   点图不关（翻页浏览时误触关闭最恼人），关闭走 ✕ / Esc / 点遮罩空白。 */
+#image-overlay {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgba(15, 18, 22, 0.75);
+  display: flex; align-items: center; justify-content: center;
+  cursor: zoom-out;
+}
+#image-overlay img { max-width: 86vw; max-height: 86vh; border-radius: var(--radius-4); cursor: default; }
+#image-overlay .io-nav {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 44px; height: 72px;
+  border: none; border-radius: var(--radius-3);
+  background: rgba(255, 255, 255, 0.10); color: #fff;
+  font-size: 30px; line-height: 1; cursor: pointer;
+}
+#image-overlay .io-nav:hover { background: rgba(255, 255, 255, 0.22); }
+#image-overlay .io-nav[disabled] { opacity: 0.25; cursor: default; }
+#image-overlay-prev { left: 14px; }
+#image-overlay-next { right: 14px; }
+#image-overlay-bar {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 14px; border-radius: var(--radius-3);
+  background: rgba(20, 24, 30, 0.82); color: #fff;
+  cursor: default; font-size: 13px;
+}
+#image-overlay-bar button {
+  border: none; border-radius: var(--radius-2);
+  background: rgba(255, 255, 255, 0.14); color: #fff;
+  padding: 5px 12px; font-size: 13px; cursor: pointer;
+}
+#image-overlay-bar button:hover { background: rgba(255, 255, 255, 0.26); }
+#image-overlay-count { min-width: 42px; text-align: center; opacity: 0.85; }
+
+/* 主题切换：全站一瞬到位，不许各控件各走各的过渡（2026-12，用户实锤「黑切白，思考过程那几个字
+   会跳动、不丝滑」）。根因：summary / 会话标题等带着 color 120ms 过渡，而正文/字数/页面底色是瞬变 ——
+   切主题那一瞬整页唰地变白，只有带过渡的几处还留在深色再花 120ms 追上来，眼睛读成「单独闪了一下」。
+   applyTheme 在换 dataset 前给 html 挂 .theme-switching、两帧后摘掉：这一窗口内所有过渡被**整个关掉**
+   （transition: none —— 不是缩到 0.01ms：极短过渡仍会建一个过渡对象，display:none 的收起正文
+   要等下次可见才把它走完，探针实测第一帧 bodyColor 仍是旧值），动画钉到 0.01ms（同 reduced-motion 先例）。
+   全站同一拍落位；窗口外悬停/展开动效原样不受影响。 */
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+}
+
+/* 尊重系统减弱动效偏好 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* 滚动条（2026-12 三修，用户原话「一下变大一下变小太突兀」）：**自绘 DOM 滚动条**。
+   为什么不用原生 ::-webkit-scrollbar（像素探针 sb-accept / sb-smooth 实锤的死路清单）：
+   a. `::-webkit-scrollbar:hover::-webkit-scrollbar-thumb` 被 Chromium 整条丢弃（CSSOM 消失）；
+   b. `div:hover::-webkit-scrollbar-thumb` 不命中：鼠标压滚动条时祖先 :hover 链不更新；
+   c. `thumb:hover` 命中只算可见盒（细线压不中）；
+   d. **状态切换改 border/width 不重绘**（computed 变、像素不动）——「平滑变粗」在原生伪元素上做不到；
+   e. Win11 Fluent overlay 原生 hover 会把整槽瞬间填满（进轨 4→14px、离轨缩回，无过渡）= 用户骂的跳变。
+   自绘 = 普通 DOM 元素：宽/色全走 CSS transition（160ms ease-out），三态平滑：
+   ① 静止 4px 细线低透明度；② 滚轮/触摸滚动中更淡（body.is-scrolling，1s 摘）；
+   ③ 鼠标进右缘槽带 4→8px + 提亮（.sb-near 挂在条上）；抓住拖动最深（.sb-drag）。
+   **几何槽宽永不变**：容器 scrollbar-width:none 后由 padding-right 补回原槽宽
+   （主区 --msg-gutter=14，与输入区右补偿同源；其他容器 12），内容不横跳、对齐不破坏。
+   逻辑在 src/renderer/sb.js（模块加载即自启动）；颜色走 --sb-* 变量（light/dark 各一套）。 */
+::-webkit-scrollbar { width: 0; height: 0; } /* 兜底：sb.js 未加载时也不露原生粗块 */
+.sb-bar {
+  position: absolute;
+  z-index: 30;
+  width: var(--msg-gutter); /* 主区槽宽；其他容器由 sb.js 按实测槽宽内联覆盖 */
+  /* 轨道可点（点槽翻页，与原生同语义）：槽带本就是滚动条命中区，不该透给正文。
+     ⚠ 曾写 pointer-events:none 想「不拦正文」→  bar 上的翻页监听收不到任何事件（探针实锤）。 */
+  pointer-events: auto;
+}
+.sb-thumb {
+  position: absolute;
+  top: 0;
+  right: 1px;
+  width: 4px;
+  min-height: 40px;
+  border-radius: 4px;
+  background: var(--sb-idle);
+  pointer-events: auto;
+  cursor: default;
+  transition: width 160ms ease-out, background-color 160ms ease-out;
+}
+/* ③ 进槽带：平滑变粗 + 提亮（普通 DOM，transition 真生效） */
+.sb-bar.sb-near .sb-thumb { width: 8px; background: var(--sb-hover); }
+/* 抓住拖动：最深一档；拖动中宽度锁 8 不抖 */
+.sb-bar.sb-drag .sb-thumb { background: var(--sb-active); width: 8px; }
+/* ② 滚动中淡出（特异性压过 sb-near；鼠标停槽带上滚动时照样淡） */
+body.is-scrolling .sb-bar .sb-thumb { background: var(--sb-scrolling); }
+body.is-scrolling .sb-bar.sb-near .sb-thumb { background: var(--sb-scrolling); }
+/* 减弱动效：全局 media 已把 transition 压到 0.01ms，自绘条自动遵守 */
+
+/* 图片外置迁移失败的黄条（作业 4）：只在迁移 ok=false 时由 renderer 动态插入；关掉仅本次会话 */
+.migration-notice {
+  position: fixed;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(680px, 90vw);
+  padding: 8px 12px;
+  border: 1px solid var(--warn, #b58105);
+  border-radius: 8px;
+  background: var(--card, #fffdf5);
+  color: var(--ink, #2c2620);
+  font-size: 12.5px;
+  line-height: 1.5;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+}
+.migration-notice button {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid var(--warn, #b58105);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* 会话置顶与「本会话有自定义提示词」的徽标（批次 30）：与 .eph-badge 同一款 ——
+   三者都只改行为、不动数据，形状必须一致，否则侧栏一列里会看出几种「重要程度」。
+   （.study-badge 已随学习功能 2026-12 退役删除。） */
+.session-item .pin-badge,
+.session-item .prompt-badge {
+  margin-left: 6px;
+  padding: 0 4px;
+  font-size: 11px;
+  border-radius: 3px;
+  background: rgba(120, 120, 120, 0.16);
+  opacity: 0.8;
+  vertical-align: 1px;
+}
+
+/* 每会话系统提示词的编辑框（批次 30）：<dialog> 自己开在顶层，这里只管内容样式。
+   textarea 用等宽字体：提示词里常有路径与字段名，等宽才看得出层次。 */
+.prompt-dialog {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  background: var(--bg);
+  color: var(--ink);
+  padding: 16px;
+  width: min(560px, 88vw);
+  box-shadow: var(--shadow-sm);
+}
+.prompt-dialog .prompt-title { margin: 0 0 6px; font-size: 15px; }
+.prompt-dialog .prompt-hint { margin: 0 0 10px; font-size: 12px; color: var(--dim); }
+.prompt-dialog .prompt-text {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  padding: 8px;
+  resize: vertical;
+}
+.prompt-dialog .prompt-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.prompt-dialog .prompt-actions button { cursor: pointer; }
+.prompt-dialog .prompt-clear { margin-right: auto; } /* 「清除」靠左：它和「保存/取消」不是一类动作 */
+
+/* 导图树样式（批次 53，作用域 .md.study-doc[data-kind=mindmap]）已随学习功能 2026-12 退役删除。 */
+
+/* 启动失败横幅（2026-12 崩溃事故防线，boot-fail.js）：渲染层没加载全时顶在窗口最上方。
+   红=报错（与 .composer-warn 同一色系）；position:fixed 盖在一切之上 —— 它出现时
+   界面本身已不可信，不能指望 #app 的布局还活着。initial hidden 由 [hidden] 兜底。 */
+#boot-fail {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  z-index: 9999;
+  padding: 10px 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-bottom: 1px solid var(--danger);
+}
+#boot-fail[hidden] { display: none; }
+
+/* ---------------- 界面 chrome 不可拖选（2026-12 UI 统一） ----------------
+   用户截图实锤：空态问候语「你好」能被拖选出一块蓝底 —— 装饰标题不是正文，选中毫无意义。
+   纪律：**能复制的内容（消息正文/代码块/输入框）保持可选，操作件与装饰一律不可选**。
+   刻意不在 body 上一刀切：复制回答/代码是刚需。逐类点名，新控件按这条纪律归类。
+   （summary 三处原有的 user-select:none 保留原位 —— 它们随各自控件的注释活着。） */
+button, summary, [role='button'],
+#rail, #nav-bar, #session-panel,
+.empty-state h1,
+.msg-tools, .tool-confirm-name, .tool-confirm-badge {
+  user-select: none;
+}
+
+/* ---------------- 统一悬停提示气泡（tooltip.js） ----------------
+   接管全站 title：OS 原生黄框退役，字体/底色/圆角/阴影全走设计变量（与卡片/菜单一套皮）。
+   popover=manual 进 top-layer（设置 <dialog> 之上也能显示）；top-layer 元素的 UA 默认
+   是 inset:0 + margin:auto，必须显式改回 left/top 定位。老内核回退 fixed + 高 z-index。
+   pointer-events:none：气泡绝不挡鼠标。显隐归 tooltip.js，样式只住这里。 */
+#ui-tip {
+  position: fixed;
+  inset: auto;              /* 盖掉 popover 的 UA 默认 inset:0 + margin:auto */
+  margin: 0;
+  max-width: 320px;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--card);
+  color: var(--ink-soft);
+  box-shadow: var(--shadow-md);
+  font-size: 12.5px;
+  line-height: 1.5;
+  letter-spacing: 0.1px;
+  pointer-events: none;
+  z-index: 9999;            /* 仅老内核 fixed 回退时用得上；top-layer 不看 z-index */
+  overflow-wrap: break-word;
+}
+
+/* CPA 备考做题视图样式段已随备考模块 2026-12 整体退役删除（同学习功能先例）。 */

@@ -1,0 +1,4865 @@
+/* app.js — 渲染层：会话管理、聊天渲染管线、流式更新、设置对话框 */
+/* 经典 script（file:// 下不能用 ES module），依赖全局 marked / DOMPurify / hljs */
+
+const $ = (sel) => document.querySelector(sel);
+
+/* 纯文本加工小函数集（2026-11-21 拆 app.js 第三刀）：实现住在 text-bits.js（UMD，index.html 里
+   在 app.js 之前加载）。别名挂 globalThis —— vm 沙箱测试靠 ctx[fn] 取函数（陷阱 93 三件套；
+   这一族没有可变状态，无 configure、无读写代理）。成员与各自兜底测试见那个文件的头注释。 */
+Object.assign(globalThis, {
+  makeSummary: TextBits.makeSummary,
+  tailLines: TextBits.tailLines,
+  liveThinkTail: TextBits.liveThinkTail,
+  contextNoticeText: TextBits.contextNoticeText,
+  hasContextNotice: TextBits.hasContextNotice,
+  formatBytes: TextBits.formatBytes,
+  planAttach: TextBits.planAttach,
+  attachProblemLine: TextBits.attachProblemLine,
+  attachSummaryText: TextBits.attachSummaryText,
+});
+
+// 内置工具定义（与主进程 tools.js 保持一致）
+const TOOLS = [
+  { type: 'function', function: { name: 'read_file', description: '读取文件内容（大文件自动分页：默认从第 1 行起最多 400 行，单页上限 32KB；返回里的 next_start_line 给出下一页起点）。【何时不用】回答不依赖本目录具体文件的问题（概念解释/通用知识/方案讨论）时不要调用，直接回答。【写死规则】Office/WPS/PDF 等工作文档、图片/音视频、可执行程序、系统与程序目录一律不读 —— 会被拒绝，并告诉你该怎么办。唯一例外：用户设置了「文档目录」时，该目录内的 docx/xlsx/pptx（新格式）与 PDF（文本层；扫描件/加密不行）可提取正文读取（有损，仅文本；老格式 doc/xls 仍不支持）。大工具输出会外置：结果里出现 spill_ref 时用本工具传 path=spill_ref 读回完整内容（同样分页）', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' }, start_line: { type: 'number', description: '起始行号（1 开始，默认 1）。配合返回的 next_start_line 翻页读完大文件' }, max_lines: { type: 'number', description: '本页最多读取的行数（默认 400，上限 2000）' } }, required: ['path'] } } },
+  { type: 'function', function: { name: 'list_dir', description: '列出目录内容。【何时不用】仅当任务需要定位/确认本目录中的具体文件时使用；概念解释、通用知识、闲聊等不依赖目录内容的问题一律不要调用，直接回答。【写死规则】系统目录、程序安装目录一律不列', parameters: { type: 'object', properties: { path: { type: 'string', description: '目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' } }, required: ['path'] } } },
+  { type: 'function', function: { name: 'search_text', description: '在文件或目录中按字面量搜索文本（不区分大小写）；目录递归，自动跳过 node_modules/.git 等。【何时不用】仅当需要查找本目录文件里的具体内容时使用；通用知识/概念问题不要靠搜目录来回答。【写死规则】工作文档（Office/WPS/PDF…）、图片/音视频与软件本体一律跳过。唯一例外：用户设置的「文档目录」内的 docx/xlsx/pptx 与 PDF（文本层）会提取正文参与搜索', parameters: { type: 'object', properties: { pattern: { type: 'string', description: '要搜索的文本（按字面量匹配，非正则）' }, path: { type: 'string', description: '文件或目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' } }, required: ['pattern', 'path'] } } },
+  { type: 'function', function: { name: 'write_file', description: '写入文件内容。【写死规则】Office/WPS/PDF 等工作文档与图片拒绝写入（按文本写会把用户的文件写坏）', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' }, content: { type: 'string', description: '文件内容' } }, required: ['path', 'content'] } } },
+  { type: 'function', function: { name: 'edit_file', description: '编辑文件（精确替换）。【写死规则】Office/WPS/PDF 等工作文档与图片拒绝编辑', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' }, old_string: { type: 'string', description: '要替换的文本' }, new_string: { type: 'string', description: '新文本' } }, required: ['path', 'old_string', 'new_string'] } } },
+  { type: 'function', function: { name: 'run_command', description: '运行命令。【写死规则】命令里点名工作文档（Office/PDF…）、图片或系统/程序目录时，直接拒绝执行。【默认拒】装包命令（pip/npm install 等）与即席脚本（node -e / python -c 等）默认被拒，需用户在确认条上核对后勾选一次性豁免；别用脚本文件包装来绕。【别绕道】读文件用 read_file、找文本用 search_text、验语法用 check_syntax、跑测试用 run_tests、git 查状态/暂存/提交用 git 工具 —— 不要用脚本代劳：脚本没有分页与写死规则护栏，确认条上也难核对', parameters: { type: 'object', properties: { cmd: { type: 'string', description: '命令' } }, required: ['cmd'] } } },
+  { type: 'function', function: { name: 'check_syntax', description: '检查 JS 文件语法（等价 node --check，只解析不执行、只读免确认）。批量传路径，逐个返回 ok/error。改完代码验语法用这个，别用 node -e / run_command 代劳', parameters: { type: 'object', properties: { files: { type: 'array', items: { type: 'string' }, description: '要检查的 .js/.mjs/.cjs 文件路径（相对路径按工作目录解析；一次最多 50 个）' } }, required: ['files'] } } },
+  { type: 'function', function: { name: 'run_tests', description: '跑本仓测试（只认白名单入口）：默认全量单测（tools/run-tests.js）；filter 传子串只跑名字匹配的入口（如 "tools" / "doctype"）；e2e=true 改跑 e2e 全链路（e2e-run.ps1，需要构建产物与 mock server，耗时数分钟）。别用 run_command 拼 npm test 代劳', parameters: { type: 'object', properties: { filter: { type: 'string', description: '可选：只跑名字里含这个子串的测试入口（拼错=一个都没跑，会明确报错而不是假绿）' }, e2e: { type: 'boolean', description: '可选：true 时跑 e2e（e2e-run.ps1）而不是单测；默认 false' } }, required: [] } } },
+  { type: 'function', function: { name: 'run_script', description: '跑一段脚本（参数化：code + lang，不是自由命令）。lang 只认 node / python；脚本原文随确认条给人核对，执行不经 shell（args 是字面实参）。同一会话里你批准过的**逐字节相同**的脚本再跑不重复问（改一个字节就重新问；用户可随时撤销）。【默认拒】脚本里明写敏感路径（.ssh/.env/私钥…）直接拒；装包（pip/npm install）走 run_command 的安装闸，别用脚本绕。【别绕道】读文件用 read_file、找文本用 search_text、验语法用 check_syntax、跑测试用 run_tests —— 脚本没有分页与写死规则护栏，确认条上也难核对', parameters: { type: 'object', properties: { lang: { type: 'string', description: '脚本语言：node / python' }, code: { type: 'string', description: '脚本原文（上限 64KB；确认条上可展开全文核对）' }, args: { type: 'array', items: { type: 'string' }, description: '可选：传给脚本的参数（字面实参，不经 shell；不许 - 开头混选项进解释器）' } }, required: ['lang', 'code'] } } },
+  { type: 'function', function: { name: 'git', description: 'Git 操作（参数化：op + 参数，不是自由命令）。只收 status / diff / log / show / add / commit：查状态、看改动、暂存、提交。push / pull / fetch / clone / reset / checkout / clean 等一律不收 —— 出网的（push/pull/fetch/clone）与毁工作区的（reset/checkout/clean）请用 run_command 走确认条。commit 必须给 message；add 不给 paths 时只暂存已跟踪文件的改动（不含新文件）。别用 run_command 拼 git 代劳', parameters: { type: 'object', properties: { op: { type: 'string', description: '操作：status / diff / log / show / add / commit' }, paths: { type: 'array', items: { type: 'string' }, description: 'add/diff 可选：限定文件路径（相对工作目录；不许带 - 开头，那不是路径）' }, message: { type: 'string', description: 'commit 必填：提交说明' }, staged: { type: 'boolean', description: 'diff 可选：true 看已暂存的改动（默认看未暂存的）' }, n: { type: 'number', description: 'log 可选：看最近几条（默认 10，上限 100）' }, ref: { type: 'string', description: 'show 可选：看哪个提交（默认 HEAD；只认哈希/HEAD~N 形状，不收选项）' } }, required: ['op'] } } },
+];
+
+/* ---------- 工具确认条一族（2026-11-21 拆 app.js 第十一刀） ----------
+   实现（READONLY_TOOLS / WRITE_TOOLS 两张表 + 自身源码树闸门四函数 appSourceRoot /
+   normPathForCompare / workspaceInsideAppSource / rootsInsideAppSource + sensitiveReadOf +
+   stillUndecided + renderToolRunBar / clearToolRunUI + renderToolConfirmBar / decideTool /
+   submitToolDecisions / clearToolConfirmUI / revokeEditTrust / confirmBarWatchdog /
+   renderToolConfirmBarSafely）整体搬进 tool-confirm.js（UMD，同 Composer 先例，
+   index.html 里在 app.js 之前加载）—— 「decision 三态与唯一归一点」「后台到达 undefined
+   三处判据集体装瞎」「只读免确认/敏感降级/信任不覆盖 run_command」「源码树闸门是减风险
+   不是沙箱、算不出根宁可收紧」「全只读直接提交不闪一帧」「keepPending 保待决防僵尸流」
+   「toolRespond 抛错也必须释放」「TDZ 兜底三件事 + finally 无条件解锁」「撤销只回退
+   byTrustRule」的论证随实现住在那个文件的头注释里，这里只留指针。
+   别名形状照陷阱 93/94/95 三件套：函数挂 globalThis（onToolCall/finalizeStream/
+   switchSession/tick/Sidebar.configure 等调用点不动）；两张表走顶层 const 别名
+   （同 SMOOTH_PACE 先例）；state.streaming 是 getter 经 configure 喂（当前视图那条流），
+   sessions/settings 活引用；disableInput/scheduleSave/showToast/flashAttention/escapeHtml
+   走箭头别名层；window.api.toolRespond 包成依赖；window.SanchoSensitive 经 sensitive()
+   喂（vm 沙箱里 window 桩到不了模块闭包）；location 喂引用（appSourceRoot 反推源码根）；
+   document 喂引用（陷阱 95）。 */
+Object.assign(globalThis, {
+  appSourceRoot: ToolConfirm.appSourceRoot,
+  normPathForCompare: ToolConfirm.normPathForCompare,
+  workspaceInsideAppSource: ToolConfirm.workspaceInsideAppSource,
+  rootsInsideAppSource: ToolConfirm.rootsInsideAppSource,
+  sensitiveReadOf: ToolConfirm.sensitiveReadOf,
+  stillUndecided: ToolConfirm.stillUndecided,
+  renderToolRunBar: ToolConfirm.renderToolRunBar,
+  clearToolRunUI: ToolConfirm.clearToolRunUI,
+  renderToolConfirmBar: ToolConfirm.renderToolConfirmBar,
+  decideTool: ToolConfirm.decideTool,
+  submitToolDecisions: ToolConfirm.submitToolDecisions,
+  clearToolConfirmUI: ToolConfirm.clearToolConfirmUI,
+  revokeEditTrust: ToolConfirm.revokeEditTrust,
+  revokeScriptMemory: ToolConfirm.revokeScriptMemory,
+  confirmBarWatchdog: ToolConfirm.confirmBarWatchdog,
+  renderToolConfirmBarSafely: ToolConfirm.renderToolConfirmBarSafely,
+});
+const READONLY_TOOLS = ToolConfirm.READONLY_TOOLS;
+const WRITE_TOOLS = ToolConfirm.WRITE_TOOLS;
+ToolConfirm.configure({
+  document: typeof document !== 'undefined' ? document : null, // 陷阱 95
+  location: typeof location !== 'undefined' ? location : null,
+  streaming: () => state.streaming, // getter：当前视图那条流（顶部兼容层）
+  sessions: () => state.sessions,
+  settings: () => state.settings,
+  sensitive: () => (typeof window !== 'undefined' ? window.SanchoSensitive : null),
+  disableInput: (d) => disableInput(d),
+  scheduleSave: (sess) => scheduleSave(sess),
+  showToast: (t, k) => showToast(t, k),
+  flashAttention: () => flashAttention(),
+  escapeHtml: (s) => escapeHtml(s),
+  toolRespond: (id, all, results) => window.api.toolRespond(id, all, results),
+  // 说人话翻译层（2026-12）：tool-human.js 在本页先于 tool-confirm.js 加载；
+  // 纯 node 沙箱里没有它 → 喂 null，模块回落旧显示（与 sensitive 同一条回落方向）
+  human: typeof ToolHuman !== 'undefined' ? ToolHuman : null,
+  // 即席脚本判据（安全批次第 2 步）：真源在 shared/doctype-guard.js（index.html 先于本页加载）；
+  // 纯 node 沙箱里没有它 → 喂 null，确认条不画那行警示（回落方向与 human/sensitive 同款）
+  adhocOf: typeof SanchoDoctypeGuard !== 'undefined' ? SanchoDoctypeGuard.adhocScriptOf : null,
+});
+
+const state = {
+  settings: null,
+  sessions: [], // 已持久化会话
+  draft: null, // 尚未发出第一条消息的新会话（不落盘）
+  activeId: null,
+  // 多任务并行：每个会话各自一条流，互不打断。
+  // streams 按 sessionId 索引（视图判定用），streamsById 按 requestId 索引（事件路由用）
+  streams: new Map(),
+  streamsById: new Map(),
+  attachments: [], // [{ name, ref }]：图片已外置到 userData/blobs，附件只留引用（不留 base64）
+  modelList: null, // 缓存的模型 ID 列表，供输入框 pill 下拉复用
+  providerModels: {}, // { providerId: [modelId, ...] }：按 provider 缓存模型列表
+  // 智能选模型（⚡）：lastRoute 是粘性判定的输入（上一轮真正用了哪个模型、干的是什么活），
+  // lastDecision 只给悬停提示用，不参与任何逻辑；两者都不落盘——重启后第一轮重新决策即可。
+  lastRoute: null,
+  lastDecision: null,
+  secureStorage: false, // 密钥是否已用系统钥匙串加密落盘（app:get-state 告知）
+};
+
+// 停止时缓存 sessionId/messageId，防止 onToolResults 竞态（流已移除但工具结果稍后到来）丢失结果
+const stoppedStreamInfo = new Map(); // requestId -> { sessionId, messageId }
+
+// 兼容层：老代码里的 state.streaming 一律解读为「当前视图会话的那条流」。
+// 这样守卫（send 前判空）、风车模式、滚动跟随等逻辑天然按会话隔离，
+// 无需逐处改写；真正需要跨会话的地方（事件路由/tick）走 streamsById 显式查。
+Object.defineProperty(state, 'streaming', {
+  configurable: true,
+  get() {
+    const sid = state.draft ? state.draft.id : state.activeId;
+    return (sid && state.streams.get(sid)) || null;
+  },
+  set(v) {
+    if (!v) return; // 清理由 removeStream 负责；置 null 的老写法在此忽略
+    addStream(v);
+  },
+});
+
+function addStream(st) {
+  state.streams.set(st.sessionId, st);
+  state.streamsById.set(st.requestId, st);
+  lateDeltas.delete(st.requestId); // 同一 rid 重新开流：旧的丢弃计数作废
+  return st; // 调用方可直接在流对象上挂字段（如 estTokens）
+}
+
+function removeStream(st) {
+  if (!st) return;
+  if (state.streams.get(st.sessionId) === st) state.streams.delete(st.sessionId);
+  state.streamsById.delete(st.requestId);
+}
+
+/* 迟到的分片：流已经收尾（removeStream 跑过了）、源还在发。
+   旧实现在 onThink/onChunk 里各写一句 `if (!st) return;` —— **一个字的痕迹都不留**，而屏上
+   正好会停在收尾那一刻的半句话上（2026-10-16 用户第三次截到它）。这里把静默丢弃变成可查的：
+   每个 rid 记一次总数，首片打一行 console.warn（DevTools 里能看见，事后也搜得到）。
+   注意它只解释「收尾之后」的那一段；收尾**之前**没画上的那一截见 finalizeStream 那一支的注释。 */
+const lateDeltas = new Map(); // requestId → 已丢弃字数
+function dropLateDelta(requestId, n, kind) {
+  const total = (lateDeltas.get(requestId) || 0) + (n || 0);
+  lateDeltas.set(requestId, total);
+  if (total !== (n || 0)) return; // 只报第一次，别把控制台刷爆
+  console.warn('[stream] 收尾后仍收到 ' + kind + ' 分片，已丢弃 ' + (n || 0) +
+    ' 字（屏上会停在收尾那一刻的半句话上；rid=' + requestId + '）');
+}
+
+// 当前视图会话 id（与 activeSession() 同源）
+function activeSessionId() {
+  return state.draft ? state.draft.id : state.activeId;
+}
+
+/* 程序性滚动登记（2026-12 阅读优先；同日二修：单槽 → 队列）：renderMessages 落底 / ScrollMap 的
+   followBottom / 缓动动画都会写 scrollTop，真 DOM 随后派发 scroll 事件 —— bind() 的跟随权判定
+   必须能把「程序滚的」与「用户滚的」分开。所有**程序性**落点都经这里登记。
+   为什么是队列不是单值（_scratch/follow-yank-probe.js B 场景实锤）：同一帧里两次程序写入
+   （renderMessages 落点 + followBottom），单槽的第二次登记会覆盖第一次 —— 第一条 scroll 事件
+   对不上号，落进用户判定分支污染 follow。队列按 FIFO 对账：每条 scroll 事件消费一个登记值，
+   对得上 = 程序滚的（跳过判定）；对不上 = 不是我们写的（浏览器钳制/用户），只刷基线不判跟随权
+   （跟随权的交出/重夺**只认手势监听**，见 bind()）。上限 16 防事件丢失时队列无界。
+   住模块级而不是 bind() 闭包：renderMessages / ScrollMap.configure 都要喂它（陷阱 95 同款）。
+   ⚠ 名字刻意与 ScrollMap.noteProgScroll **不同**：经典脚本里顶层函数声明就是全局绑定，
+   若同名，下面 Object.assign(globalThis, …) 的别名会把它覆盖成模块版 —— configure 回调
+   按名字解析到的就是被覆盖后的那个，自己调自己 = 无限递归（首次程序滚动即栈溢出）。 */
+const progScrollTops = [];
+function noteProgScrollTop(top) {
+  progScrollTops.push(top);
+  if (progScrollTops.length > 16) progScrollTops.shift();
+}
+
+/* 摘要重建的节流判据（纯函数：单测直接喂用例，见 test/test-idle.js [K]）。
+   为什么需要它：`makeSummary(st.shown)` 是 O(全文)，而调用点在**每一帧**里（updateStreamingNode），
+   并且每次都要写一个大文本节点 —— 在 214 条消息 / ~1.7 万节点这种会话上，一帧几十毫秒起，
+   主线程被喂满之后：节拍器（rAF）不推进、看门狗（定时器）也迟到 ⇒ 屏上停住不动，
+   而数据其实一路都到了（用户「重启后输出完整」即此证）。判据只掐这一个昂贵点，正文照旧逐帧更新。 */
+function summaryDue(shownLen, lastLen, lastAt, now, stepChars, stepMs) {
+  if (!lastAt) return true;                         // 第一次：必须建
+  if ((shownLen - (lastLen || 0)) >= (stepChars || 400)) return true; // 长够一截
+  return (now - lastAt) >= (stepMs || 300);         // 或过了这么久（长尾也要刷）
+}
+
+/* ---------------- 持久化 ----------------
+   流式期间的落盘节流（批次 34，2026-09-24）：一次保存的真实代价是**量过的**（真库 91.8MB /
+   43 会话 / 1749 条消息）：`structuredClone` 348ms + `JSON.stringify` 578ms + 同步写 466ms
+   ≈ **1.7s**，而且全在**主进程同步**跑 —— 这 1.7s 里 SSE 读取与 IPC 投递一起停摆，渲染层看到的就是
+   「服务商不给内容」+ 一个闪动的光标（用户报的「回答到一半卡死」）。
+   而下面的 600ms 防抖会被**每一个 chunk 重置**：源头连续输出时永不落盘，一旦出现 ≥600ms 的间隙
+   （思考停顿、工具轮之间、网络抖动）就立刻来一发 ⇒ 每几秒冻一次。
+   所以流式期间把窗口拉长（收尾 `finalizeStream` 会调 `saveNow()`，一轮最多只多一次写）。 */
+const SAVE_IDLE_MS = 600;
+const SAVE_STREAM_MS = 5000;
+// 纯函数（单测直接喂用例，见 test/test-idle.js [I]）：这一刻该等多久才落盘
+function saveDelayFor(streaming) {
+  return streaming ? SAVE_STREAM_MS : SAVE_IDLE_MS;
+}
+
+let saveTimer = null;
+let savePendingSess = null; // 这一轮该落盘的**那一条会话**（null = 整库）
+/* 待落盘会话队列（2026-12-01「整库写摘出热路径」）：一个防抖窗口里可能标脏**多条**会话
+   （开机补标孤儿、两条后台流先后收尾…）。旧实现只有一个 savePendingSess 槽位 —— 后一条把前一条
+   顶掉，前一条的改动就静默丢了；这也是各处「明明只改一条会话却调无参 scheduleSave()」的根因
+   （无参 = 整库，真库一次 5–11s）。现在按 id 记一队列，到期逐条 save-one，谁也不顶谁。 */
+const savePendingMany = new Map();
+
+/* 落盘出口（2026-09-24，批次 34 A）：给了会话就只递这一条（`sessions:save-one`），
+   没给就整库递（结构性操作：删除/排序/导入/新建）。为什么要分两条路 —— 真机库 92MB，
+   整库走一次 IPC + 全量重写是 3s 级停摆（量法见 CODEMAP 陷阱 82），而热路径只改一条会话。 */
+function sendSave(sess) {
+  /* 瞬时/隐藏会话（2026-12「关闭慢」第三刀）：ephemeral 会话（临时对话）
+     磁盘上连 id 都不留 —— 递 save-one 会让主进程把它 push 进 state.sessions，而
+     sessionRowJson 对 ephemeral 返回 null ⇒ 行不落盘、内存里却多出一条 ⇒ 退出时
+     flushIncremental 的 rowsMatchSet 永远对不上账 ⇒ 回落整库重写（真库实测 13–17s，
+     streams.log 里 SAVE mode=db 正是它）。这里直接不递：它们本来就不该进主进程的账。 */
+  if (sess && sess.ephemeral) return;
+  /* 未加载行（阶段③，2026-12-01）：摘要行的 messages 是占位 []，直接递过去 = 用空历史覆盖真行。
+     但侧栏的置顶/重命名/提示词/撤销信任**只改元数据**，也可能落在未加载行上 —— 拒收会让这些
+     改动静默丢。所以先 ensureLoaded 把正文取回来再走同一条 save-one（一行读，毫秒级；
+     in-flight 去重，连点不重复读）。读失败就不落盘并说话 —— 宁可不存，不许拿占位 [] 覆盖。 */
+  if (sess && sess.loaded === false) {
+    ensureLoaded(sess).then((ok) => { if (ok) sendSave(sess); });
+    return;
+  }
+  if (sess && sess.id && typeof window.api.saveOneSession === 'function') {
+    window.api.saveOneSession(sess.id, sess);
+    return;
+  }
+  /* 整库出口（结构性操作）：把**没加载过的行**从载荷里摘掉 —— 它们的 messages 是占位 []，
+     递过去会被主进程当成「这条会话空了」整行重写。主进程 sessions:save 对缺席的 id 保留原行
+     （见 ipc.js），两边合起来 = 结构照改、未加载行的内容一个字节不动。
+     空载荷保护：state.sessions 非空却滤成 [] = 全是未加载行，这不是「清空」的语义，不发。 */
+  const list = (state.sessions || []).filter((s) => s && s.loaded !== false && !s.ephemeral);
+  if (!list.length && (state.sessions || []).length) return;
+  window.api.saveSessions(list);
+}
+
+/* 单条会话的真删出口（2026-12-01）：撤销窗口到点只递 id（sessions:delete-one）。
+   旧实现 saveNow() 无参 = 整库过 IPC + 全量重写，而磁盘上真正要变的只有「这一行没了」。
+   老 preload 没有 deleteSession 时回落整库（语义不变，只是慢）——升级期两半截版本错位也不丢数据。 */
+function sendDelete(id) {
+  if (id && typeof window.api.deleteSession === 'function') {
+    window.api.deleteSession(id);
+    return;
+  }
+  window.api.saveSessions((state.sessions || []).filter((s) => s && s.loaded !== false && !s.ephemeral)); // 未加载行/临时会话不进整库载荷（同 sendSave，阶段③ + 关闭慢第三刀）
+}
+
+/* 会话正文懒加载（SQLite 阶段③，2026-12-01）：getState 只下发摘要行（messages 是占位 []，
+   loaded:false），正文经 app:session-load（api.sessionLoad，批次 34 就有的单条读通道）按需取。为什么：真库 133MB / 110 会话，整库
+   structuredClone + 掩码 + IPC 在启动路径上是秒级（探针 54MB 档 getState 已 721–814ms）。
+   纪律：
+   · **就地填、不换对象**：savePendingMany 队列、侧栏、流状态都指着这个引用，换对象 = 上一批
+     刚修过的「标脏丢会话」原样复发；
+   · 同 id 并发去重（in-flight Map）：快速连点两次切换不许发两次 load 互相覆盖；
+   · 失败**必须说话**且返回 false —— 调用方（send/导出/切换）据此停手，绝不拿占位 [] 当真历史。
+   老库/老主进程下发的行没有 loaded 字段（undefined ≠ false）→ 视为已加载，逐字走旧行为。 */
+const sessionLoadInflight = new Map();
+function ensureLoaded(sess) {
+  if (!sess || sess.loaded !== false) return Promise.resolve(true);
+  if (sessionLoadInflight.has(sess.id)) return sessionLoadInflight.get(sess.id);
+  const p = (async () => {
+    try {
+      const r = await window.api.sessionLoad(sess.id);
+      if (!r || !r.ok || !r.session || !Array.isArray(r.session.messages)) {
+        // 行没了（别的窗口删了）：按空会话收编，但要说出来；读失败则保持未加载，调用方停手
+        if (r && r.missing) { sess.loaded = true; return true; }
+        showComposerWarn('⚠ 这条会话的历史没能从磁盘读出来 —— 先别发送/导出，稍后再试（内容还在盘上，没有丢）');
+        return false;
+      }
+      sess.messages = r.session.messages; // 就地填：引用不换
+      sess.loaded = true;
+      markOrphanAssistants(sess); // 补标跟着正文走：加载到哪条、标到哪条（全库遍历已不存在）
+      return true;
+    } catch (e) {
+      showComposerWarn('⚠ 读这条会话的历史失败：' + ((e && e.message) || e));
+      return false;
+    } finally {
+      sessionLoadInflight.delete(sess.id);
+    }
+  })();
+  sessionLoadInflight.set(sess.id, p);
+  return p;
+}
+
+function scheduleSave(sess) {
+  /* 流式期间**只标脏、不落盘**（2026-09-24，批次 34 收尾；判据是真库量到的 1.7s/发，见陷阱 82）：
+     主进程每次落盘要 clone + stringify + 同步写整份 92MB ⇒ 一次 1.7s 的停摆。
+     旧行为是「5s 窗口，被每个 chunk 重置」⇒ 流式期间**每出现 ≥5s 的间隙就来一发**，
+     而工具轮（run_command 几十秒）一轮能来十几发 ⇒ 累计几十秒的顿，用户看到的就是「等很久没反应」。
+     现在：热路径（带会话）在流式期间只记引用；**收尾 `finalizeStream` 的 `saveNow(sess)` 必落一次**
+     ⇒ 一轮恰好一发，且那一发发生在「生成结束」这个用户看得懂的时刻。
+     代价（写明的取舍）：硬杀进程会丢这一轮**正在生成**的内容 —— 它本来也不完整。 */
+  if (sess) {
+    /* 瞬时/隐藏会话不记账（2026-12「关闭慢」第三刀）：ephemeral 会话磁盘上不留 id，
+       进队列只会让退出前的 closeQuitDialog 白递一发、主进程白记一条对不上账的行。 */
+    if (sess.ephemeral) return;
+    /* 队列无条件记（2026-12-01）：流式期间也进队列。旧实现流式只记 savePendingSess 单槽位 ——
+       并流时 A 先收尾（saveNow(A) 清槽位），B 仍在流只标在槽位里；此后任何一次「显式 saveNow(别的会话)」
+       或防抖到期都会把槽位换成别人，B 的标脏就静默丢了（B 自己收尾时 sendSave(B) 能救回大部分，
+       但「B 收尾前进程退出」这条路上 B 已生成的内容没有兜底）。队列按 id 记，谁也不顶谁；
+       流式期间仍不 arm 定时器（落盘时机不变：收尾 saveNow(sess) 必落一次，见上方取舍）。 */
+    savePendingMany.set(sess.id, sess);
+    if (state.streams.size > 0) {
+      savePendingSess = sess;
+      return;
+    }
+    savePendingSess = sess; // 记引用即可：会话对象是就地改的，到期时拿到的是最新内容
+  } else {
+    savePendingSess = null; // 结构性改动（无会话参数：删除/排序/导入/新建）→ 必须整库，别被上一条会话顶掉
+    savePendingMany.clear(); // 整库保存涵盖所有单条：队列留着只会白写一遍
+  }
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    const s = savePendingSess;
+    savePendingSess = null;
+    /* 队列优先（2026-12-01）：只要窗口里标脏过会话，就逐条 save-one —— savePendingSess 只是
+       「最后一条」的旧槽位，队列是它的超集。旧写法 `if (!s && queue.size)` 在「两条会话先后标脏」时
+       s=B 非空 ⇒ 只落 B，A 静默丢（test-idle [J] 行为级断言抓到的真 bug）。 */
+    if (savePendingMany.size) {
+      const list = [...savePendingMany.values()];
+      savePendingMany.clear();
+      for (const x of list) sendSave(x);
+      return;
+    }
+    sendSave(s);
+  }, saveDelayFor(state.streams.size > 0));
+}
+
+function saveNow(sess) {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  const s = sess || savePendingSess;
+  savePendingSess = null;
+  if (sess) {
+    /* 显式落这一条（finalizeStream / 撤销放回）：把它从队列摘掉，**别的标脏会话不许被清掉** ——
+       并流时 A 先收尾、B 还在流，B 的标脏留在队列里等 B 自己收尾或下一次防抖/无参 saveNow。
+       旧实现这里 savePendingMany.clear() 会把 B 静默丢掉。 */
+    savePendingMany.delete(sess.id);
+    sendSave(sess);
+    return;
+  }
+  if (savePendingMany.size) {
+    // 无参 saveNow：把窗口里标脏过的都落掉，谁也不丢
+    const list = [...savePendingMany.values()];
+    savePendingMany.clear();
+    for (const x of list) sendSave(x);
+    return;
+  }
+  sendSave(s);
+}
+
+/* ---------------- 工具 ---------------- */
+
+const uid = () => crypto.randomUUID();
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function userParts(msg) {
+  if (typeof msg.content === 'string') return [{ type: 'text', text: msg.content }];
+  return msg.content || [];
+}
+
+function firstText(msg) {
+  const p = userParts(msg).find((x) => x.type === 'text');
+  return p ? p.text : '';
+}
+
+function makeTitle(msg) {
+  const t = firstText(msg).replace(/\s+/g, ' ').trim();
+  if (t) return t.length > 20 ? t.slice(0, 20) + '…' : t;
+  return userParts(msg).some((p) => p.type === 'image_url') ? '[图片]' : '新对话';
+}
+
+/* ---------------- 问候语：按天轮换 + 指定日 ----------------
+   2026-11-21 第十刀起 DEFAULT_GREETINGS / parseGreetings / pickGreeting 住在 composer.js
+   （「池空回退只有一句『你好』——池长 1 时 dayOfYear % 1 恒为 0」的论证在那边头注释），
+   经 globalThis 别名调用（renderMessages 空态那一处）。 */
+
+function activeSession() {
+  if (state.draft) return state.draft;
+  return state.sessions.find((s) => s.id === state.activeId) || null;
+}
+
+/* ---------------- Markdown 渲染 ---------------- */
+
+marked.setOptions({ gfm: true, breaks: true });
+
+function decorateCodeBlocks(container) {
+  container.querySelectorAll('pre').forEach((pre) => {
+    if (pre.parentElement && pre.parentElement.classList.contains('code-block')) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'code-block';
+    pre.replaceWith(wrap);
+    const head = document.createElement('div');
+    head.className = 'code-head';
+    const langEl = document.createElement('span');
+    const code = pre.querySelector('code');
+    const m = code && code.className.match(/language-([\w-]+)/);
+    langEl.textContent = m ? m[1] : '';
+    const btn = document.createElement('button');
+    btn.className = 'copy-btn';
+    btn.textContent = '复制';
+    head.append(langEl, btn);
+    wrap.append(head, pre);
+  });
+}
+
+function highlightIn(container) {
+  container.querySelectorAll('pre code').forEach((el) => hljs.highlightElement(el));
+}
+
+// 排版后处理：加粗通胀治理（每段仅留首个加粗，其余降为赭橙 mark）+ 标题序号染色 + 表格外套滚动容器
+function refineMarkdown(container) {
+  // 选项芯片：```choices 围栏块 → 可点 chip 组（点击=直接发送该选项）；流式期间也渲染但点击被守卫
+  container.querySelectorAll('.code-block').forEach((blk) => {
+    const code = blk.querySelector('pre code.language-choices');
+    if (!code) return;
+    let opts = (code.textContent || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    if (!opts.length) return;
+    const box = document.createElement('div');
+    box.className = 'choices-box';
+    // 首行 multi = 多选组：复选框 + 组底发送钮；其余组保持单击即发
+    let multi = false;
+    if (opts[0].toLowerCase() === 'multi') { multi = true; opts = opts.slice(1); box.classList.add('multi'); }
+    opts.forEach((t) => {
+      const b = document.createElement('button');
+      b.className = 'choice-chip';
+      b.textContent = t;
+      b.addEventListener('click', () => (multi ? toggleChoice(box, b) : pickChoice(box, b, t)));
+      box.appendChild(b);
+    });
+    if (multi) {
+      const sb = document.createElement('button');
+      sb.className = 'choices-send';
+      sb.textContent = '发送所选 0 项';
+      sb.disabled = true;
+      sb.addEventListener('click', () => sendPickedChoices(box));
+      box.appendChild(sb);
+    }
+    blk.replaceWith(box);
+  });
+  container.querySelectorAll('table').forEach((t) => {
+    if (t.parentElement && t.parentElement.classList.contains('table-wrap')) return;
+    const w = document.createElement('div');
+    w.className = 'table-wrap';
+    t.replaceWith(w);
+    w.appendChild(t);
+  });
+  container.querySelectorAll('p, li').forEach((block) => {
+    block.querySelectorAll('strong').forEach((s, i) => {
+      if (i === 0) return;
+      const mk = document.createElement('mark');
+      mk.textContent = s.textContent;
+      s.replaceWith(mk);
+    });
+  });
+  container.querySelectorAll('h1, h2, h3, h4').forEach((h) => {
+    const first = h.firstChild;
+    if (!first || first.nodeType !== 3) return;
+    const m = first.textContent.match(/^\s*(\d+(?:\.\d+)*)/);
+    if (!m) return;
+    const span = document.createElement('span');
+    span.className = 'h-num';
+    span.textContent = m[1];
+    first.textContent = first.textContent.slice(m[1].length);
+    h.insertBefore(span, first);
+  });
+}
+
+// 选项芯片点击：把选项文本直接作为用户消息发送；流式期间禁点防误触；点后置灰其余选项
+function pickChoice(box, btn, text) {
+  if (state.streaming) return;
+  box.classList.add('picked');
+  box.querySelectorAll('.choice-chip').forEach((c) => { c.disabled = true; c.classList.toggle('chosen', c === btn); });
+  // 选中态随消息落盘：finalize 整条重渲染后按 msg.choicePicked 恢复，历史里也看得见当时选了什么
+  const mid = (box.closest('[data-mid]') || {}).dataset?.mid;
+  const sess = mid && state.sessions.find((s) => s.messages.some((m) => m.id === mid));
+  const msg = sess && sess.messages.find((m) => m.id === mid);
+  if (msg) {
+    msg.choicePicked = [text];
+    scheduleSave(sess); // 只动这一条会话：save-one，不整库（2026-12-01）
+  }
+  $('#input').value = text;
+  send();
+}
+
+// 多选组（choices 首行 multi）：点击只切换勾选态，不发送；组底「发送所选」合并成一条消息发出
+function toggleChoice(box, btn) {
+  if (state.streaming) return;
+  btn.classList.toggle('checked');
+  const n = box.querySelectorAll('.choice-chip.checked').length;
+  const sendBtn = box.querySelector('.choices-send');
+  if (sendBtn) {
+    sendBtn.disabled = n === 0;
+    sendBtn.textContent = `发送所选 ${n} 项`;
+  }
+}
+
+function sendPickedChoices(box) {
+  if (state.streaming) return;
+  const picked = Array.from(box.querySelectorAll('.choice-chip.checked')).map((c) => c.textContent);
+  if (!picked.length) return;
+  const text = picked.join(' + ');
+  box.classList.add('picked');
+  box.querySelectorAll('.choice-chip').forEach((c) => {
+    c.disabled = true;
+    c.classList.toggle('chosen', c.classList.contains('checked'));
+  });
+  const sb = box.querySelector('.choices-send');
+  if (sb) sb.disabled = true;
+  const mid = (box.closest('[data-mid]') || {}).dataset?.mid;
+  const sess = mid && state.sessions.find((s) => s.messages.some((m) => m.id === mid));
+  const msg = sess && sess.messages.find((m) => m.id === mid);
+  if (msg) {
+    msg.choicePicked = picked; // 数组落盘：历史里按数组逐项高亮
+    scheduleSave(sess); // 只动这一条会话：save-one，不整库（2026-12-01）
+  }
+  $('#input').value = text;
+  send();
+}
+
+function renderMarkdown(container, text, highlight) {
+  const fx = typeof TableRepair === 'undefined' ? { text: text || '', warnings: [] } : TableRepair.repair(text || ''); // 先修表格：marked 只对分隔行严格，少一条 --- 整表就静默塌成 <p>（见 table-repair.js）
+  container.innerHTML = DOMPurify.sanitize(marked.parse(fx.text));
+  decorateCodeBlocks(container); refineMarkdown(container);
+  if (highlight) highlightIn(container); showTableWarn(container, fx.warnings); // 丢列必须说出来（函数在文件末尾）
+}
+
+// 长文摘要：先给结论（首段净化后截断）
+/* makeSummary / tailLines / liveThinkTail：2026-11-21 拆 app.js 第三刀，搬进 text-bits.js
+   （纯文本加工小函数集，UMD 同 ContextGuard 先例；liveThinkTail「两头封口」的完整论证
+   —— 批次 25 的抖动实测与为什么行数那一半不够 —— 随实现住在那个文件里，见陷阱 72）。
+   这里经 globalThis 别名调用（见下方 TextBits 的 Object.assign）。 */
+
+/* 复制到系统剪贴板（批次 15）：渲染层**唯一**的复制出口。
+   为什么不用 navigator.clipboard：隐私批次 8 把本窗口的系统能力权限一律拒了（那是特性），而
+   writeText() 要的正是其中一项 → 永远 NotAllowedError；旧调用点又没有 .catch，于是完全静默
+   （症状 = 「复制按钮点了没反应」，探针实测见陷阱 53）。现在走主进程 clipboard 模块。
+   失败一律回 false —— **调用方必须把失败显示出来**：静默的失败下一个人还会当成「按钮坏了」。 */
+async function copyTextToClipboard(text) {
+  try {
+    const r = await window.api.copyText(text);
+    return !!(r && r.ok);
+  } catch {
+    return false; // 老 preload（改了主进程还没重启）没有 copyText：也走失败分支，不许静默
+  }
+}
+
+/* 复制图片到系统剪贴板（2026-12「为什么我不能右键直接复制图片」）：图片的复制出口，
+   与 copyTextToClipboard 同一条纪律 —— 走主进程（app:copy-image），渲染层只递 part 的
+   blobRef / 内联 dataUrl，失败一律回 false，**调用方必须把失败显示出来**（陷阱 53）。 */
+async function copyImageToClipboard(part) {
+  if (!part) return false;
+  const payload = part.blobRef ? { ref: part.blobRef }
+    : (part.image_url && typeof part.image_url.url === 'string') ? { dataUrl: part.image_url.url }
+      : null;
+  if (!payload) return false;
+  try {
+    const r = await window.api.copyImage(payload);
+    return !!(r && r.ok);
+  } catch {
+    return false; // 老 preload 没有 copyImage：也走失败分支，不许静默
+  }
+}
+
+/* 图文整条复制（2026-12「点问题只能复制文字不能复制图片」）：文字 + 全部图片一起进剪贴板。
+   与上面两条同一条纪律 —— 走主进程（app:copy-message），渲染层只递 text + blobRef/dataUrl
+   （形状归一与 composerFromMessage / copyImageToClipboard 同口径），图片字节永不进渲染层。
+   回 {ok, missing, bytes, error}；missing = 有几张图读不到（悬空引用）——**缺图必须说话**，
+   静默丢图正是这条功能要修的病。失败/老 preload 一律回 {ok:false, error:原因}——
+   **原因必须透传**（2026-12「复制失败」红字只说没进剪贴板不说为什么，用户没法报障、我也没法
+   定位）：主进程拒收带 error、老 preload 没有通道也给出人话，调用方把原因原样显示（陷阱 53）。 */
+async function copyMessageToClipboard(text, parts) {
+  const images = [];
+  for (const p of Array.isArray(parts) ? parts : []) {
+    if (!p || p.type !== 'image_url') continue;
+    if (p.blobRef) images.push({ ref: p.blobRef });
+    else if (p.image_url && typeof p.image_url.url === 'string') images.push({ dataUrl: p.image_url.url });
+  }
+  if (!(typeof text === 'string' && text.trim()) && !images.length) {
+    return { ok: false, error: '没有可复制的内容' };
+  }
+  if (!window.api || typeof window.api.copyMessage !== 'function') {
+    return { ok: false, error: '应用版本过旧（没有图文复制通道）——重启应用或重新打包后再试' };
+  }
+  try {
+    const r = await window.api.copyMessage({ text: typeof text === 'string' ? text : '', images });
+    // warn：主进程读回校验的**软警告**（第七层：Windows 多格式写入后立刻读回常拿空串，
+    // 字其实在）—— 复制算成功，但警告要透传到界面，不许吞也不许升成红字失败。
+    if (r && r.ok) return { ok: true, missing: r.missing || 0, warn: r.warn || '' };
+    return { ok: false, error: (r && r.error) || '主进程未给出原因' };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+
+/* 原生复制拦截（2026-12「左键全选图片和文字，图片变成了图片2个字」）：
+   划选 + Ctrl+C 走的是**浏览器默认复制** —— 缩略图 <img alt="图片"> 的 alt 文本会被当文字
+   序列化进 text/plain，粘出来图片就成了「图片」两个字，图本体一个字节都没带上。
+   修法：#messages 上拦 copy 事件，选区**碰到的那些消息**若带图 → preventDefault，
+   把选区文字 + 那些消息的全部图走 copyMessageToClipboard（与右键「复制我发的这条（含图片）」
+   同一条主进程路，plain+html+首图位图一次写入）。选区没碰图 → 不拦，默认行为原样。
+   已知取舍（说清不藏）：① 选区只盖住半条消息时，图仍带**整条消息的全部图**（剪贴板 html
+   没法精确到「半张选区」，宁多勿丢）；② 跨多条消息划选时文字取选区原文、图取各条的并集。 */
+function onMessagesCopy(e) {
+  const sel = window.getSelection ? window.getSelection() : null;
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return; // 没选区：不管
+  const range = sel.getRangeAt(0);
+  const sess = activeSession();
+  if (!sess) return;
+  const parts = [];
+  let touched = false;
+  for (const wrap of document.querySelectorAll('#messages .msg-wrap')) {
+    if (!range.intersectsNode(wrap)) continue;
+    touched = true;
+    const msg = sess.messages.find((m) => m.id === wrap.dataset.mid);
+    if (msg && Array.isArray(msg.content)) {
+      for (const p of msg.content) if (p && p.type === 'image_url') parts.push(p);
+    }
+  }
+  if (!touched || !parts.length) return; // 选区没碰任何带图消息：默认复制原样（纯文字/代码块不受影响）
+  e.preventDefault(); // 拦下默认序列化 —— 否则 alt「图片」两个字就进剪贴板了
+  const text = String(sel);
+  copyMessageToClipboard(text, parts).then((r) => {
+    const ok = !!(r && r.ok);
+    const missing = ok && r.missing ? r.missing : 0;
+    // 失败/缺图必须说话（陷阱 53）：Ctrl+C 没有按钮可以变字，走 toast 这条唯一的非模态短提示出口。
+    // **原因原样带上**（2026-12 红字只说「没能进剪贴板」不说为什么 —— 用户没法报障、没法自查权限开关）。
+    if (!ok) showToast('复制失败：' + ((r && r.error) || '未知原因'), 'err');
+    else if (missing) showToast(`已复制文字和图片（${missing} 张图缺失）`, 'err');
+    else if (r.warn) showToast('已复制文字和图片（' + r.warn + '）');
+    else showToast('已复制文字和图片');
+  });
+}
+
+/* ---------------- 消息渲染 ---------------- */
+
+function dayLabel(ts) {
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay = (a, b) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (sameDay(d, now)) return '今天';
+  if (sameDay(d, new Date(now.getTime() - 86400000))) return '昨天';
+  const md = `${d.getMonth() + 1}月${d.getDate()}日`;
+  return d.getFullYear() === now.getFullYear() ? md : `${d.getFullYear()}年${md}`;
+}
+
+function timeLabel(ts) {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+// 上下文截断提示条：告诉用户「这条回复的请求已省略最早的 N 轮对话」。
+// 必须挂在消息对象上（buildMessageNode 渲染）+ 发送时立刻插进 DOM 两条路都走：
+// 只插 DOM 的话，流收尾的整条重渲染（renderMessages 会 innerHTML=''）会把它抹掉，用户根本看不到。
+// 文案 contextNoticeText 与该不该挂 hasContextNotice：2026-11-21 第三刀起住在 text-bits.js
+// （三种说法、「0 轮超窗」不许说「已省略 0 轮」的论证都在那边；单测 test-context-guard 组 10，陷阱 42）。
+function buildContextNotice(info) {
+  const notice = document.createElement('div');
+  notice.className = 'context-notice';
+  notice.textContent = contextNoticeText(info);
+  return notice;
+}
+
+// 输入区警告条（showComposerWarn / clearComposerWarn）：2026-11-21 第十刀起住在 composer.js，
+// 经 globalThis 别名调用（论证见那边头注释：挂 #composer 里输入条正上方，红字只用于报错/危险）。
+
+/* ---------------- 图片显示取址（作业 4「显示双读」） ----------------
+   同一条消息里可能有两种图片形态：老格式（image_url.url 内嵌 dataUrl）与新格式（blobRef 引用）。
+   显示取址统一走 displaySrcOfPart：blobRef → sancho-blob://<hash>.<ext>（主进程协议流式返回），
+   老 dataUrl 原样用。引用不合规（hash/ext 白名单外）返回 ''，调用方直接落灰占位——绝不把可疑串塞进 src。 */
+function blobUrlFor(ref) {
+  const h = String((ref && ref.hash) || '');
+  const e = String((ref && ref.ext) || '');
+  return /^[0-9a-f]{64}$/.test(h) && /^(png|jpg|jpeg|webp|gif)$/.test(e) ? `sancho-blob://${h}.${e}` : '';
+}
+
+function displaySrcOfPart(part) {
+  if (!part) return '';
+  if (part.blobRef) return blobUrlFor(part.blobRef);
+  const u = part.image_url && part.image_url.url;
+  return typeof u === 'string' ? u : '';
+}
+
+/* 临时会话（隐私批次 8）：本会话的图片**不进 userData/blobs**，消息里直接内联 dataUrl，
+   图片随会话一起只活在内存里（主进程的 diskPayload 会把整条会话从落盘副本里摘掉）。
+   判定对象是「输入框现在归谁」：有草稿就是草稿，否则是当前会话 —— 与 send() 里选 sess 的次序一致。 */
+function isEphemeralSession(s) {
+  // 宽松判定，且**松的方向是安全的那一侧**：把普通会话误当临时，代价是「图不落盘」（用户少了一张在盘上的图）；
+  // 把临时会话误当普通，代价是**图片与正文写进 store.json**（不可逆）。所以这里认任何真值 ——
+  // 只在 newChat 的**入参**上严格（那里第一个参数是 event 对象，宽松判定会让每个新对话都变成临时的）。
+  return !!(s && s.ephemeral);
+}
+
+function isEphemeralContext() {
+  return isEphemeralSession(activeSession());
+}
+
+/* 主区里的「临时会话」标记（清单第 20 条「临时对话界面区分」）。
+
+   为什么侧栏那个 `.eph-badge` 不够：新建对话会 `body.rail-only` **把面板收起来**（那是沉浸阅读的本意），
+   于是「临时」两个字正好被藏进收起的面板里 —— 用户点完 🕶 就只剩一个 rail 加问候语，主区看不到任何
+   提示，而这条对话退出即弃（贴的图也只活在内存里）。等到发现，对话已经没了。
+
+   所以标记挂在**主区**（输入条上方那条 #eph-note），判定跟 isEphemeralContext 走同一个函数
+   （`isEphemeralSession`）—— 两处各写一遍 `s.ephemeral` 就是陷阱 60 的形状：规则分叉，
+   一边改了另一边不知道，而这里分叉的后果是「界面说它是临时的、实际不是」或反过来。 */
+function ephMarkerFor(sess) {
+  if (!isEphemeralSession(sess)) return { show: false, text: '' };
+  return { show: true, text: '🕶 临时会话 · 不写入磁盘，退出即弃' };
+}
+
+// 把标记刷到界面上（**唯一出口**）：文案来自 ephMarkerFor（纯函数，单测钉着，见 test/test-eph-ui.js）。
+// 类挂在 body 上是为了让 CSS 也参与（输入条改虚线）—— 只有一行小字的话，它被人忽略、或滚出视线时就没了。
+function syncEphemeralMark() {
+  const m = ephMarkerFor(activeSession());
+  document.body.classList.toggle('is-ephemeral', m.show);
+  const el = $('#eph-note');
+  if (!el) return;
+  el.hidden = !m.show;
+  if (m.show) el.textContent = m.text;
+}
+
+// 附件 → 消息 part（按目标会话形态归一；见 send() 里的调用点注释）
+//   临时会话：得是内联 dataUrl（图不许落盘）；
+//   普通会话：得是 blobRef（store.json 不背 base64）。
+// 转换失败时回落到原样 store 形态并 console.warn：宁可这一张的存法与常规不同，也不静默丢用户的图。
+//
+// 返回值是**数组**（同步）或 **Promise**（需要跨进程转换时）—— send() 必须按形态分流，不许直接 await：
+// 「零附件」是最常见的路径，直接 await 会让它多一次微任务让位，把「点发送 → 当场切停止态 /
+// 当场弹单轮超窗警告」这条同步契约推迟一拍（实测：e2e 里 5 条同步读 DOM 的断言因此变红，
+// 另有 8 条「等按钮变成 ↑ 再断言」的断言因为按钮此刻**还没**变而提前通过，读到的是上一轮的画面）。
+function attachmentPartsFor(ephemeral) {
+  const needsConvert = (a) => !!(a && (ephemeral ? a.ref : a.dataUrl));
+  if (!state.attachments.some(needsConvert)) return state.attachments.map(attachmentPart); // 同步快路：一字节都不转换
+  return (async () => {
+    const out = [];
+    for (const a of state.attachments) {
+      if (ephemeral && a.ref) {
+        const r = await window.api.blobsAsDataUrl({ ref: a.ref, name: a.name });
+        if (r && r.ok) { out.push({ type: 'image_url', image_url: { url: r.dataUrl }, name: a.name }); continue; }
+        console.warn('临时会话内联失败，保留原引用：', (r && r.error) || '');
+        out.push(attachmentPart(a));
+      } else if (!ephemeral && a.dataUrl) {
+        const r = await window.api.blobsPut({ dataUrl: a.dataUrl, name: a.name });
+        if (r && r.ok) { out.push({ type: 'image_url', blobRef: r.ref, name: a.name }); continue; }
+        console.warn('外置失败，保留内联：', (r && r.error) || '');
+        out.push(attachmentPart(a));
+      } else {
+        out.push(attachmentPart(a));
+      }
+    }
+    return out;
+  })();
+}
+
+// 附件（输入框预览）→ 消息 part：新格式带 ref，老格式带 dataUrl（迁移/导入进来的历史附件）
+function attachmentPart(a) {
+  if (!a) return null;
+  if (a.ref) return { type: 'image_url', blobRef: a.ref, name: a.name };
+  return { type: 'image_url', image_url: { url: a.dataUrl }, name: a.name };
+}
+
+// 缺失占位：虚线框 + 「图片缺失」，title 带引用前 12 位便于对账（老格式无引用则不带）
+function makeImgMissing(part) {
+  const ref = part && part.blobRef;
+  const h = ref && ref.hash ? String(ref.hash).slice(0, 12) : '';
+  const ph = document.createElement('div');
+  ph.className = 'img-missing';
+  ph.textContent = '图片缺失';
+  ph.setAttribute('title', h ? `图片缺失（引用 ${h}…）` : '图片缺失');
+  return ph;
+}
+
+// img.onerror：先把 src 解绑（否则某些路径下会自触发成重试死循环），再把节点换成占位框；只处理一次
+function onImgError(img, part) {
+  img.addEventListener('error', () => {
+    img.removeAttribute('src');
+    if (img.parentNode) img.parentNode.replaceChild(makeImgMissing(part), img);
+  }, { once: true });
+}
+
+function buildMessageNode(msg) {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg-wrap ' + (msg.role === 'user' ? 'msg-user' : 'msg-ai');
+  wrap.dataset.mid = msg.id;
+
+  const bubble = document.createElement('div');
+  bubble.className = 'msg-bubble';
+  wrap.appendChild(bubble);
+
+  // 上下文被截断的回复：提示条常驻在气泡上方（重渲染也还在）。
+  // 判定走 hasContextNotice（removedRounds > 0 **或** overBudget）：只认前者的旧写法会让
+  // 「精简后仍超窗」那一档一闪就没 —— 而那一档说的正是「这一轮会被服务端拒收」，最不能丢。
+  if (msg.role === 'assistant' && hasContextNotice(msg)) {
+    // 传整个对象：提示条要能说出「连首轮也丢了」「精简后仍超窗」两件事（P0.5-6）
+    wrap.insertBefore(buildContextNotice(msg.contextTrim), bubble);
+  }
+
+  if (msg.role === 'user') {
+    for (const part of userParts(msg)) {
+      if (part.type === 'text' && part.text) {
+        const span = document.createElement('span');
+        span.className = 'msg-text';
+        span.textContent = part.text;
+        bubble.appendChild(span);
+      } else if (part.type === 'image_url') {
+        const src = displaySrcOfPart(part);
+        if (!src) { bubble.appendChild(makeImgMissing(part)); continue; } // 引用畸形：直接占位，不塞进 src
+        const img = document.createElement('img');
+        img.className = 'thumb';
+        img.src = src;
+        img.alt = '图片';
+        onImgError(img, part);
+        bubble.appendChild(img);
+      }
+    }
+  } else {
+    // 超 800 字入文稿卡 + 置顶折叠摘要（先给结论）
+    if ((msg.content || '').length > 800) {
+      bubble.classList.add('doc-card');
+      const det = document.createElement('details');
+      det.className = 'doc-summary';
+      det.innerHTML = `<summary>${ICON_LINES}摘要</summary><div class="doc-summary-body"></div>`;
+      det.querySelector('.doc-summary-body').textContent = makeSummary(msg.content);
+      bubble.appendChild(det);
+    }
+    if (msg.reasoning) bubble.appendChild(makeThinkingDetails(msg.reasoning));
+    const md = document.createElement('div');
+    md.className = 'md';
+    bubble.appendChild(md);
+    renderMarkdown(md, msg.content, true);
+    // 记账：这条消息的正文块画的是**哪一版数据**（字数）—— 「屏上比数据短」自检唯一的尺子（paintLagSweep）。
+    // 屏上那份与数据那份之间只有这一个可比量：渲染会吃掉 markdown 记号，拿 textContent 的长度比必然误报。
+    md.dataset.paintedLen = String(String(msg.content || '').length);
+    // 恢复选项芯片的选中态（点击时已落盘 msg.choicePicked）
+    if (msg.choicePicked) {
+      const pickedList = Array.isArray(msg.choicePicked) ? msg.choicePicked : String(msg.choicePicked).split(' + ');
+      md.querySelectorAll('.choices-box').forEach((bx) => {
+        bx.classList.add('picked');
+        bx.querySelectorAll('.choice-chip').forEach((c) => {
+          c.disabled = true;
+          c.classList.toggle('chosen', pickedList.includes(c.textContent));
+        });
+        const sb = bx.querySelector('.choices-send');
+        if (sb) sb.disabled = true; // 历史里的多选组：发送钮一并置灰
+      });
+    }
+    if (msg.stopped) {
+      const s = document.createElement('div');
+      s.className = 'msg-stopped';
+      // 孤儿（stoppedOrphan）：空正文、没 error、也没人按过停止 —— 收尾压根没跑到。
+      // 这时候还说「已手动停止 / 以上内容不完整」就是栽赃：用户没停，且上面什么都没有。
+      s.textContent = msg.stoppedOrphan ? ' 已中断 · 这条没有产生内容' : ' 已手动停止 · 以上内容不完整';
+      bubble.appendChild(s);
+    }
+    /* 撞上工具轮上限的那一条：在这里说，不写进 content（CODEMAP 陷阱 84）。
+       判据 `toolRound >= toolMax` 就是「上限这一跳被走过」—— chat-service 的 `round > cap` 分支
+       上一跳必定是 `chat:tool-call{round: cap}`，而 toolMax 正是那一步随 maxRounds 落盘的，
+       两者不可能一个有一个没。所以这里不必（也不该）再开一条 IPC 通道去问主进程。
+       为什么不写进 content：正文是模型说的话；混进主机播报会让它随 msg.content 落盘、进历史、
+       被「复制全文」一起复制走（真库 65 条实测，有一条同句出现 4 次）。 */
+    if (msg.toolRound && msg.toolMax && msg.toolRound >= msg.toolMax) {
+      const c = document.createElement('div');
+      c.className = 'msg-roundcap';
+      c.textContent = ` 已达 ${msg.toolMax} 轮工具上限 · 基于已有结果收尾`;
+      bubble.appendChild(c);
+    }
+    // 继续生成：length 截断或手动停止后都挂按钮，从断点续写追加到同一条（P4.5）
+    if (msg.truncated || msg.stopped) {
+      const btn = document.createElement('button');
+      btn.className = 'msg-continue';
+      btn.textContent = '继续生成';
+      btn.addEventListener('click', () => continueGeneration(msg.id));
+      bubble.appendChild(btn);
+    }
+    if (msg.error) {
+      const e = document.createElement('div');
+      e.className = 'msg-error';
+      e.innerHTML = `<span>请求失败：${escapeHtml(msg.error)}</span>`;
+      if (msg.retryable !== false) {
+        const btn = document.createElement('button');
+        btn.className = 'msg-error-retry';
+        btn.textContent = '重试';
+        btn.addEventListener('click', () => {
+          e.remove();
+          msg.error = null;
+          msg.retryable = undefined;
+          // 重新发起流式请求
+          const sess = sessionOfMessage(msg.id); // 会话按消息 id 现查（buildMessageNode 只拿到 msg；早先这里用了不存在的 sess → 点「重试」必抛 ReferenceError）
+          if (!sess) return;
+          // 重试也要走选型：不带模型的话 ⚡ 白开（beginStream 退回手选模型），且 state.lastRoute.task 会被写成 '' 污染粘性
+          const pick = decideRouteForAssistant(sess, msg.id);
+          beginStream(sess, msg.id, undefined, routeOpts(pick));
+        });
+        e.appendChild(btn);
+      }
+      bubble.appendChild(e);
+    }
+  }
+
+  // hover 工具条：助手=复制+删除本轮；用户=编辑+删除本轮
+  const tools = document.createElement('div');
+  tools.className = 'msg-tools';
+  tools.innerHTML =
+    (msg.role === 'assistant' ? `<button class="tool-copy" aria-label="复制全文">${ICON_COPY}</button>` : '') +
+    (msg.role === 'user' ? `<button class="tool-edit" aria-label="编辑重发">${ICON_EDIT}</button>` : '') +
+    `<button class="tool-del" aria-label="删除这轮问答">${ICON_TRASH}</button>`;
+  wrap.appendChild(tools);
+
+  // 工具调用卡片（assistant 消息携带 tool_calls）
+  // 卡片头收成一行摘要（工具轮 n/上限 · 各工具 ×次数 · 状态），点它才摊开每个调用：一个施工轮连着
+  // 十几次调用时，每个调用三行外壳能把正文挤出屏幕（2026-09-18 批次 12）。
+  // 与「工具轮不参与折叠」那条的关系：那条不许的是**整轮**收进目录行（卡片连同证据一起消失），
+  // 不是「每次调用都得铺开」—— 这里只压密度：默认收着，一点就有。
+  if (msg.tool_calls) {
+    const card = document.createElement('div');
+    card.className = 'tool-card';
+    const key = msg.id; // 展开态记在「这条 assistant 消息」上；轮次折叠那两套 Set 按 user.id 记，互不干涉
+    const openSet = roundSet(activeSessionId(), 'toolCardOpen');
+    // 不跟着流自动摊开：长会话里几乎每一轮都是「本轮流出来的」，一旦自动摊开就等于没收起来
+    //（用户实测的症状正是「滑很久才看到正文」）。要看参数与结果，点卡片头或点某个调用。
+    // 收起来也不丢进度反馈：执行期有确认条/执行进度条挡在上面（批次 14 更正：卡片头**不在执行期重画** —— 整条消息只在收尾重渲染一次，「卡片头 ✓/… 也在实时变」那句当年写错了）。
+    const cardHead = document.createElement('button');
+    cardHead.type = 'button';
+    cardHead.className = 'tool-card-head';
+    cardHead.innerHTML = '<span class="tc-caret"></span><span class="tc-sum"></span>';
+    cardHead.querySelector('.tc-sum').textContent = toolRoundSummary(msg);
+    const cardBody = document.createElement('div');
+    cardBody.className = 'tool-card-body';
+    const paintCard = (isOpen) => {
+      cardBody.hidden = !isOpen;
+      cardHead.querySelector('.tc-caret').textContent = isOpen ? '▾' : '▸';
+      cardHead.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      cardHead.setAttribute('aria-label', (isOpen ? '收起' : '展开') + toolRoundSummary(msg));
+    };
+    cardHead.addEventListener('click', () => {
+      const s = roundSet(activeSessionId(), 'toolCardOpen');
+      const next = cardBody.hidden; // 展开态的真源就是 DOM 本身；只重画这张卡（整段重渲染会顶掉滚动位置）
+      if (next) s.add(key); else s.delete(key);
+      paintCard(next);
+    });
+    paintCard(openSet.has(key));
+    card.appendChild(cardHead);
+    for (const tc of msg.tool_calls) {
+      const tr = (msg.tool_results || []).find((r) => r.tool_call_id === tc.id);
+      const rejected = tr && /用户拒绝/.test(tr.content || '');
+      const status = rejected ? 'rejected' : tr ? 'completed' : 'running';
+      const item = document.createElement('div');
+      item.className = 'tool-item';
+      item.innerHTML = `
+        <details class="tool-details">
+          <summary><span class="tool-name${typeof ToolHuman !== 'undefined' && ToolHuman ? ' human' : ''}">${escapeHtml(typeof ToolHuman !== 'undefined' && ToolHuman && ToolHuman.actionOf ? ToolHuman.actionOf(tc.function?.name) : (tc.function?.name || 'unknown'))}</span><span class="tool-brief">${escapeHtml(toolBrief(tc))}</span><span class="tool-status status-${status}">${status === 'completed' ? '✓' : status === 'rejected' ? '✗' : '…'}</span></summary>
+          <div class="tool-args"><strong>参数：</strong><pre>${escapeHtml(prettyArgs(tc.function?.arguments))}</pre></div>
+          <div class="tool-result"><strong>结果：</strong><pre>${escapeHtml(tr ? tr.content : '')}</pre></div>
+        </details>
+      `;
+      cardBody.appendChild(item);
+    }
+    card.appendChild(cardBody);
+    wrap.appendChild(card);
+  }
+
+  // 元信息：消息下方一行小字；时间 + token 常显（不用原生 title，避免系统小方框）
+  const meta = document.createElement('div');
+  meta.className = 'msg-meta';
+  const t = document.createElement('span');
+  t.className = 'meta-time';
+  t.textContent = timeLabel(msg.createdAt || Date.now());
+  meta.appendChild(t);
+  if (msg.role === 'assistant') {
+    // 回复模型小字：显示这条是谁答的。三态 —— 服务器盖章 / 推断回落（带「(推)」标记）/ 未知（不回填猜测值）
+    const id = String(msg.model || '').trim();
+    const inferred = !!id && !!msg.modelInferred;
+    const mdl = document.createElement('span');
+    mdl.className = 'meta-model' + (id ? (inferred ? ' is-inferred' : '') : ' is-unknown');
+    mdl.textContent = ` · ${id ? prettyModel(id) + (inferred ? ' (推)' : '') : '未知'}`;
+    const label = !id
+      ? '回复模型未知（该消息早于模型记账功能，或本次收尾由程序自造）'
+      : (inferred ? `回复模型：${id}；服务器未盖章，显示请求模型` : `回复模型：${id}`);
+    mdl.setAttribute('aria-label', label);
+    mdl.setAttribute('title', label);
+    meta.appendChild(mdl);
+    // 自动选型小字：说明这条是自动挑的模型、按什么任务类型挑的；完整理由放悬停里
+    if (msg.route) {
+      const LABELS = (window.SanchoRouter && window.SanchoRouter.TASK_LABELS) || {};
+      const rt = document.createElement('span');
+      rt.className = 'meta-route';
+      rt.textContent = ` · 自动选型（${LABELS[msg.route.task] || msg.route.task || '未分类'}）`;
+      rt.setAttribute('title', msg.route.reason || '');
+      rt.setAttribute('aria-label', msg.route.reason || '');
+      meta.appendChild(rt);
+    }
+  }
+  if (msg.role === 'assistant' && msg.usage) {
+    const tok = document.createElement('span');
+    tok.className = 'meta-tok';
+    tok.textContent = ` · tokens 入 ${msg.usage.prompt_tokens ?? '?'} / 出 ${msg.usage.completion_tokens ?? '?'}`;
+    meta.appendChild(tok);
+  }
+  wrap.appendChild(meta);
+  return wrap;
+}
+
+// 工具卡片：一行摘要用到的四个小函数（批次 12）。摘要与状态只在这里算 —— 卡片头算一遍、每个调用行各算一遍，
+// 两处各写一份「状态怎么算」就会打架（卡片头 ✓、里面一行 ✗ 那种自相矛盾）。
+function clipBrief(s, n) {
+  s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
+// 参数摘要：一行里看清「这次调用动了什么」。截断处留 … 是有意的 —— 不留，用户会以为参数本来就这么短。
+// 2026-12 说人话：翻译层在场 → 整句人话（动作 + 哪个文件夹里的哪个文件，与确认条同一张嘴）；
+// 缺席/抛错 → 回落旧的键值摘要（不许因为翻译层没了把摘要整行干掉）。
+function toolBrief(tc) {
+  if (typeof ToolHuman !== 'undefined' && ToolHuman && typeof ToolHuman.describe === 'function') {
+    try {
+      const s = state.settings || {};
+      const d = ToolHuman.describe(tc, { workspace: s.workspace, materialsDir: s.materialsDir });
+      if (d && d.text) return clipBrief(d.text, 76);
+    } catch { /* 回落键值摘要 */ }
+  }
+  const raw = tc && tc.function ? tc.function.arguments : null;
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try { obj = JSON.parse(raw); } catch { return clipBrief(raw, 72); }
+  }
+  if (!obj || typeof obj !== 'object') return clipBrief(obj, 72);
+  const keys = Object.keys(obj);
+  if (!keys.length) return '(无参数)';
+  const one = keys.slice(0, 2).map((k) => k + '=' + clipBrief(obj[k], 30));
+  return clipBrief(one.join(' ') + (keys.length > 2 ? ' …' : ''), 76);
+}
+
+// 「这个调用还没被决定」的唯一判据（stillUndecided）：2026-11-21 第十一刀起住在 tool-confirm.js
+// （「后台到达 undefined → 三处判据集体装瞎」的 2026-09-19 实锤事故论证在那边头注释），
+// 经 globalThis 别名调用（Sidebar.configure / confirmBarWatchdog 等）。
+
+// 卡片头那行：工具轮 n/上限 · 各工具 ×次数 · 状态。状态 = 有调用没结果 → …；有拒绝 → ✗；其余 ✓，
+// 与每个调用行同源（都查 tool_results 里有没有这条 tool_call_id）。
+function toolRoundSummary(msg) {
+  const calls = (msg && msg.tool_calls) || [];
+  const results = (msg && msg.tool_results) || [];
+  const counts = new Map();
+  for (const tc of calls) {
+    const n = (tc.function && tc.function.name) || 'unknown';
+    counts.set(n, (counts.get(n) || 0) + 1);
+  }
+  const kinds = [];
+  // 种类名说人话（2026-12）：read_file ×2 → 读文件 ×2；翻译层缺席回落英文工具名
+  const humanKind = (n, c) => {
+    if (typeof ToolHuman !== 'undefined' && ToolHuman && typeof ToolHuman.kindLabel === 'function') {
+      try { return ToolHuman.kindLabel(n, c); } catch { /* 回落 */ }
+    }
+    return c > 1 ? n + ' ×' + c : n;
+  };
+  for (const [n, c] of counts) kinds.push(humanKind(n, c));
+  const head = '工具轮 ' + (msg.toolRound || 1) + (msg.toolMax ? '/' + msg.toolMax : '');
+  const body = kinds.length > 3 ? kinds.slice(0, 3).join(' · ') + ' 等 ' + counts.size + ' 种' : kinds.join(' · ');
+  const st = calls.some((tc) => !results.find((r) => r.tool_call_id === tc.id)) ? '…'
+    : results.some((r) => /用户拒绝/.test(r.content || '')) ? '✗' : '✓';
+  return head + ' · ' + (body || '无调用') + ' · ' + st;
+}
+
+// wire 上的 arguments 是 JSON **字符串**：对字符串再 JSON.stringify 会多一层转义（老代码就是这样，
+// 用户看到的是 "{\"path\":\"…\"}"）。这里拆开再缩进打印，读起来才是参数的样子；解析不了就原样显示。
+function prettyArgs(raw) {
+  if (raw == null) return '{}';
+  if (typeof raw === 'string') {
+    try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
+  }
+  return JSON.stringify(raw, null, 2);
+}
+
+// 思考过程折叠块：紧凑单行（箭头 + 字数），展开看全文
+// 长思考怎么收（用户实测反馈：一段几万字的思考展开后，想收回去得先滑回顶上 —— 滑的那段路比内容还长）：
+//   ① 展开时 summary **吸顶**（`.thinking-details[open] > summary`，见 styles.css）—— 滑到中段也点得到；
+//   ② 正文末尾再挂一颗「收起」—— 读到尾就地收，不必回滑。
+// 两条路是同一件事（`det.open = false`），归一在 collapseThinking 里；互不依赖：末尾那颗不在（旧 DOM、
+// 别处造的同名块）吸顶那颗照旧管用，反之亦然。
+function makeThinkingDetails(text) {
+  const det = document.createElement('details');
+  det.className = 'thinking-details';
+  det.innerHTML = `<summary>${ICON_LINES}思考过程<span class="think-count"></span></summary>`
+    + '<div class="thinking-body"></div>'
+    + '<div class="think-foot"><button type="button" class="think-collapse">收起</button></div>';
+  det.querySelector('.thinking-body').textContent = text;
+  det.querySelector('.think-count').textContent = ` · ${text.length} 字`;
+  det.querySelector('.think-collapse').addEventListener('click', () => collapseThinking(det));
+  return det;
+}
+
+// 收起一段思考，并把标题带回可视区：从末尾那颗「收起」点下去时，标题早已滑出屏幕上方 ——
+// 就地收掉会让人一下失去「刚才在读哪一段」的锚点（正文可能还剩好几屏，折叠块跑哪去了也说不清）。
+// 只上滑、不下移：从吸顶那颗点的常规路径（标题还在屏内）一个字都不动。
+function collapseThinking(det) {
+  const sum = det.querySelector('summary');
+  const box = $('#messages');
+  det.open = false;
+  if (!sum || !box) return;
+  const off = sum.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  if (off < 0) smoothScrollTo(box.scrollTop + off - 24, 240);
+}
+
+function updateNavTitle() {
+  const s = activeSession();
+  /* 阶段③：摘要行 messages 是占位 []，但 msgCount 说的是真话 —— 拿它判「有没有对话」，
+     否则切到未加载会话的一瞬 nav-bar 藏掉、问候语闪一下（屏上撒谎：明明有 110 轮）。 */
+  const has = !!(s && (s.messages.length || (s.loaded === false && s.msgCount > 0)));
+  /* 空态藏顶带（老语义「只留问候语」）在自绘标题栏时代必须让位：nav-bar 现在**是标题栏**
+     （frame:false，三键/品牌字/拖拽区都住这条带里）——整条 hidden = 空态下窗口关不掉拖不动。
+     新口径：带子恒在，空态只藏「会话相关」的两件（标题 + 问题目录钮），品牌字与三键照常驻。
+     原生框平台（body.native-frame）没有这层职责，保留老语义整条藏。 */
+  if (document.body.classList.contains('native-frame')) {
+    $('#nav-bar').hidden = !has;
+  } else {
+    $('#nav-bar').hidden = false;
+    $('#nav-title').hidden = !has;
+    const oms = $('#open-msg-search'); if (oms) oms.hidden = !has;
+  }
+  if (has) $('#nav-title').textContent = s.title;
+  // 临时会话标记跟着「输入框现在归谁」走（清单第 20 条）：renderMessages 会调本函数，
+  // 而新建 / 切换 / 发送 / 改标题都经由 renderMessages —— 挂在这里就不必在五处各加一遍。
+  syncEphemeralMark();
+}
+
+// 轮次折叠功能已整体退役（2026-12，用户原话「整个按钮加功能删」）：nav-bar 那颗一键收起钮、
+// 逐轮目录行、按会话的收起偏好、单轮开合记忆全部移除（静态钉 test-msg-search 按字面量查
+// 旧标识符，故这里不写它们的名字）。历史默认全展开；「忘了问过什么」由问题目录（Ctrl+F）负责。
+// groupRounds / roundHasTools / roundPreview 仍被渲染与问题目录共用，保留。
+
+function groupRounds(messages) {
+  const rounds = [];
+  for (const m of messages) {
+    if (m.role === 'user') rounds.push({ user: m, ai: null });
+    else if (rounds.length) rounds[rounds.length - 1].ai = m;
+  }
+  return rounds;
+}
+
+// 工具轮恒展开的旧规矩随折叠功能一起退役（2026-12）：现在所有轮都恒展开，
+// roundHasTools 只留给问题目录/渲染侧判「这轮有没有工具痕迹」用。
+function roundHasTools(r) {
+  return !!(r && r.ai && r.ai.tool_calls && r.ai.tool_calls.length);
+}
+
+function roundPreview(userMsg) {
+  for (const part of userParts(userMsg)) {
+    if (part.type === 'text' && part.text) return part.text.replace(/\s+/g, ' ');
+  }
+  return '(图片)';
+}
+
+function roundSet(sid, kind) {
+  state[kind] = state[kind] || {};
+  if (!state[kind][sid]) state[kind][sid] = new Set();
+  return state[kind][sid];
+}
+
+/* 输入条「一条线 ⇄ 对话框」（2026-12 终版口径，用户原话「默认状态下它还是看着是个框，
+   而且我输入完发送内容后，它不会变回线的状态」—— 前一版把「发送后收回」拆掉是理解反了）：
+   **默认一条线（新对话主页也是线）→ 点线成框 → 发送完收回成线**。
+   状态只有 composerOpen 一个布尔（视图态，不进 store）：
+     · 收起态：#composer-row 隐藏，只剩 #composer-line 那颗线钮；
+     · 展开态：原有 #composer-row 原样浮出（同一批 DOM/监听器，零重写）。
+   三条硬规矩（syncComposerLine 是唯一出口，别处不许直接改 hidden）：
+     ① 流式中**也收回成线**（2026-12 用户原话「它在思考的时候也应该变成线」—— 旧口径「流式强制展开保停止钮」退役）。
+        停止钮不能藏的安全底线换了个住法：线尾那颗风车（.cl-stop，与 #send-btn 同一张 SVG、同一套旋转），
+        点它 = 点停止（stopSend），点线身 = 展开成框（框里那颗风车照旧）。流收尾经重渲染摘风车；
+     ② 待确认条/警告条挂着时强制展开 —— 那是正在等用户处理的事，不能藏进线里；
+        草稿/附件不强制展开（Escape/点空白收回要留得住草稿，点开即见，不画额外信号）；
+     ③ 发送成功后收回（send() 里显式 setComposerOpen(false)，那时输入已清空）。
+   Escape 也收回但**保留草稿**；点框外空白处也收回（2026-12 用户点名要「回弹」）—— 同样保草稿。 */
+let composerOpen = false; // 默认线态：打开/切到一条会话，不输入时就是一条线（用户原话「输入框在不输入时还是常在的」—— 初值 true 等于永远先见到框）
+function setComposerOpen(open) {
+  const wasOpen = composerOpen;
+  composerOpen = !!open;
+  syncComposerLine();
+  if (composerOpen) {
+    // 线→框那一次扫线（用户原话「线到框可以给个动画吗，生硬」）：只在 false→true 沿挂
+    // 260ms 的 .just-opened，底线从左扫到右一次；随后 :focus-within 接管点亮，摘类无跳变。
+    // 几何恒定（两态同 50px 槽），动画只动材质 —— 高度动画会牵动底部避让，「你好」跟着挪（v3 实测）。
+    if (!wasOpen) {
+      const row = $('#composer-row');
+      row.classList.add('just-opened');
+      setTimeout(() => row.classList.remove('just-opened'), 260);
+    }
+    const el = $('#input');
+    if (el && !el.disabled) el.focus();
+    // 收起时 textarea 内联 height 被复位成单行（syncComposerLine），展开这一刻按草稿恢复 ——
+    // 两态几何同值的前提是「收起态不含草稿高度」，恢复只发生在展开沿，不产生开合位移。
+    autoResize();
+  }
+}
+function syncComposerLine() {
+  const row = $('#composer-row');
+  const line = $('#composer-line');
+  if (!row || !line) return;
+  // 强制展开的现场只剩：待确认条挂着 / 本地警告条挂着 —— 那是等用户处理的事。
+  // 执行进度条（.tool-run-bar）2026-12 二修起**悬浮不占流**（styles.css），不再强制展开：
+  // 它只是状态播报，线态下风车照转、进度条悬在线上方，输入区几何零变化（跳位修复）。
+  const streaming = !!state.streaming;
+  const busy = !!document.querySelector('.tool-confirm-bar');
+  const warn = $('#composer-warn');
+  const warned = !!warn && !warn.hidden;
+  const hasDraft = !!($('#input') && $('#input').value.trim()) || state.attachments.length > 0;
+  const open = composerOpen || busy || warned;
+  row.hidden = !open;
+  line.hidden = open;
+  // 2026-12「无感」：收起态把 textarea 内联 height 复位成单行（**值不动**，草稿留着）。
+  // 不复位的话长草稿会把流内的 row 撑到 200px，线钮 inset:0 跟着铺满 → 文案飘半空、橙线掉页底
+  // （上一轮 bug）；复位后收起态自然高 = 展开态空框自然高 ⇒ 开合零位移。展开沿由 autoResize 恢复。
+  if (!open) { const ta = $('#input'); if (ta) ta.style.height = ''; }
+  // 线尾风车：流式中且收起态才亮（展开态有自己的 #send-btn 风车，别转两颗）。
+  // 停流/收尾/切会话都经重渲染或 disableInput 走到这里，不用另挂时钟。
+  const stopBtn = line.querySelector('.cl-stop');
+  if (stopBtn) stopBtn.hidden = !(streaming && !open);
+  // 小圆点退役（2026-12 用户「右边有个点很污染」）：草稿信号不再画点，草稿保留在框里点开即见。
+  // hasDraft 仍**不**强制展开（Escape/点空白收回要留得住草稿）。
+  line.classList.toggle('has-draft', hasDraft);
+}
+
+/* 渲染的节点复用 / 最小 DOM 变更（性能批次 32）。这一整块是**量出来的结论**，不是猜的：
+   `node tools/perf-probe.js`（量具随本批落地）在你 182 轮那条会话的规模上给出：
+
+     · 旧写法（每次 box.innerHTML='' 整条重建）        ≈ 380ms / 次
+     · 只把节点留用、仍旧逐个 appendChild 搬动          ≈ 93ms  ← 第一版复用只做到这里，不够
+     · 其中「只搬节点、一个字都不建」就占 84ms
+     · renderMinimap 12ms、JSON.stringify 全部消息 0.4ms、innerHTML='' 4.7ms、DOM 没被改动时强制布局 0ms
+
+   ⇒ **贵的不是「建」，是「碰 DOM」**：任何一次插入/移除都把这一大片内容标记成要重新布局，
+   8600 个节点重新排一遍就要 80ms 起。所以「留用节点」本身不解决问题 —— 只有当这一轮**一个节点都不用碰**
+   时才是真的省。于是这里做成三段：
+     ① 先按 plan 把该有的节点**备好**（消息节点按整体签名留用，见下）；
+     ② 轮容器**留在原位**，变了的那条消息只在容器**内部**换（回答收尾 = 只替最后那一条）；
+     ③ 顶层再比对一遍孩子序列：**逐个同一就一个节点都不碰**（fast path）；否则才走最小插入/删除。
+
+   三个「为什么这么写」：
+     · 签名取**整条消息**的 JSON，不挑字段。挑字段就得维护「哪些字段影响渲染」这张表，漏一个就是
+       **静默过期**（屏上留着旧内容、点击却对着新数据）。多留用不了、少留用会错 ⇒ 取保守。
+       实测全部消息 stringify 一遍 0.4ms，比它省下来的重建便宜两个数量级。
+     · **日期分隔条也要留用**：它每次新建看着不要钱，但新建=一次插入=整片内容重新布局
+       —— 省了 380ms 又在这上面花掉 80ms，白干。所以它按「第几条」+ 文本留用（见 dayIdx）。
+     · **陈旧节点必须在收尾对账之前清干净**：搬运期 box 里可能同时留着新旧两份，按 [data-mid]
+       查节点（问题目录跳转/高亮）可能命中要删的那份。（原教训来自小地图量刻度，小地图已删，
+       但「先清陈旧再查节点」这条对任何按 mid 定位的功能都成立。） */
+// **节点缓存按会话留存**（批次 33，清单第 18 条那串「反应迟钝」里最后没治的那半条）。
+// 上一批把「一条没变就一个节点都不碰」做出来了（重画 120 轮 105→2.1ms），但**换会话**那一下仍在
+// 整条重建：缓存只有一个，换会话就整棵作废。实测（tools/perf-probe.js，120 轮）换一次 155ms，
+// 拆开是「解析下界 35ms + 建/插 ~30ms + **一次整页布局 90ms**」。
+// 留用之后回来再切不再重建任何节点，省掉的是中间那一段；**布局那 90ms 省不掉**（内容真变了，
+// 该重排就得重排）—— 所以别把这条读成「换会话会变快很多」，下界在布局那儿。
+// 代价是内存：每条会话留一整棵 DOM 子树（最长那条 ~180 轮 ≈ 1.3 万节点），所以只留最近
+// SESS_CACHE_MAX 条，超出的按「最久没渲染」淘汰。淘汰掉的节点早被摘出 document，引用一断就回收。
+const SESS_CACHE_MAX = 3;
+const sessNodeCaches = new Map(); // sessId → { msg, round, div }（插入序即 LRU 序）
+
+// 轮容器内部的对齐：只在**节点身份**变了才动 DOM（回答收尾就只换那一条），
+// 顺序对不上就换、多出来的摘掉 —— 三种情况都收在这里，别在外面再写一套。
+/* 一轮只允许 [用户, 回答] 两个节点 —— 多出来的必须摘掉。
+   为什么单独一条：`syncRoundChildren` 只对齐 children[0] / children[1]，第三个孩子**谁也不碰**。
+   而 `rd` 是**跨轮复用的元素**（prevRound 命中就整块搬回屏上，见批次 33 的节点缓存），
+   所以只要有任何一条路径在 round 里多插了一个「同一条消息」的节点，它就会**一直留在屏上**：
+   屏上出现同一段回答两遍，而 `document.querySelector('[data-mid=…]')` 永远只取**第一个** ⇒
+   自检层（paintLagSweep）和 repaintFinishedMessage 全都只看第一份，第二份（往往是流式中途的半句）
+   谁也修不到。真机 2026-10-18 17:13 那条 2401 字的回答就是这样：整段显示两遍、第二遍尾部缺字
+   （盘上只有一份 —— 所以它是**屏上重复**，不是数据重复；Ctrl+R 重建整棵树就好了，这也印证了这点）。 */
+function extraChildCount(childCount, hasAi) {
+  const want = hasAi ? 2 : 1;
+  return childCount > want ? childCount - want : 0;
+}
+
+function noteDupWrap(where, detail) {
+  try { console.warn('[render] 重复节点：' + where + ' :: ' + detail); } catch { /* 取证不许打断渲染 */ }
+  try { if (window.api && window.api.note) window.api.note('DUP_NODE', where + ' :: ' + detail); } catch { /* 同上 */ }
+}
+
+/* ---------- 产房留痕：在「插入那一刻」记下调用方 ----------
+   上面两条（syncRoundChildren 摘多余的、paintLagSweep 去重）都是**事后**清理，清得掉但答不了
+   「谁插的」。2026-10-18 那两轮我查了 48 次工具调用也没找到来路，就是因为证据只有「结果」。
+   所以这里在**真正长歪的那一下**同步取栈：
+     · round 长出第 3 个孩子 —— 只可能来自 `rd.appendChild/insertBefore`（全仓仅 syncRoundChildren 两处
+       直调，其余路径都得经过它），谁绕过去了，栈会指名；
+     · `#messages` 下冒出第二条同 data-mid 的 wrap —— 那是「同一轮被画了两遍」的另一种形状
+       （不是 3 个孩子，而是两个 round 各带一份），靠上面的孩子数判不出来。
+   为什么挂**逐元素**而不是 patch `Node.prototype`：只有 round 与 #messages 两处需要盯，
+   挂原型等于给全应用的每次 DOM 操作加分支；而且测试用的是手写 DOM（没有 Node.prototype），
+   逐元素挂法在测试里同样成立，不会变成一条「测试永远走不到」的代码。 */
+const armedNodes = new WeakSet();
+/* 什么时候算「长歪了」：round 的孩子数第一次变成 3 —— 就是多插的那一下。
+   （2 = 正常一轮；1 = 只有用户、还没有回答；4+ 是摘手之前的历史残留，不该再重复报） */
+function shouldNoteSurplus(label, count) {
+  return label === 'round' && count === 3;
+}
+function noteSurplus(el, label, method, count) {
+  let stack = '';
+  try {
+    stack = String(new Error().stack || '').split('\n').slice(2, 8).join(' | ').replace(/\s+/g, ' ');
+  } catch { /* 取不到栈就不留栈，别把留痕本身搞挂 */ }
+  noteDupWrap(label + ' 经 ' + method + ' 长出第 ' + count + ' 个节点', '调用栈：' + (stack || '(取不到)'));
+}
+function watchInsert(el, label) {
+  if (!el || armedNodes.has(el)) return;
+  armedNodes.add(el);
+  for (const method of ['appendChild', 'insertBefore']) {
+    const orig = el[method];
+    if (typeof orig !== 'function') continue; // 手写 DOM / 桩里没这个方法就跳过
+    el[method] = function (...args) {
+      const r = orig.apply(this, args);
+      try {
+        if (shouldNoteSurplus(label, this.children ? this.children.length : 0)) {
+          noteSurplus(this, 'round', method, this.children.length);
+        } else if (label === 'messages') {
+          const added = args[0];
+          // 只对「直接插进 #messages 的消息气泡」做检查：正常路径下 wrap 永远在 round 里，
+          // 所以这条分支平时一次都不跑（折叠行的 data-mid 是轮 key，不是消息，不必查）
+          const mid = added && added.classList && added.classList.contains('msg-wrap')
+            && added.dataset && added.dataset.mid;
+          if (mid) {
+            const same = this.querySelectorAll(`.msg-wrap[data-mid="${mid}"]`);
+            if (same && same.length > 1) noteSurplus(this, '#messages 同 data-mid', method, same.length);
+          }
+        }
+      } catch { /* 取证不许打断渲染 */ }
+      return r;
+    };
+  }
+}
+
+function syncRoundChildren(rd, userNode, aiNode) {
+  const k0 = rd.children[0];
+  if (k0 !== userNode) { if (k0) rd.replaceChild(userNode, k0); else rd.appendChild(userNode); }
+  const k1 = rd.children[1];
+  if (aiNode) { if (k1 !== aiNode) { if (k1) rd.replaceChild(aiNode, k1); else rd.appendChild(aiNode); } }
+  else if (k1) k1.remove();
+  // 多出来的（第三个起）：上面那两个分支都管不到，必须在这里摘干净
+  const extra = extraChildCount(rd.children.length, !!aiNode);
+  if (extra) {
+    noteDupWrap('round 里多出 ' + extra + ' 个节点', '已摘掉；该轮只允许 [用户, 回答] 两个子节点' +
+      (aiNode ? '，回答 data-mid=' + String(aiNode.getAttribute && aiNode.getAttribute('data-mid') || '').slice(0, 8) : ''));
+    for (let i = 0; i < extra; i++) {
+      const last = rd.lastChild;
+      if (!last) break;
+      last.remove();
+    }
+  }
+}
+
+/* 上一帧画的是谁、什么形态（2026-12 阅读优先三修）：renderMessages 的落点判据 ——
+   同会话 full→full 保位（输出期间/收尾/对账都不许拽人）；换会话或 empty/pending→full 落底一次。
+   视图态，不进 store（同 composerOpen 先例）。 */
+let lastPaint = { sid: null, kind: 'empty' };
+
+function renderMessages(keepScroll) {
+  const box = $('#messages');
+  watchInsert(box, 'messages'); // 产房留痕：同一条消息若绕过 round 直接插进来，这里能抓到栈
+  const prevTop = box.scrollTop;
+  updateNavTitle();
+  syncComposerLine(); // 线/框形态对账：流式起止、确认条挂摘都经重渲染走到这里
+  const sess = activeSession();
+  /* 阶段③：未加载的摘要行（messages 占位 []，msgCount>0）不许走「空态问候语」——
+     那是对着一条百轮会话说「你好，开始新对话」。画一行加载占位，ensureLoaded 到位后重画。
+     真空会话（msgCount 0 / 老库行）照旧走问候语，逐字不变。 */
+  const pendingLoad = !!(sess && sess.loaded === false && sess.msgCount > 0);
+  // 空态：输入框上移与问候语成组；有消息后回底部常驻
+  document.body.classList.toggle('no-msgs', !sess || (!sess.messages.length && !pendingLoad));
+  if (!sess || (!sess.messages.length && !pendingLoad)) {
+    box.innerHTML = '';
+    lastPaint = { sid: sess ? sess.id : null, kind: 'empty' }; // 下一帧真身进来要落底（占位→真身同一条规矩）
+    if (sess) sessNodeCaches.delete(sess.id); // 空会话不留节点：留着就是一棵跟当前内容无关的树
+    syncMsgSearch(); // 空态早退也要对账（切到空会话时旧检索列表必须作废）
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    const h = document.createElement('h1');
+    const g = pickGreeting(state.settings); // 按天轮换 + 指定日优先；格式见 parseGreetings
+    if (g.brand) {
+      const sp = document.createElement('span');
+      sp.className = 'brand';
+      sp.textContent = g.brand;
+      h.appendChild(sp);
+    }
+    /* 逐字彩（2026-12 用户点名「你好…一个字一个色」）：正文逐字包 span.greet-ch，
+       配色全住 styles.css（.greet-ch:nth-child 六色轮转），这里只切字不管色。
+       Array.from 按码点切（emoji/生僻字不被劈成两半）；空白字符走文本节点 ——
+       不占 nth-child 位次，色轮只在可见字上转。包一层 .greet-body：brand 那颗 span
+       也是 h1 的孩子，不隔离的话它会占掉一个 nth-child 位次、色轮随有没有 brand 漂移。 */
+    const bodyWrap = document.createElement('span');
+    bodyWrap.className = 'greet-body';
+    for (const ch of Array.from(g.body)) {
+      if (/\s/.test(ch)) { bodyWrap.appendChild(document.createTextNode(ch)); continue; }
+      const sp = document.createElement('span');
+      sp.className = 'greet-ch';
+      sp.textContent = ch; // textContent：配置内容不经 innerHTML（与旧版同一条安全线）
+      bodyWrap.appendChild(sp);
+    }
+    h.appendChild(bodyWrap);
+    empty.appendChild(h);
+    box.appendChild(empty);
+    return;
+  }
+  if (pendingLoad) {
+    // 加载占位：只说事实（有多少条、正在读），不画假消息。ensureLoaded 失败时它留在屏上，
+    // 与 composer 警告条一起把「读不出来」说清楚 —— 比空态问候语诚实。
+    box.innerHTML = '';
+    lastPaint = { sid: sess.id, kind: 'pending' }; // 真身到位后的重画要落底一次
+    sessNodeCaches.delete(sess.id);
+    syncMsgSearch();
+    const ph = document.createElement('div');
+    ph.className = 'empty-state';
+    const h = document.createElement('h1');
+    h.textContent = `正在读取这条会话的 ${sess.msgCount} 条消息…`;
+    ph.appendChild(h);
+    box.appendChild(ph);
+    return;
+  }
+  // 旧缓存按**会话**取（批次 33）：换会话不再 `box.innerHTML = ''` 把上一棵整没了，而是让它留在
+  // 自己的缓存里 —— 它会被下面那句「不在 plan 里的摘掉」摘出 document 但**不销毁**，切回去直接复用。
+  // 注意这里读的必须是**本条会话**那份：拿别人的 Map 当 prev，命中的是陌生 id（无害），
+  // 但真正会出事的是**覆盖写**（把 A 的节点记进 B 的账，切回 A 时节点身份对不上）。
+  const cached = sessNodeCaches.get(sess.id);
+  // 目标会话**没有**缓存（从没渲染过 / 已被 LRU 淘汰）：上一条的节点反正一个都不会被复用，整块清掉
+  // 比让下面那段 diff 逐个 remove 便宜（上一批实测 120 轮 `innerHTML=''` 只要 5.8ms，逐个摘是上百次
+  // DOM 操作）。注意清掉的是**树**不是节点 —— 上一条会话的缓存仍引用着它们，切回去照样捡得回来。
+  if (!cached) box.innerHTML = '';
+  const prevMsg = cached ? cached.msg : new Map();
+  const prevRound = cached ? cached.round : new Map();
+  const prevDiv = cached ? cached.div : new Map();
+  const nextMsg = new Map(), nextRound = new Map(), nextDiv = new Map();
+  const cur = Array.from(box.children);
+
+  // 消息节点：签名没变就把上一轮那个整个搬来，否则新建
+  /* 缓存命中的前置判据：**节点自己记着它画了多少字**（`.md` 的 dataset.paintedLen，两条渲染路径都写）。
+     签名相同只说明「数据没变」，不说明「屏上跟得上」—— 流式期间那个节点是一路**直接画**上去的，
+     签名可能与数据一致，却只画到一半 ⇒ 复用就等于把半句话搬回屏上。
+     实测（test/_probe-half2.js 的 B 段，真库快照 + 真渲染层）：把节点退回 2200/2740，
+     切走再切回来，`renderMessages` 命中缓存，屏上**仍是 2200、尾巴不在** —— 也就是说上一轮我教用户的
+     「切走再切回」那一招在这条路上根本不成立。判据只治「屏上比数据短」：没记账（NaN）、没有正文块
+     （图片消息 / 纯工具轮 / 用户消息）一律当作「够」，不许顺手改别的。 */
+  function nodePaintsShort(node, msg) {
+    if (!node || !msg) return false;
+    const md = node.querySelector('.md');
+    if (!md) return false;
+    const painted = Number(md.dataset.paintedLen);
+    if (!Number.isFinite(painted)) return false;
+    return painted < String(msg.content || '').length;
+  }
+  function takeOrBuild(msg) {
+    const sig = JSON.stringify(msg);
+    const hit = prevMsg.get(msg.id);
+    if (hit && hit.sig === sig && !nextMsg.has(msg.id) && !nodePaintsShort(hit.node, msg)) {
+      nextMsg.set(msg.id, hit); return hit.node;
+    }
+    const node = buildMessageNode(msg);
+    // 同一条消息本轮出现两次（畸形数据）时不覆盖缓存：留下第一次那个，第二次每轮现建，
+    // 免得两处共用同一个节点（appendChild 会把第一处搬走，屏上少一条）
+    if (!nextMsg.has(msg.id)) nextMsg.set(msg.id, { node, sig });
+    return node;
+  }
+
+  const rounds = groupRounds(sess.messages);
+  const plan = [];
+  let lastDay = null, dayIdx = 0;
+  rounds.forEach((r) => {
+    const day = dayLabel(r.user.createdAt || Date.now());
+    if (day !== lastDay) {
+      const dk = 'day#' + dayIdx++;
+      const hit = prevDiv.get(dk);
+      let el;
+      if (hit && hit.label === day) { el = hit.el; nextDiv.set(dk, hit); }
+      else {
+        el = document.createElement('div');
+        el.className = 'day-divider';
+        el.textContent = day;
+        nextDiv.set(dk, { el, label: day });
+      }
+      plan.push(el);
+      lastDay = day;
+    }
+    const key = r.user.id;
+    const rk = 'r:' + key;
+    // 折叠功能退役（2026-12）：所有轮恒展开。问题目录跳转不再需要「临时展开」那一档。
+    {
+      const hit = prevRound.get(rk);
+      const rd = (hit && hit.kind === 'round') ? hit.el : document.createElement('div');
+      if (!rd.className) rd.className = 'round';
+      watchInsert(rd, 'round'); // 产房留痕：这一轮再长出第 3 个孩子时，栈会指名是谁插的
+      syncRoundChildren(rd, takeOrBuild(r.user), r.ai ? takeOrBuild(r.ai) : null);
+      nextRound.set(rk, { el: rd, kind: 'round' });
+      plan.push(rd);
+    }
+  });
+  // 顶层：孩子序列与 plan **逐个同一**就是一个节点都不碰（这个分支才是本批的收益所在：
+  // 回答收尾、折叠态没变的重画都落在这里）。否则按顺序 insertBefore（已在树里的节点=移动），
+  // 再把不在 plan 里的摘掉。
+  let identical = cur.length === plan.length;
+  if (identical) for (let i = 0; i < plan.length; i++) if (cur[i] !== plan[i]) { identical = false; break; }
+  if (!identical) {
+    const want = new Set(plan);
+    let next = box.firstChild;
+    for (const el of plan) {
+      if (next === el) { next = el.nextSibling; continue; }
+      box.insertBefore(el, next);
+    }
+    for (const el of cur) if (!want.has(el)) el.remove();
+  }
+  retainSessionCache(sess.id, nextMsg, nextRound, nextDiv);
+  syncMsgSearch(); // 检索列表对账：换会话作废 + 高亮节点被换掉摘引用（O(1)，见 msg-search.js）
+  if (keepScroll) { box.scrollTop = prevTop; noteProgScrollTop(box.scrollTop); }
+  else {
+    /* 落点纪律（2026-12 三修，用户拍板「输出时界面留在对话的开始，不用每次输出完再返回第一段」）：
+       不带 keepScroll 的重画**默认原地不动**。跳底只保留「换了一屏内容」的时刻：
+       切会话 / 启动加载 / 占位→真身（ensureLoaded 到位）—— 那些时刻「看最新」才是默认。
+       发送后的落点不走这里：send() 用 renderMessages(true) + anchorToRound 把本轮提问钉到视口上部。
+       为什么不再按 follow 分流跳底：旧规矩「流已收尾 → 无条件跳底」正是两宗报障的共同根 ——
+       · 用户上滚阅读时输出恰好收尾：这一跳绕过跟随权把人拽回底部（阅读位被抢）；
+       · 收尾/对账/滞后重锤那一刻新节点 cv 只有 420px 占位高，scrollHeight 是**假底**，
+         scrollTop 钉上去落在估值撑出的空白区 = 用户报的「思考完输出完，屏幕是白的」。
+       原地不动对这两宗都免疫：不写 scrollTop 就不会钉到假底；内容在下方生长，阅读位一像素不动。
+       lastPaint 记「上一帧画的是谁、什么形态」：同会话 full→full 才保位；空态/占位→真身仍落底。 */
+    const jump = !cur.length || lastPaint.sid !== sess.id || lastPaint.kind !== 'full';
+    lastPaint = { sid: sess.id, kind: 'full' };
+    if (jump) { box.scrollTop = box.scrollHeight; noteProgScrollTop(box.scrollTop); }
+    else { box.scrollTop = prevTop; noteProgScrollTop(box.scrollTop); }
+  }
+}
+
+// 按会话留存节点缓存 + LRU 淘汰（批次 33）。只留最近 SESS_CACHE_MAX 条：
+// 每条会话是一整棵 DOM 子树，留多了就是内存换时间，得有个上限。
+function retainSessionCache(sessId, msg, round, div) {
+  sessNodeCaches.delete(sessId);          // 先删再插：Map 的插入序就是 LRU 序
+  sessNodeCaches.set(sessId, { msg, round, div });
+  while (sessNodeCaches.size > SESS_CACHE_MAX) {
+    const oldest = sessNodeCaches.keys().next().value;
+    if (oldest === sessId) break;         // 当前会话永不淘汰（它的节点正在屏上）
+    sessNodeCaches.delete(oldest);
+  }
+}
+
+/* ---------------- 滚动控制（2026-11-21 拆 app.js 第十二刀） ----------
+   实现（cancelScrollAnim / smoothScrollTo / smoothScrollToNode / isPinned / followBottom /
+   maybeScroll + 状态 scrollAnimId）整体搬进 scroll-map.js（UMD，同 ToolConfirm 先例，
+   index.html 里在 app.js 之前加载）—— 「流式跟随与离散跳转彻底分开（每帧重启缓动 =
+   钉死事故）」「整像素 + 24px 吸附」「跟随权 st.follow」的论证随实现住在那个文件的
+   头注释里，这里只留指针。（原同模块的小地图一族 2026-12 应用户「旁边这栏删了吧」整族
+   删除，导航由问题目录 msg-search.js 接管。）
+   2026-12 阅读优先（用户实锤「输出时界面自然跟着向下，但我阅读时还是要向上滑到开头」）：
+   force 跳转尊重阅读意图（follow===false 不拽）+ 程序性落点登记 noteProgScrollTop ——
+   论证在 scroll-map.js maybeScroll / app.js renderMessages 落点分支。
+   ⚠ ScrollMap.noteProgScroll **不挂全局别名**：app.js 侧登记函数若与它同名会被别名覆盖
+   （经典脚本顶层函数 = 全局绑定），configure 回调自己调自己 = 无限递归。两侧名字必须不同。
+   别名形状照陷阱 93/94/95 三件套：函数挂 globalThis（renderMessages/tick/bind 等调用点
+   不动）；$ / state.streaming（getter）经 configure 喂；document /
+   requestAnimationFrame / cancelAnimationFrame / performance 喂引用（陷阱 95）；
+   bind() 的 scroll 监听经 isAnimating() 读动画态（不直接摸 scrollAnimId）。 */
+Object.assign(globalThis, {
+  cancelScrollAnim: ScrollMap.cancelScrollAnim,
+  smoothScrollTo: ScrollMap.smoothScrollTo,
+  smoothScrollToNode: ScrollMap.smoothScrollToNode,
+  isPinned: ScrollMap.isPinned,
+  followBottom: ScrollMap.followBottom,
+  maybeScroll: ScrollMap.maybeScroll,
+  resumeFollow: ScrollMap.resumeFollow,
+});
+ScrollMap.configure({
+  document: typeof document !== 'undefined' ? document : null, // 陷阱 95
+  raf: typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame : null,
+  caf: typeof cancelAnimationFrame !== 'undefined' ? cancelAnimationFrame : null,
+  perf: typeof performance !== 'undefined' ? performance : null,
+  $: (sel) => $(sel),
+  streaming: () => state.streaming, // getter：当前视图那条流（顶部兼容层）
+  // 程序性落点 → 模块级 progScrollTop（scroll 监听据此不把程序滚动误判成用户上滚）。
+  // 回调必须点名 noteProgScrollTop（app.js 侧），不能与 ScrollMap.noteProgScroll 同名（见上）。
+  onProgScroll: (top) => noteProgScrollTop(top),
+});
+
+/* ---------- 问题目录（2026-12，「单个对话很长」→「我不要对话框，我自己都忘记当时问的是什么了」） ----------
+   实现整体在 src/renderer/msg-search.js（UMD，同 ScrollMap 先例，index.html 里在 app.js
+   之前加载）：findHits / snippetOf / hitsOfMessage（纯判定，取词复用 shared/session-search；
+   空查询 = 每轮一条的问题目录，有词 = 四类过滤命中）+ openMsgSearch / closeMsgSearch /
+   runSearch / jumpToHit / stepHit / syncMsgSearch / bindMsgSearch（视图一族）。
+   取词/判定单一真源、纯视图态不进 store、临时展开不写偏好、
+   高亮只挂 wrap 的 class 不碰 .md（paintLagSweep 盯着气泡内容）四条取舍在模块头注释。
+   别名形状照陷阱 93/94/95 三件套：函数挂 globalThis；跨族函数走箭头别名层；
+   document / setTimeout / clearTimeout 喂引用；window.SessionSearch 经 search() getter 喂。
+   模块本体单测 test/test-msg-search.js。 */
+Object.assign(globalThis, {
+  findHits: MsgSearch.findHits,
+  openMsgSearch: MsgSearch.openMsgSearch,
+  closeMsgSearch: MsgSearch.closeMsgSearch,
+  runMsgSearch: MsgSearch.runSearch,
+  syncMsgSearch: MsgSearch.syncMsgSearch,
+  bindMsgSearch: MsgSearch.bindMsgSearch,
+});
+// 目录/过滤命中轮的跳转：折叠功能退役后（2026-12）所有轮恒展开，跳转不再需要「临时展开」登记。
+// 保留函数壳（msg-search.js 经 setExpandRound 喂它）：no-op，模块侧接线一字不改。
+function expandRoundForSearch() { /* 恒展开：无需登记 */ }
+MsgSearch.configure({
+  document: typeof document !== 'undefined' ? document : null, // 陷阱 95
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id),
+  $: (sel) => $(sel),
+  activeSession: () => activeSession(),
+  search: () => (typeof window !== 'undefined' ? window.SessionSearch : null), // getter：热加载途中可能换
+  groupRounds: (msgs) => groupRounds(msgs),
+  roundPreview: (m) => roundPreview(m),
+  timeLabel: (ms) => timeLabel(ms),
+  smoothScrollToNode: (node) => smoothScrollToNode(node),
+  renderMessages: (keep) => renderMessages(keep),
+});
+MsgSearch.setExpandRound(expandRoundForSearch);
+
+/* CPA 备考做题视图已整体退役（2026-12 用户拍板「先去掉，有时间再做」）：
+   cpa-view.js / cpa-core.js / cpa-bank.js、rail 入口、cpa:* 通道同批清走；
+   工作目录 cpa/ 的题库与作答 JSONL 原样保留。 */
+
+/* ---------- 思考期 live 块：挂载/卸载由「阶段机事件」驱动，不由 rAF 帧驱动 ----------
+   旧实现只在 updateStreamingNode（rAF 帧内）里创建 .thinking-block.live。渲染层被长任务/抢资源
+   饿死时，mock 那 8 个 reasoning 事件会整批落在同一个任务里：phase 从 ind→think→answer 全程
+   没有任何一帧停在 think → 块从未插入（e2e 等 .thinking-block.live 20s 超时，而收尾后
+   thinking-details 明明有内容，证明思考确实来过；「实时思考」在慢机器上等于不存在）。
+   所以「进入 think」「离开 think」这两个时刻必须在事件处理里落下 DOM，帧只负责往里填字。 */
+function mountThinkLive(st) {
+  const wrap = document.querySelector(`[data-mid="${st.messageId}"]`);
+  if (!wrap) return null; // 消息节点尚未渲染：下一帧 updateStreamingNode 仍保留创建分支，会补上
+  let think = wrap.querySelector('.thinking-block.live');
+  if (!think) {
+    think = document.createElement('div');
+    think.className = 'thinking-block live';
+    wrap.querySelector('.msg-bubble').prepend(think);
+  }
+  return think;
+}
+
+function unmountThinkLive(st) {
+  const wrap = document.querySelector(`[data-mid="${st.messageId}"]`);
+  const think = wrap && wrap.querySelector('.thinking-block.live');
+  if (think) think.remove();
+}
+
+function updateStreamingNode(stArg) {
+  const st = stArg || state.streaming;
+  if (!st) return;
+  const wrap = document.querySelector(`[data-mid="${st.messageId}"]`);
+  if (!wrap) return;
+
+  // 离开等待期：移除跳动指示器（创建与走秒由 tick 的 paintThinkingInd 负责）
+  const ind = wrap.querySelector('.thinking-ind');
+  if (st.phase !== 'ind' && ind) ind.remove();
+
+  // 思考内容：实时只展示最新 4 行（其余隐去）—— **两头封口**（liveThinkTail 限字数 + CSS max-height
+  // 钉死块高），理由与实测数字见 liveThinkTail 的注释；
+  // 离开思考期（进正文 / 进工具确认）就收进折叠块
+  let think = wrap.querySelector('.thinking-block');
+  if (st.phase === 'think' && st.thinkShown) {
+    if (!think) {
+      think = document.createElement('div');
+      think.className = 'thinking-block live';
+      wrap.querySelector('.msg-bubble').prepend(think);
+    }
+    think.textContent = liveThinkTail(st.thinkShown);
+  } else if (think && think.classList.contains('live')) {
+    think.remove();
+  }
+  // 流式中超 800 字切换文稿卡 + 置顶摘要
+  const bubble = wrap.querySelector('.msg-bubble');
+  if (st.shown.length > 800) {
+    if (!bubble.classList.contains('doc-card')) {
+      bubble.classList.add('doc-card');
+      const det = document.createElement('details');
+      det.className = 'doc-summary';
+      det.innerHTML = `<summary>${ICON_LINES}摘要</summary><div class="doc-summary-body"></div>`;
+      bubble.prepend(det);
+    }
+    // 摘要重建是 O(全文)：**每帧都做会把主线程喂满**（214 条消息 / ~1.7 万节点的会话上，一帧几十毫秒起
+    // ⇒ 界面「卡住」，而数据其实一直到位 —— 用户「重启后输出是完整的」正是这条的证据：冻的是渲染，
+    // 不是主进程、不是服务商）。节流成「长够 400 字或过了 300ms 才重建」；正文文本本身仍逐帧更新。
+    const nowTs = performance.now();
+    if (summaryDue(st.shown.length, st.summaryLen, st.summaryAt, nowTs, 400, 300)) {
+      st.summaryLen = st.shown.length;
+      st.summaryAt = nowTs;
+      bubble.querySelector('.doc-summary-body').textContent = makeSummary(st.shown);
+    }
+  } else {
+    bubble.classList.remove('doc-card');
+    const det = bubble.querySelector('.doc-summary');
+    if (det) det.remove();
+  }
+  // 折叠思考的判据是「不在思考期」而不是「已进回答」：工具确认相位（'tool'）也得折 ——
+  // 只摘掉 live 块而不折，那一整段思考就从屏上整段消失（'ind' 相位 thinkBuf 必为空串，短路在 && 之后）
+  if (st.phase !== 'think' && st.thinkBuf) {
+    let det = wrap.querySelector('details.thinking-details');
+    if (!det) {
+      wrap.querySelector('.msg-bubble').prepend(makeThinkingDetails(st.thinkBuf));
+    } else {
+      det.querySelector('.thinking-body').textContent = st.thinkBuf;
+      det.querySelector('.think-count').textContent = ` · ${st.thinkBuf.length} 字`;
+    }
+  }
+
+  const node = wrap.querySelector('.md');
+  if (node) renderStreamingMarkdown(node, st);
+}
+
+// 按空行切块（代码围栏内不切）；已完成块的文字此后不再变化
+function splitBlocks(text) {
+  const lines = text.split('\n');
+  const blocks = [];
+  let cur = [];
+  let inFence = false;
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    if (!inFence && line.trim() === '') {
+      if (cur.length) {
+        blocks.push(cur.join('\n'));
+        cur = [];
+      }
+    } else cur.push(line);
+  }
+  if (cur.length) blocks.push(cur.join('\n'));
+  if (!blocks.length) blocks.push('');
+  return blocks;
+}
+
+// 增量渲染：已完成块只渲染一次不再触碰；每帧只重渲染最后一段
+// → 每帧成本与尾段成正比、与全文长度无关，长回答也稳 60fps
+function renderStreamingMarkdown(node, st) {
+  const blocks = splitBlocks(st.shown);
+  while (node.children.length > blocks.length) node.removeChild(node.lastChild);
+  while (node.children.length < blocks.length) {
+    const d = document.createElement('div');
+    d.className = 'md-block';
+    node.appendChild(d);
+  }
+  for (let i = 0; i < blocks.length - 1; i++) {
+    const el = node.children[i];
+    if (!el.dataset.done) {
+      renderMarkdown(el, blocks[i], false);
+      el.dataset.done = '1';
+    }
+  }
+  const liveEl = node.children[blocks.length - 1];
+  const liveText = blocks[blocks.length - 1];
+  if (st.liveText !== liveText) {
+    st.liveText = liveText;
+    renderMarkdown(liveEl, liveText, false);
+  }
+  // 流式光标：仅正文期挂载（思考期的思考文字本身即活信号，挂光标属重复）；
+  // 静默三点指示在场时光标让位隐藏——任何时刻屏上只保留一种活信号
+  const cur = liveEl.querySelector('.stream-cursor');
+  if (st.phase === 'answer' && !document.querySelector('.stall-ind')) {
+    if (!cur) {
+      const c = document.createElement('span');
+      c.className = 'stream-cursor';
+      liveEl.appendChild(c);
+    }
+  } else if (cur) {
+    cur.remove();
+  }
+  /* 记账：这条消息的正文块**画上去了多少字**（见 paintLagSweep）。只在真画完之后写 ——
+     上面任何一步抛了就不写，那一帧本来也没画上，账不能记。 */
+  node.dataset.paintedLen = String(st.shown.length);
+}
+
+/* ---------------- 滚动控制（2026-11-21 第十二刀起住在 scroll-map.js） ----------------
+   cancelScrollAnim / smoothScrollTo / smoothScrollToNode / isPinned / followBottom / maybeScroll
+   经 globalThis 别名调用；bind() 的 scroll 监听经 ScrollMap.isAnimating() 读动画态。 */
+
+/* ---------------- 会话侧栏 ---------------- */
+
+// isSessionPinned / sidebarOrder（批次 30；2026-11-21 第八刀起在 sidebar.js，论证随实现住头注释）：
+// 别名见下方侧栏块的接线。sidebarOrder 是侧栏顺序唯一判定，softDelete 挑「接着显示哪条」也走它。
+// 学习会话一族（批次 43–56：mode:'study' / studyPrompt / applyStudyMode / clearStudyMode /
+// studyPaths / studyMarkerFor / syncStudyMark）2026-12 整体退役（用户拍板「学习功能是个半残功能
+// 我想砍了」）：入口、视图、IPC、模块全删；老库的 mode:'study' 由 store.migrateStudyMode 启动时
+// 摘标降级，那段学习规矩逐字保留为会话自定义提示词。
+
+// 用户在「本会话的系统提示词」框里写下 / 清掉的那一份。**纯函数**：
+// 空 = 回到「只用全局」（删字段，不在库里留空串）。
+function setSessionPromptText(sess, text) {
+  if (!sess) return;
+  const t = String(text == null ? '' : text).trim();
+  if (t) { sess.systemPrompt = t; return; }
+  delete sess.systemPrompt;
+}
+
+// sessionBadges（徽标唯一判定；第八刀起在 sidebar.js，「空名头不挂」论证随实现住头注释）。
+/* ---------- 侧栏与会话菜单（2026-11-21 拆 app.js 第八刀） ----------
+   实现（isSessionPinned / sidebarOrder / sessionBadges / renderSidebar / closeSessionMenu /
+   showSessionMenu / togglePin / startRename + openMenu 状态）整体搬进 sidebar.js（UMD，同
+   DeleteUndo 先例，index.html 里在 app.js 之前加载）—— 「isPinned 重名静默覆盖」「sidebarOrder
+   唯一判定」「徽标只许照实说」「搜索取词走 textOfContent」「置顶只改顺序不改过滤」的论证随实现
+   住在那个文件的头注释里，这里只留指针。
+   别名形状照陷阱 93/94/95 三件套：函数挂 globalThis（test-ui-surfaces 的 ctx.renderSidebar /
+   ctx.showSessionMenu 全走 ctx.x）；碰 app.js 真源的一律经 configure 走箭头别名层（sessions 活引用 /
+   draft 与 activeId 走 getter / streamsGet 读 Map / textOfContent 真源 route-wire.js /
+   stillUndecided 真源在本文件不搬 / summarizeTitle 包 window.api 保持可测）；document 喂引用（陷阱 95）。
+   openMenu 是跨文件共享的可变状态：收编进模块后经 Sidebar.openMenu() getter 暴露，
+   下面「点空白收面板」与「菜单外点击关闭」两处都改走 getter，不造第二份状态。 */
+Object.assign(globalThis, {
+  isSessionPinned: Sidebar.isSessionPinned,
+  sidebarOrder: Sidebar.sidebarOrder,
+  sessionBadges: Sidebar.sessionBadges,
+  renderSidebar: Sidebar.renderSidebar,
+  closeSessionMenu: Sidebar.closeSessionMenu,
+  showSessionMenu: Sidebar.showSessionMenu,
+  togglePin: Sidebar.togglePin,
+  startRename: Sidebar.startRename,
+});
+Sidebar.configure({
+  document: typeof document !== 'undefined' ? document : null, // 陷阱 95
+  $: (sel) => $(sel),
+  sessions: () => state.sessions, // 活引用
+  draftGet: () => state.draft,
+  activeIdGet: () => state.activeId,
+  streamsGet: () => state.streams,
+  switchSession: (id) => switchSession(id),
+  softDelete: (sess) => softDelete(sess),
+  openPromptDialog: (sess) => openPromptDialog(sess),
+  exportSession: (sess) => exportSession(sess),
+  revokeEditTrust: (sess) => revokeEditTrust(sess),
+  revokeScriptMemory: (sess) => revokeScriptMemory(sess),
+  updateNavTitle: () => updateNavTitle(),
+  scheduleSave: (sess) => scheduleSave(sess),
+  saveNow: (sess) => saveNow(sess),
+  textOfContent: (c) => textOfContent(c),
+  // 搜索下沉（2026-11-30）：主进程通道 + 失败留痕 + 本地判定真源（shared/session-search，
+  // 与 ipc.js require 的是同一份文件 —— 浏览器里 index.html 已先加载，vm 沙箱里经这条喂）。
+  sessionSearch: (q) => window.api.sessionSearch(q),
+  note: (ev, d) => { try { if (window.api && window.api.note) window.api.note(ev, d); } catch {} },
+  localSearch: (typeof SessionSearch !== 'undefined' && SessionSearch) || null,
+  stillUndecided: (tc) => stillUndecided(tc),
+  summarizeTitle: (id) => window.api.summarizeTitle(id),
+});
+
+// 菜单外点击关闭（openMenu 经 getter 读，状态唯一一份在 sidebar.js）
+document.addEventListener('click', (e) => {
+  const m = Sidebar.openMenu();
+  if (m && !m.contains(e.target)) closeSessionMenu();
+});
+let openPromptDlg = null; // 同一时刻只开一个（连点两次 ⋯ 里那一项不该叠出两个框）
+
+// 每会话系统提示词（批次 30）。为什么不做进设置页：设置页那格是**全局**的，
+// 会话级的塞在一起，「我改的到底是哪一份」就说不清了。
+// 这里必须把「全局那份会拼在前面」写在用户眼前 —— 否则他只是往一个看不见的上下文里追加。
+function openPromptDialog(sess) {
+  if (!sess || openPromptDlg) return;
+  const g = (state.settings && state.settings.systemPrompt) || '';
+  const dlg = document.createElement('dialog');
+  dlg.id = 'prompt-dialog';
+  dlg.className = 'prompt-dialog';
+  dlg.innerHTML =
+    '<h3 class="prompt-title">本会话的系统提示词</h3>' +
+    '<p class="prompt-hint">' + (g
+      ? '设置里的全局提示词（' + g.length + ' 字）会拼在这一段前面，先全局、后本会话，中间空一行。'
+      : '设置里的全局提示词是空的：这一段就是本会话的全部提示词。') + '</p>' +
+    '<textarea class="prompt-text" rows="6" placeholder="本任务的要求，例如：只动 src/ 下的文件，别说客套话"></textarea>' +
+    '<div class="prompt-actions">' +
+    '<button type="button" class="prompt-clear">清除（回到只用全局）</button>' +
+    '<button type="button" class="prompt-cancel">取消</button>' +
+    '<button type="button" class="prompt-save">保存</button>' +
+    '</div>';
+  document.body.appendChild(dlg);
+
+  const ta = dlg.querySelector('.prompt-text');
+  ta.value = sess.systemPrompt || '';
+  const close = () => {
+    openPromptDlg = null;
+    dlg.close();
+    dlg.remove();
+  };
+  // 保存 / 清除都只写一处：`sess.systemPrompt`（落盘、导出导入、整树克隆都跟着走）。
+  // 具体改哪些字段在 setSessionPromptText 里（纯函数、单测钉着）：清空还会**一并退出学习形态** ——
+  // 否则徽标继续挂「学习」、规矩却已经没了，而这条「清除」正是已有消息的学习会话唯一的退出出口。
+  const commit = (v) => {
+    setSessionPromptText(sess, v);
+    scheduleSave(sess); // 只动这一条会话的 systemPrompt/mode：save-one，不整库（2026-12-01）
+    renderSidebar(); // 侧栏那枚徽标要跟着变（学习会话被清空时连「学习」一起退掉）
+    close();
+  };
+  dlg.querySelector('.prompt-save').addEventListener('click', () => commit(ta.value));
+  dlg.querySelector('.prompt-clear').addEventListener('click', () => commit(''));
+  dlg.querySelector('.prompt-cancel').addEventListener('click', close);
+  dlg.addEventListener('cancel', close); // Esc 关窗也得把 openPromptDlg 松掉，否则这个框再也开不出来
+  dlg.showModal();
+  ta.focus();
+  openPromptDlg = dlg;
+}
+
+// 一条消息 → 「能填回输入框的那份」（批次 30；2026-11-21 第七刀起在 delete-undo.js，
+// 论证随实现住在那个文件的头注释）：composerFromMessage 纯函数，取词经 configure 走
+// textOfContent 别名层（真源 route-wire.js，不造第二把尺）。别名见下方删除撤销块的接线。
+// 点击空白处收起悬浮会话面板（面板/图标栏/主题钮/⋯菜单内部除外）
+document.addEventListener('click', (e) => {
+  if (document.body.classList.contains('rail-only')) return;
+  const om = Sidebar.openMenu();
+  if (om && om.contains(e.target)) return;
+  if ($('#session-panel').contains(e.target) || $('#rail').contains(e.target)) return;
+  if (e.target.closest('#theme-toggle')) return;
+  document.body.classList.add('rail-only');
+});
+
+// 导出会话为 JSON 文件
+async function exportSession(sess) {
+  /* 阶段③硬闸门：摘要行的 messages 是占位 []，直接导出 = 导出空文件还告诉用户「成功了」。
+     先把正文取回来；取不回来就停手（ensureLoaded 已说话），绝不导出假内容。 */
+  if (!(await ensureLoaded(sess))) return;
+  const data = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    session: sess
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${sess.title || 'session'}-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// 导入会话
+async function importSession() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json,application/json';
+  input.multiple = true; // 一次可以选多个文件（批量导出 / 迁移脚本常常是一批）
+  // 选文件这一步只负责弹原生对话框；**可测的那一段**搬到 importSessionFiles ——
+  // 原生对话框驱动不了，于是把「选中之后」的全部逻辑拆出去，e2e 直接喂 File 对象。
+  input.onchange = (e) => importSessionFiles(e.target.files);
+  input.click();
+}
+
+// startRename（行内重命名，titleAuto=false；第八刀起在 sidebar.js，别名见上方侧栏块接线）。
+
+/* ---------- 删除与撤销（2026-11-21 拆 app.js 第七刀） ----------
+   实现（composerFromMessage / hideUndoToast / commitPendingDelete / showUndoToast / undoDelete /
+   imageNote / softDelete / deleteRound + pendingDelete）整体搬进 delete-undo.js（UMD，同
+   Feedback 先例，index.html 里在 app.js 之前加载）—— 「10 秒窗口内不落盘」的契约、
+   「删会话不立刻删图」的论证、composerFromMessage「文字与图一起回填」的论证随实现住在
+   那个文件的头注释里，这里只留指针。
+   别名形状照陷阱 93/94/95 三件套：函数挂 globalThis（test-ui-surfaces 收尾靠
+   ctx.commitPendingDelete() 收 10 秒计时器）；碰 app.js 真源的一律经 configure 走箭头别名层
+   （streaming 是 getter 必须每次现读；sessions 是活引用；draft/activeId 可整体换所以 get/set
+   成对；cancelPendingSave 收编 saveTimer 的取消 —— 窗口内磁盘必须保持删除前状态）；
+   textOfContent 也走别名层（真源 route-wire.js，不造第二把尺）。 */
+Object.assign(globalThis, {
+  composerFromMessage: DeleteUndo.composerFromMessage,
+  hideUndoToast: DeleteUndo.hideUndoToast,
+  commitPendingDelete: DeleteUndo.commitPendingDelete,
+  showUndoToast: DeleteUndo.showUndoToast,
+  undoDelete: DeleteUndo.undoDelete,
+  imageNote: DeleteUndo.imageNote,
+  softDelete: DeleteUndo.softDelete,
+  deleteRound: DeleteUndo.deleteRound,
+});
+DeleteUndo.configure({
+  $: (sel) => $(sel),
+  activeSession: () => activeSession(),
+  streaming: () => state.streaming, // getter：每次现读「当前视图会话的那条流」
+  sessions: () => state.sessions, // 活引用：splice 的就是它
+  draftGet: () => state.draft,
+  draftSet: (v) => { state.draft = v; },
+  activeIdGet: () => state.activeId,
+  activeIdSet: (v) => { state.activeId = v; },
+  streamsGet: () => state.streams,
+  removeStream: (st) => removeStream(st),
+  chatStop: (id) => window.api.chatStop(id),
+  renderSidebar: () => renderSidebar(),
+  renderMessages: () => renderMessages(),
+  saveNow: (sess) => saveNow(sess),
+  sendDelete: (id) => sendDelete(id), // 真删只递 id（sessions:delete-one），见 sendDelete 定义处
+  ensureLoaded: (sess) => ensureLoaded(sess), // 阶段③：删摘要行前先取正文（imageNote 数图/撤销落盘），见 ensureLoaded 定义处
+  cancelPendingSave: () => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } },
+  textOfContent: (c) => textOfContent(c),
+});
+// 第一个参数是 ephemeral，且是 `=== true` 严格判定 —— 本函数直接绑在 ＋ 号上，第一个实参是 event 对象。
+// （第二个入参 mode='study' 随学习功能 2026-12 退役。）
+function newChat(ephemeral) {
+  if (state.draft) {
+    // 已有草稿：不新建 —— 但**把它的形态改成用户要的那个**。
+    // 旧实现这里是 `return`，于是「开着普通空草稿时点 🕶」什么都不发生：用户以为进了临时会话，
+    // 其实还在普通草稿里 —— 而两者最坏的差别正是「退出即弃」与「写进磁盘」，界面看不出来。
+    // 只改**空**草稿：带消息的草稿改成临时，里面已有的 blobRef 会变成「临时会话里写着磁盘引用」
+    // 那种半吊子状态（把它们内联回来是另一件事，不在这条清单里顺手做）。
+    if (!state.draft.messages.length) {
+      if (ephemeral === true) state.draft.ephemeral = true;
+      else delete state.draft.ephemeral;
+    }
+    renderSidebar();
+    syncEphemeralMark(); // 形态可能刚变（标记必须当场跟着变，不能等下一次重绘）
+    return;
+  }
+  state.draft = { id: uid(), title: '新对话', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+  // 临时会话（隐私批次 8）：ephemeral 标记让 store.diskPayload 把它过滤掉（磁盘上连 id 都不留）。
+  // 用 `=== true` 严格判定：本函数是直接绑到 #new-chat 的 click handler，第一个参数是 event 对象 ——
+  // 宽松判定会让**每一个**新对话都变成临时会话（那是个静默的灾难）。
+  if (ephemeral === true) state.draft.ephemeral = true;
+  document.body.classList.add('rail-only'); // 新建对话时收起面板，专注内容
+  // 并行：新草稿没有任何流，发送钮/输入锁必须从「上一个会话的状态」同步回来，
+  // 否则在 A 会话生成中点新对话会留下一个停不掉的风车 + 锁死的输入框
+  clearToolConfirmUI(true); // 保留离开会话的待决工具：切回去补弹确认条，风车也始终能本地收尾
+  setSendMode('send');
+  disableInput(false);
+  renderSidebar();
+  renderMessages();
+  setComposerOpen(false); // 新对话主页也必须是**线态**（2026-12 终版口径：默认看着就是条线）——
+  // 旧版这里 true + focus，开机/点＋永远先见到框，「默认是线」等于没生效。要打字点一下线即可。
+}
+
+function switchSession(id) {
+  const cur = activeSession();
+  if (cur && cur.id === id) {
+    /* 阶段③重试路径：这条会话上次 ensureLoaded 失败（loaded 仍 false），屏上挂着「正在读取」
+       占位 + 警告条。用户再点同一条 = 最自然的重试手势 —— 不能被 early-return 挡死。 */
+    if (cur.loaded === false) {
+      ensureLoaded(cur).then((ok) => {
+        if (ok && !state.draft && state.activeId === id) { renderMessages(); syncMsgSearch(); }
+      });
+    }
+    return;
+  }
+  // 并行改造：切走不再打断生成——原会话在后台继续跑，跑完侧栏指示熄灭并闪任务栏
+  clearToolConfirmUI(true); // 只摘掉确认条 DOM，不动后台流自己的待决项
+  if (state.draft && state.draft.messages.length === 0) state.draft = null; // 空草稿丢弃
+  state.draft = null;
+  state.activeId = id;
+  renderSidebar();
+  /* 阶段③：目标会话可能还是摘要行（正文未加载）。先画占位（renderMessages 对 [] 走空态），
+     ensureLoaded 就地填正文后**再画一次** —— 只有 activeId 仍停在这条时才重画（用户又切走了
+     就别抢屏）。读失败 ensureLoaded 已说话，屏上留空态但输入被 send() 的硬闸门拦着，不会拿
+     占位 [] 当历史发出去。老库行 loaded===undefined → ensureLoaded 同步 resolve，不多画。 */
+  const target = state.sessions.find((s) => s && s.id === id);
+  if (target && target.loaded === false) {
+    ensureLoaded(target).then((ok) => {
+      if (ok && !state.draft && state.activeId === id) { renderMessages(); syncMsgSearch(); }
+    });
+  }
+  renderMessages();
+  const st = state.streaming;
+  if (st) {
+    // 切回来必须「补绘 + 秒数归零」（并行回归）：
+    //   ① 流式正文只进 st.buf，msg.content 要等收尾才写，而 DOM 是 renderMessages 现搭的 ——
+    //      不补绘就是一个空气泡，要等下一个字节才被帧填上。补绘前还得清 st.liveText：
+    //      renderStreamingMarkdown 拿它当「尾段要不要重画」的缓存键，新搭的空节点会因缓存命中
+    //      被整段跳过（最后一截永远不显示）；
+    //   ② stallTs 是每条流自己的字段、离开期间不更新：不清零的话，切回后第一帧就按「离开前那一刻」
+    //      算静默时长 —— 屏上立刻蹦出「仍在接收 · 47s」，而模型其实一直在跑。
+    st.stallTs = 0; // 秒数从这一刻重新起算（真有静默，2s 后照样会提示，只是从 0 开始）
+    /* ③ 另一路时钟同样要重基（批次 46）：`lastReleaseAt` 是「画面最后一次真吐字」的时刻，它同时喂给
+       advanceStream 的「渲染侧饥饿」判定与 renderDogStreams 的补绘量/提示秒数。离开期间窗口被遮挡、
+       rAF 被压到 1fps 时这路时钟不前进 ⇒ 切回后第一帧算出的 `since` 是「离开前那一刻」，
+       屏上直接蹦「画面没跟上 · 47s」，而用户只是去看了另一个会话。上面 ② 早就重基了，漏的正是这一路
+       —— 两路时钟、只重基一路，症状就是 e2e 那条 noStallRightAfterSwitchBack 时红时绿。 */
+    st.lastReleaseAt = performance.now();
+    st.lastSec = -1; // 等待期走秒的节流键：置 -1 让下一帧重画一次
+    st.liveText = null;
+    updateStreamingNode(st); // 按 st.shown / st.thinkBuf / st.phase 把气泡补绘出来
+  }
+  // 切到一个正等你点确认的会话：立刻补弹确认条（它之前只在侧栏亮着标记）。
+  // 判据必须是 stillUndecided、不能只认 null：工具调用在后台到达的那一次不走 renderToolConfirmBar，
+  // decision 停在 undefined —— 只认 null 就成了「侧栏亮着待确认、切回去却没有条」，正是本次事故的形状。
+  if (st && st.toolCalls && st.toolCalls.some(stillUndecided)) {
+    disableInput(true);
+    renderToolConfirmBar();
+  } else {
+    setSendMode(st ? 'stop' : 'send');
+    disableInput(false);
+    // 切到一个「工具正在跑」的会话：把执行进度条补挂回来（批次 14 收尾，与上面确认条同形）。
+    // 进度条是全局单例，切走时被 confirmBarWatchdog 摘掉；而 chat:tool-run 是**逐条推**的 ——
+    // 那一条推完就不再推，切回来时不会有任何事件把它重新挂上，于是「在跑却看不见」。
+    if (st && st.toolRun) renderToolRunBar(st);
+  }
+}
+
+/* ---------------- 发送与流式 ---------------- */
+
+// 单色细线图标（与风车同一几何语言：1.8 描边、圆头端点）
+const SVG_OPEN = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+const ICON_COPY = SVG_OPEN + '<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4.5A2.5 2.5 0 0 1 2 12.5v-8A2.5 2.5 0 0 1 4.5 2h8A2.5 2.5 0 0 1 15 4.5V5"/></svg>';
+const ICON_CHECK = SVG_OPEN + '<polyline points="20 6 9 17 4 12"/></svg>';
+const ICON_CROSS = SVG_OPEN + '<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
+const ICON_LINES = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="16" y2="12"/><line x1="4" y1="17" x2="12" y2="17"/></svg>';
+const ICON_TRASH = SVG_OPEN + '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
+const ICON_EDIT = SVG_OPEN + '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
+
+// 风车 spinner：与应用图标同几何（四叶渐窄后掠 + 圆形负空间 hub），单色 currentColor
+// 与图标同几何：四片圆角矩形帆偏置贴辐条（风车排布）+ 圆形负空间 hub
+const WINDMILL_SVG =
+  '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">' +
+  '<mask id="wm-hub"><rect width="24" height="24" fill="#fff"/><circle cx="12" cy="12" r="1.68" fill="#000"/></mask>' +
+  '<g mask="url(#wm-hub)" fill="currentColor">' +
+  [45, 135, 225, 315]
+    .map((a) => `<g transform="rotate(${a} 12 12)"><rect x="12.36" y="0.96" width="3.12" height="10.2" rx="1.2"/></g>`)
+    .join('') +
+  '</g></svg>';
+// 模型幽灵钮的小 caret：与图标同一几何语言（细描边圆头），暗示"可点开下拉"
+// 下拉菜单在输入条上方弹出，箭头必须朝上（▴），朝下的 ▾ 会让箭头方向与菜单位置对不上
+const ICON_CARET = '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 15 12 9 18 15"/></svg>';
+
+function setSendMode(mode) {
+  const btn = $('#send-btn');
+  if (mode === 'stop') {
+    btn.innerHTML = WINDMILL_SVG; // 旋转的风车
+    btn.setAttribute('aria-label', '停止生成');
+    btn.classList.add('stop', 'spinning');
+  } else {
+    btn.textContent = '↑';
+    btn.setAttribute('aria-label', '发送');
+    btn.classList.remove('stop', 'spinning');
+  }
+  updateSendState();
+}
+
+// 空输入且无附件时禁用发送钮（置灰 + not-allowed），避免实心按钮暗示可点
+function updateSendState() {
+  Composer.updateSendBtn(); // 第十刀：真身在 composer.js（读 streaming/input/attachments 经 configure）
+}
+
+// 模型显示名：抹掉日期/版本编号，只留安静的人话名字；完整 ID 留给悬停提示
+// 简化为只去日期后缀和换横线，保留版本号和代际数字以区分同类模型
+function prettyModel(id) {
+  let s = String(id || '').trim();
+  s = s.replace(/[-_:](?:19|20)\d{2}(?:[-_.]\d{1,2}){0,2}$/, ''); // 结尾日期：-0902、-2024-07-18
+  s = s.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return s || id;
+}
+
+function activeProvider() {
+  const s = state.settings;
+  if (!s) return null;
+  return (s.providers || []).find(p => p.id === s.activeProviderId) || null;
+}
+
+// 当前应使用的模型：优先取活跃 Provider 自带的 model（每个接口记住各自最后选的模型），
+// 旧格式 provider 没有 model 时回退到全局 settings.model
+function activeModel() {
+  const p = activeProvider();
+  // 每个接口各记各的模型：活跃 Provider 存在时只认它自己的 model，
+  // 为空就显示「选择模型」，绝不再回退全局 settings.model（那是上一个接口的旧模型，回退=串号）
+  if (p) return p.model || '';
+  return (state.settings && state.settings.model) || '';
+}
+
+/* ---------- 价目表查键（pk：providerId::model） ----------
+   模型 id 只在**一个 Provider 内**唯一：阿里线与 DeepSeek 线都叫 deepseek-chat，单价却不同。
+   所以查价一律走「先 providerId::model、再裸模型」这条回落链（真源 src/shared/pricing.js）；
+   老价目表、老消息（没有 providerId 章）落裸键，行为与升级前逐分相同。 */
+function priceHit(id, providerId) {
+  const P = window.SanchoPricing;
+  const table = (state.settings && state.settings.pricing) || {};
+  const pid = providerId === undefined ? ((state.settings && state.settings.activeProviderId) || '') : providerId;
+  if (P && P.resolvePrice) return P.resolvePrice(table, id, pid);
+  return table[id] ? { key: id, price: table[id] } : null; // 脚本没加载 → 退化成裸键（旧行为）
+}
+
+function modelNote(id, providerId) {
+  const hit = priceHit(id, providerId);
+  return (hit && hit.price && hit.price.note) || '';
+}
+
+// 价目表偏好序：价目表里列过的模型（按表中先后）= 同档决胜时的偏好（见 router 的 rankPool / pickWinner）。
+// 为什么从价目表派生：那张表就是「用户点名过、愿意花钱用」的清单（顺序 = 设置窗里从上到下），
+// 比名字的代码字母序有语义得多 —— 标定里最便宜那一档 89 个模型并列，全靠字母序在决胜。
+// 拆 pk / 去重都在 pricing.js（一份真源）；脚本没加载就返回空表 = 与升级前逐轮相同，
+// 不在这里另抄一份拆键规则（抄一份就是第二套会漂移的标准）。
+function pricingPrefOrder() {
+  const P = window.SanchoPricing;
+  const table = (state.settings && state.settings.pricing) || {};
+  return P && P.prefOrder ? P.prefOrder(table) : [];
+}
+
+/* ---------- 智能选模型（⚡ 自动路由） ----------
+   判定真源在 src/shared/router.js（纯函数、可单测）。这里只做两件事：
+   ① 把上下文喂给它（候选有哪些、这一轮多大、上一轮用了谁）；② 把拿回来的模型用进发送链路。
+   不在这里重复实现任何判定规则，免得出现两套会漂移的「智能」。 */
+
+// 策略：设置里的 autoRoute 是唯一真源，缺项用路由器的 DEFAULT_POLICY 补齐，
+// 免得两边各写一份默认值、日后改一处忘一处。
+function autoRoutePolicy() {
+  const R = window.SanchoRouter;
+  return Object.assign({}, (R && R.DEFAULT_POLICY) || {}, (state.settings && state.settings.autoRoute) || {});
+}
+
+// 视觉能力显式声明（P0.5-4）：判定层对看图的硬约束是「候选自带 supportsVision 优先，否则按名字猜」。
+// 名字里没线索的模型（自建网关别名 / 代际旗舰）以前只能眼睁睁看它在看图任务里被整段换掉；反过来，
+// 名字像多模态、实际收不了图的模型又会被顶上去让请求直接报错。这里把设置窗里那几行声明翻译到**候选**上
+// （supportsVision），判定层一个字不用改；解析与回写都在 router.js（parseVisionCaps / formatVisionCaps，
+// 一份真源），不在这里另抄一套。
+// 未声明的模型**不加**这个字段 = 判定层照旧按名字猜 —— 没填过声明的人逐轮行为与升级前相同。
+function visionCaps() {
+  const m = state.settings && state.settings.visionCaps;
+  return m && typeof m === 'object' ? m : {};
+}
+// 声明的键大小写不敏感（手敲的键与 /models 返回的大小写常常对不上）；查不到 → undefined（交给名字猜）。
+// 键的粒度（P0.5-6）：裸模型名 = 全局；`providerId::模型名` = 只对那一条接口生效（pk 优先于裸名）。
+// 同名模型在两条线上一条能看图、一条不能时，只有按 pk 才说得清 —— 与「按 pk 计价」同一条优先级。
+// 查键规则在 router.js 一份真源（visionCapFor）；路由器没加载（热加载途中）才退化成旧的内联查法。
+function declaredVision(model, providerId) {
+  const caps = visionCaps();
+  const R = window.SanchoRouter;
+  if (R && R.visionCapFor) {
+    const pid = providerId === undefined ? ((state.settings && state.settings.activeProviderId) || '') : providerId;
+    return R.visionCapFor(caps, model, pid);
+  }
+  if (!model) return undefined;
+  if (typeof caps[model] === 'boolean') return caps[model];
+  const low = String(model).toLowerCase();
+  for (const k of Object.keys(caps)) {
+    if (k.toLowerCase() === low && typeof caps[k] === 'boolean') return caps[k];
+  }
+  return undefined;
+}
+
+// 候选模型只取「当前 Provider 的模型列表」：跨 Provider 路由要先换 Base URL 与密钥，
+// 那是另一条链路（凭证 / 余额 / 计费全跟着变），不在自动路由的职责里。
+// 列表没拉过或拉失败时，至少把当前模型放进去，让路由器有个能选的东西。
+//
+// **先剔非对话模型**：`/models` 是全量返回，语音/图像/嵌入/重排也在池里 —— 它们和对话模型
+// 按同一张家族表打分、同价并列时靠名字的代码单元序决胜，真被选中还会让请求直接报错
+// （判定规则在 router.js 的 nonChatMarker / filterChatModels，与判定层共用一份真源）。
+// 手选的那个模型**永远补回池里**：用户明确要用它，就不该被「它不像对话模型」挡掉 ——
+// 这也是这个过滤器的逃生口（`gpt-4o-audio-preview` 这类名字像语音、其实能对话的）。
+function routeCandidates() {
+  const pid = (state.settings && state.settings.activeProviderId) || '';
+  const R = window.SanchoRouter;
+  const raw = ((state.providerModels && state.providerModels[pid]) || []).slice();
+  // 路由器没加载（index.html 少个 script / 热加载途中）：不过滤。
+  // 这里宁可不筛，也不自成第二套「什么算对话模型」——判定层拿不到 route()，池子再干净也没用。
+  const list = (R && R.filterChatModels) ? R.filterChatModels(raw) : raw;
+  const cur = activeModel();
+  if (cur && list.indexOf(cur) < 0) list.unshift(cur);
+  return list.filter(Boolean).map((m) => {
+    const c = { providerId: pid, model: m, contextWindow: contextWindowFor(m) };
+    // 显式声明（P0.5-4）压过名字猜测：声明了才盖 supportsVision，没声明就不盖
+    // （判定层见不到这个字段 = 照旧按名字猜，升级前后逐轮相同）。
+    const v = declaredVision(m, pid);
+    if (typeof v === 'boolean') c.supportsVision = v;
+    return c;
+  });
+}
+
+// 候选池里「名字认不出」的模型（家族表落 default）：它们的 code 0.60 / 成本 0.30 都是**猜**出来的
+// ——可能是被低估的新旗舰，也可能是名字里认不出的生成类（`wan2.2-i2v-plus` 这种，过滤器也认不出）。
+// 标定工具（tools/route-audit.js 的 [C3]）为此报警；产品里只做「说出来」：⚡ 悬停提示 + 取证里带一句，
+// **不改任何判定** —— 要纠正得走显式声明通道（设置窗那几个逃生口），不在判定层偷偷替用户决定。
+function unknownFamilyOf(cands) {
+  const R = window.SanchoRouter;
+  if (!R || !R.familyNameOf) return [];
+  return (cands || []).filter((c) => c && c.model && R.familyNameOf(c.model) === 'default').map((c) => c.model);
+}
+
+/* 「本轮真会发出去的那份消息」一族（textOfContent / wireHistoryOf / routeMessagesOf /
+   routeMessagesFor / routeEstTokens / routeEstTokensFull）：2026-11-21 拆 app.js 第四刀，
+   搬进 route-wire.js（UMD，同前三刀）。「两处必须同源」「为什么不估全量」「prefix 必须算进」
+   的完整论证随实现住在那个文件的头注释与各函数上方（P0.5-3 / P0.5-6 ①）。
+   这里经 globalThis 别名调用（见下方 RouteWire 的 Object.assign + configure 接线）。 */
+
+// 决策。返回 { decision, debug }：
+//   decision 为 null 表示「不动，用你选的那个模型」——关闭 / 硬约束全落空，都走这条；
+//   debug 是本轮判定的取证快照（router.routeRecord：记的是入参，可离线回放），随 chat:start 交给主进程
+//         写进 debug 日志。它**不影响任何判定**，只把「为什么选它」留成文件——门槛（0.15 / 0.6）定得对不对，
+//         只能靠「候选 + 分数 + 门槛差值」和实际发出去的模型落在同一份文件里对账（tools/replay-route.js）。
+// 路由器没加载 → null：连取证都无从谈起（调用方照旧用手选模型）。
+function decideRoute(history, userContent, hasImage, prefix) {
+  const R = window.SanchoRouter;
+  if (!R) return null;
+  const text = typeof userContent === 'string'
+    ? userContent
+    : (userContent || []).filter((p) => p && p.type === 'text' && p.text).map((p) => p.text).join('\n');
+  // ⚡ 关着也照样调 route()：它自己会返回 ok:false（「自动路由已关闭」）。
+  // 判定只许有一份真源（router.js），这里绝不另写「关了就返回 null」的短路——
+  // 那样日志里就只剩一句空白，而「为什么这轮没换模型」恰恰是要查的东西。
+  const req = {
+    text,
+    hasImage,
+    candidates: routeCandidates(),
+    // 决策只用 estTokens（= 本地精简后那份，见 routeEstTokens）；estTokensFull 不参与判定，
+    // 只让日志能回答「这一轮本来有多大、会被砍掉多少」（两个值的差就是砍掉的量）。
+    estTokens: routeEstTokens(history, userContent, prefix),
+    estTokensFull: routeEstTokensFull(history, userContent, prefix),
+    // 偏好序由价目表派生（不是落盘设置，所以不写进 settings.autoRoute），在这里**注进策略**：
+    // 取证记的就是这份策略（routeRecord 记入参），回放才能算出同一个赢家 —— 否则同一批候选，
+    // 拿日志回放会得出「另一个模型本该被选中」的假警报。
+    policy: Object.assign(autoRoutePolicy(), { prefer: pricingPrefOrder() }),
+    last: state.lastRoute,
+  };
+  const decision = R.route(req);
+  state.lastDecision = decision; // ⚡ 悬停提示用
+  updateComposerModel(); // 决策一出就把「⚡ 实际选的模型」摆到输入条上（效果可见，2026-12）
+  const debug = R.routeRecord ? R.routeRecord(req, decision) : null; // 旧版路由器（热加载途中）没这个函数：取证缺席，发送照旧
+  // 候选池里名字认不出的模型（[C3] 告警的产品侧那一半）：挂成**一条注解**，不参与判定、也不冒充入参
+  // （routeRecord 记的仍是原样入参 → 离线回放读的是 inputs 那一段，回放结论不受影响）。
+  if (debug) {
+    const unk = unknownFamilyOf(req.candidates);
+    if (unk.length) {
+      debug.poolNote = '候选池里 ' + unk.length + ' 个模型名字认不出（default 家族，能力/成本都是猜的）：' +
+        unk.slice(0, 5).join(' / ') + (unk.length > 5 ? ' …' : '');
+    }
+  }
+  return { decision: decision.ok ? decision : null, debug };
+}
+
+// decideRoute 的返回值 → beginStream 的 opts。
+// model 只在真做了决定时给；为 undefined 时 beginStream 自己回退 activeModel()（你手选的那个）。
+function routeOpts(pick) {
+  const d = (pick && pick.decision) || null;
+  return { model: d ? d.model : undefined, route: d, routeDebug: (pick && pick.debug) || null };
+}
+
+// 按消息 id 反查它所在的会话（含尚未落盘的草稿）：消息节点上没存会话引用，
+// 「从一条既有消息重新发起请求」（重试 / 续写）这类路径只能现查。
+function sessionOfMessage(mid) {
+  if (state.draft && state.draft.messages.some((m) => m.id === mid)) return state.draft;
+  return state.sessions.find((x) => x.messages.some((m) => m.id === mid)) || null;
+}
+
+// 重试 / 继续生成也要走同一套选型——它们同样经 beginStream 发请求。不带上模型有两处代价：
+//   ① ⚡ 开着也白开：beginStream 里 `o.model || activeModel()` 会退回用户手选的那个模型；
+//   ② state.lastRoute 记成 { task: '' }，下一轮本该「同任务沿用」的粘性判定会误认为任务变了。
+// 任务文本取该助手消息**前一条用户消息**（历史 = 它之前的部分）：那正是这一轮用户在问的东西。
+// prefix：续写时这条消息**已经写出的那半截** —— 它是这一轮请求的一部分（beginStream 把它当 assistant
+// 消息接回历史），所以估算必须带上它，否则续写轮会被低估一屏回答的量级（P0.5-6 ①）。
+function decideRouteForAssistant(sess, aiMsgId, prefix) {
+  const idx = sess.messages.findIndex((m) => m.id === aiMsgId);
+  if (idx <= 0) return null;
+  const userMsg = sess.messages[idx - 1];
+  if (!userMsg || userMsg.role !== 'user') return null;
+  const hasImage = Array.isArray(userMsg.content) && userMsg.content.some((p) => p && p.type === 'image_url');
+  return decideRoute(sess.messages.slice(0, idx - 1), userMsg.content, hasImage, prefix);
+}
+
+// ⚡ 开关：默认关——不给老用户悄悄换模型；按一次才开，状态落进设置。
+function updateAutoRouteButton() {
+  const el = $('#composer-auto');
+  if (!el) return;
+  const on = !!autoRoutePolicy().enabled;
+  el.classList.toggle('on', on);
+  el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  const d = state.lastDecision;
+  // 候选池里名字认不出的模型：一句**提醒**而不是错误（[C3] 告警的产品侧那一半，P0.5-6）——
+  // 它们的 code/成本都是家族表猜的，可能是被低估的新旗舰、也可能是名字里认不出的生成类；
+  // 要纠正得靠设置窗的声明通道 / 自定义规则，不从判定层偷偷修。
+  const unk = unknownFamilyOf(routeCandidates());
+  const unkTip = unk.length
+    ? ' · ⓘ 候选池 ' + unk.length + ' 个模型名字认不出（按 default 能力分）：' + unk.slice(0, 3).join(' / ') + (unk.length > 3 ? ' …' : '')
+    : '';
+  // 气泡只说一件事（2026-12 UI 统一）：状态 + 点击动作。上次决策理由/认不出的候选
+  // 不再塞进 hover 小作文 —— 决策结果 pill 上已可见，候选告警走设置窗的声明通道。
+  const tip = on
+    ? '自动选模型：开 · 点击关闭' + unkTip
+    : '自动选模型：关 · 点击开启';
+  el.setAttribute('title', tip);
+  el.setAttribute('aria-label', tip);
+}
+
+async function toggleAutoRoute() {
+  // 只落盘「开关」这一个字段：其余默认值留在路由器里，日后调默认值能跟着生效
+  state.settings.autoRoute = Object.assign({}, state.settings.autoRoute || {}, { enabled: !autoRoutePolicy().enabled });
+  updateAutoRouteButton();
+  await window.api.saveSettings(state.settings);
+}
+
+function updateComposerModel() {
+  const m = activeModel();
+  const el = $('#composer-model');
+  // 自动选模型开着时把「⚡ + 实际会用的模型」摆到明面（用户原话「看起来毫无用处」= 效果不可见）：
+  // 有上次决策就显示它选的模型，没有就显示「自动」，让人一眼知道这颗钮在起作用、起在哪。
+  const arOn = !!autoRoutePolicy().enabled;
+  const d = state.lastDecision;
+  const label = arOn
+    ? '⚡ ' + (d && d.ok ? (prettyModel(d.model) || d.model) : '自动')
+    : (prettyModel(m) || '选择模型');
+  el.innerHTML = `<span class="model-label">${escapeHtml(label)}</span><span class="model-caret">${ICON_CARET}</span>`;
+  el.setAttribute('aria-label', m || '点击选择模型');
+  updateAutoRouteButton();
+}
+
+// 下拉箭头随菜单开合翻转：菜单在输入条上方弹出，闭合时箭头朝上（指向菜单将出现的方向），
+// 打开时箭头朝下（提示点击收回）。updateComposerModel 重建节点后会恢复默认朝上，正好对应菜单已关闭。
+function updateModelCaret(open) {
+  const caret = document.querySelector('#composer-model .model-caret');
+  if (caret) caret.classList.toggle('open', !!open);
+}
+
+/* ---------- 账户余额：设置内查询（按当前 Provider 走阿里云 AccessKey 或 DeepSeek API Key） ----------
+   2026-12 一度按「不用的功能就删了」删掉，用户当场要回（「不然我怎么看余额，每次等着用完才发现」）
+   → 原样恢复，界面挪到「接口」卡尾部（余额跟着接口走，比埋在高级区更顺）。 */
+async function queryBalanceInSettings() {
+  const out = $('#balance-result');
+  out.className = 'hint';
+  out.textContent = '查询中…';
+  syncFieldsToProvider(); // 把正在填写的 Base URL/API Key 先写回 state，查询用未保存的表单值也能拿到
+  const r = await window.api.fetchBalance({
+    providerId: SettingsCore.getActiveSettingsProviderId(),
+    baseUrl: $('#set-baseurl').value.trim(),
+    apiKey: $('#set-apikey').value.trim(),
+    akId: $('#set-akid').value.trim(),
+    akSecret: $('#set-aksecret').value.trim(),
+  });
+  if (!r.ok) {
+    out.className = 'hint err';
+    out.textContent = r.needAk ? '需先填写上方 AccessKey' : r.error;
+    return;
+  }
+  const cur = r.currency === 'CNY' ? '¥' : r.currency + ' ';
+  out.className = 'hint';
+  out.textContent = `可用 ${cur}${r.available}（现金 ${cur}${r.cash || '-'}）`;
+}
+
+// 按当前 Provider 显示/隐藏余额区与 AccessKey 字段：
+// DeepSeek → 用 API Key 查余额，隐藏 AccessKey；阿里云/百炼 → 用 AccessKey 查；其他 → 整个隐藏
+function updateBalanceUI() {
+  const pid = SettingsCore.getActiveSettingsProviderId();
+  const provider = (state.settings.providers || []).find(p => p.id === pid);
+  // 优先看输入框当前值：用户填了一半还没保存，显示也应即时反应
+  const baseUrl = ($('#set-baseurl').value || ((provider && provider.baseUrl) || '')).toLowerCase();
+  const section = $('#balance-section');
+  const akFields = $('#balance-aliyun-fields');
+  const out = $('#balance-result');
+  const isDeepSeek = baseUrl.includes('deepseek');
+  const isAliyun = baseUrl.includes('aliyun') || baseUrl.includes('dashscope') || baseUrl.includes('bailian');
+  section.hidden = !(isDeepSeek || isAliyun);
+  akFields.hidden = !isAliyun;
+  // label 文本只改承载文案的 span，不动整行结构
+  const textEl = $('#balance-label-text');
+  if (textEl) textEl.textContent = isDeepSeek ? 'DeepSeek 账户余额（用 API Key 查询）' : '阿里云账户余额（用 AccessKey 查询）';
+  out.className = 'hint';
+  out.textContent = '';
+}
+
+/* ---------- 输入框内模型 pill 下拉（方向键可选） ---------- */
+let modelMenuItems = [];
+let modelMenuActive = -1;
+
+function closeModelMenu() {
+  $('#model-menu').hidden = true;
+  modelMenuItems = [];
+  modelMenuActive = -1;
+  updateModelCaret(false);
+}
+
+async function openModelMenu() {
+  const menu = $('#model-menu');
+  if (!menu.hidden) {
+    closeModelMenu();
+    return;
+  }
+  const pid = state.settings.activeProviderId;
+  const provider = (state.settings.providers || []).find(p => p.id === pid);
+  if (!provider) {
+    // 同 send() 的口径（2026-12）：不弹设置大窗，就地说话（模型 pill 点击与发送共用这条路）
+    showComposerWarn('⚠ 还没有可用的接口 —— 点侧栏 ⚙ 打开设置添加后再选模型。');
+    return;
+  }
+  if (!state.providerModels[pid]) {
+    const r = await window.api.fetchModels({ providerId: pid });
+    if (!r.ok) {
+      showComposerWarn('⚠ 获取模型列表失败：' + r.error + ' —— 可到设置里检查接口配置，或手动填模型名。');
+      return;
+    }
+    state.providerModels[pid] = r.models;
+  }
+  $('#model-menu-filter').value = '';
+  renderModelMenuList();
+  // 菜单右缘对齐 pill 右缘：箭头在 pill 里，菜单必须正好从箭头正上方弹出，
+  // 否则箭头指着的位置和菜单出现的位置错开，观感=箭头位置怪
+  const pillRect = $('#composer-model').getBoundingClientRect();
+  const rowRect = $('#composer-row').getBoundingClientRect();
+  menu.style.right = Math.max(0, Math.round(rowRect.right - pillRect.right)) + 'px';
+  menu.hidden = false;
+  updateModelCaret(true);
+  $('#model-menu-filter').focus(); // 打开即可输入过滤
+}
+
+// 下拉列表：显示所有模型；输入文字过滤
+function renderModelMenuList() {
+  const list = $('#model-menu-list');
+  list.innerHTML = '';
+  modelMenuItems = [];
+  modelMenuActive = -1;
+  const cur = activeModel();
+  const all = state.providerModels[state.settings.activeProviderId] || [];
+  const filter = ($('#model-menu-filter').value || '').trim().toLowerCase();
+  const shown = filter
+    ? all.filter((id) => id.toLowerCase().includes(filter))
+    : all;
+  shown.forEach((id, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mini-item';
+    const note = modelNote(id);
+    b.innerHTML = `<span class="pick-name">${escapeHtml(prettyModel(id))}</span>` +
+      (note ? `<span class="pick-note">${escapeHtml(note)}</span>` : '');
+    b.dataset.id = id;
+    b.setAttribute('aria-label', id); // 同名不同快照版本的模型靠 aria-label 里的完整 id 区分
+    if (id === cur) {
+      b.classList.add('selected');
+      modelMenuActive = i;
+    }
+    b.addEventListener('click', () => pickModel(id));
+    list.appendChild(b);
+    modelMenuItems.push(b);
+  });
+  if (!shown.length) {
+    list.innerHTML = '<div class="pick-empty">无匹配模型</div>';
+  }
+  if (modelMenuActive < 0) modelMenuActive = 0;
+  paintModelMenuActive();
+}
+
+function paintModelMenuActive() {
+  modelMenuItems.forEach((b, i) => b.classList.toggle('active', i === modelMenuActive));
+  if (modelMenuItems[modelMenuActive]) modelMenuItems[modelMenuActive].scrollIntoView({ block: 'nearest' });
+}
+
+async function pickModel(id) {
+  state.settings.model = id;
+  const p = activeProvider();
+  if (p) p.model = id; // 模型归属当前 Provider，切换接口后各自记住
+  await window.api.saveSettings(state.settings);
+  updateComposerModel();
+  closeModelMenu();
+  $('#composer-model').focus();
+}
+
+// 「这个接口配过密钥了吗」——渲染层不再持有明文（隐私批次 8，见 ipc.js 的 maskSecrets），
+// 所以判据是 hasApiKey 布尔；本会话里刚手填、还没保存的那份也算（syncFieldsToProvider 会补上标记）。
+// ⚠ 发送前那道闸门必须用它，不能直接看 p.apiKey：那个字段在渲染层恒为空串，
+//   照旧写 `!provider.apiKey` 会把**每一次发送**都拦成「请先去设置里填 Key」—— 这是补丁引入的真回归，
+//   只有跑起真实界面才看得见（单测、文档守卫、语法检查全绿）。由 e2e 的发送步骤守着。
+function providerHasKey(p) {
+  return !!p && (!!p.apiKey || p.hasApiKey === true);
+}
+
+async function send() {
+  if (state.streaming) return;
+  const text = $('#input').value.trim();
+  if (!text && !state.attachments.length) return;
+
+  const s = state.settings;
+  // 权限清单（清单第 11 条）：联网被关掉时在**这里**先拦一次。主进程那道闸门才是权威
+  // （渲染层不算可信），但只靠它的话，chat:start 的 {ok:false} 没人接 —— 用户看到的是
+  // 「点了发送、什么也没发生」+ 一条永远停在「未完成 · 仍在接收」的空消息。
+  // 拦在「建会话 / 清空输入框」之前：被拦下时不留下空会话，输入框里的字原样保留。
+  if (s.permissions && s.permissions.network === false) {
+    showComposerWarn('⚠ 权限清单里「联网请求」已关闭 —— 这一条没有发出去。要发就先到设置的「权限」里打开它。');
+    return;
+  }
+  const provider = (s.providers || []).find(p => p.id === s.activeProviderId);
+  if (!provider || !provider.baseUrl || !providerHasKey(provider)) {
+    // 「点发送弹设置」修复（2026-12 用户报）：配置**不完整**不再把人拽进设置大窗 ——
+    // 就地黄条说清缺哪一样（与联网关闭/单轮超窗同一套说话方式），设置窗只从 ⚙ 进。
+    // 真没配过任何接口的新用户：黄条同样指路，不再未经点击就弹一整面设置。
+    const why = !provider ? '还没有可用的接口'
+      : !provider.baseUrl ? '当前接口没填 Base URL'
+      : '当前接口没保存 API Key';
+    showComposerWarn(`⚠ ${why} —— 这一条没有发出去。点侧栏 ⚙ 打开设置补全后再发。`);
+    return;
+  }
+  if (!activeModel()) {
+    // 缺模型：就地弹输入框上方的模型下拉让你选（拉取失败时内部会回落到设置窗并显示错误），
+    // 不再直接把人拽进设置大窗——「点发送键跳出设置界面」的突兀体验就来自旧实现
+    openModelMenu();
+    return;
+  }
+
+  const parts = [];
+  if (text) parts.push({ type: 'text', text });
+  // ⚠ 不能写成 `await attachmentPartsFor(...)`：那会给「零附件」这条最常见的路径也插一个微任务，
+  //    把「点发送 → 当场切到停止态 / 当场弹单轮超窗警告」这条**同步契约**推迟一拍 —— 微任务先跑完，
+  //    调用方才接着执行，于是「点完立刻看 DOM」的调用方（e2e 有 5 条这样的断言）会看到旧画面。
+  //    函数只在**真有转换需求**时才返回 Promise（见 attachmentPartsFor），这里按返回值形态分流。
+  const attParts = attachmentPartsFor(isEphemeralContext());
+  for (const a of (Array.isArray(attParts) ? attParts : await attParts)) parts.push(a);
+  const userContent = parts.length === 1 && text ? text : parts;
+
+  // 单轮超窗闸门（作业 1.5）：放在「建会话 / 清空输入框」之前——被拦下时不留下空会话，
+  // 输入框与附件原样保留（不静默丢用户内容）。想让历史去腾地方也腾不出来：这一轮就是最新一轮。
+  // 智能选模型：必须落在「单轮闸门」之前——闸门与截断都按模型的窗口算，
+  // 若先用旧模型量完再换模型，量出来的「装得下」就是谎话。
+  /* 阶段③硬闸门（数据安全的关键一处）：目标会话可能还是摘要行（messages 是占位 []）。
+     不先取回正文，decideRoute 拿空历史选型、push 把百轮历史覆盖成只剩这一轮 —— 最坏的静默丢内容。
+     所以闸门放在**选型/单轮闸门之前**（它们都要读真历史）。老库/草稿 loaded!==false →
+     ensureLoaded 同步 resolve(true)，await 一个已决议 Promise 只让出一拍微任务，
+     「点发送 → 当场切停止态」的同步契约对 DOM 的可见时序不变（e2e 的断言在事件循环下一拍读 DOM）。 */
+  let sess = activeSession();
+  if (!sess) {
+    newChat();
+    sess = state.draft;
+  }
+  if (!(await ensureLoaded(sess))) return;
+  const pick = decideRoute(sess.messages || [], userContent, state.attachments.length > 0);
+  const useModel = pick && pick.decision ? pick.decision.model : activeModel();
+
+  const gate = singleRoundGuard(userContent, useModel);
+  if (!gate.ok) {
+    showComposerWarn(`⚠ 这一条消息超出可用上下文（约 ${gate.est} tokens > 可用 ${gate.budget} tokens = 窗口 ${gate.limit} 的 90%，需为回复留空间），请拆分发送`);
+    return;
+  }
+  clearComposerWarn();
+  warnInsecureTransport(provider); // 明文 http 出网：每次运行、每条线路只提醒一次（隐私批次 5）
+
+  if (state.draft) {
+    state.sessions.push(state.draft);
+    state.draft = null;
+    state.activeId = sess.id;
+  }
+
+  const userMsg = { id: uid(), role: 'user', createdAt: Date.now(), content: userContent };
+  const aiMsg = { id: uid(), role: 'assistant', createdAt: Date.now(), content: '', stopped: false, error: null };
+  if (sess.title === '新对话') sess.title = makeTitle(userMsg);
+  if (sess.titleAuto === undefined) sess.titleAuto = true; // 自动总结开关：手动重命名置 false 永久退出
+  sess.messages.push(userMsg, aiMsg);
+  sess.updatedAt = Date.now();
+
+  state.attachments = [];
+  renderAttachRow();
+  $('#input').value = '';
+  autoResize();
+  setComposerOpen(false); // 发送后自动收回成线（用户拍板的终版口径）；流式中也保持线态（2026-12「思考时也变成线」），停止走线尾风车 .cl-stop，流收尾经重渲染摘风车
+
+  renderSidebar();
+  renderMessages(true); // 发送不跳底（阅读优先三修）：先保位，下一句把本轮提问钉到视口上部
+  anchorToRound(userMsg.id); // 用户拍板「输出时界面留在对话的开始」：锚在**我这句话**上，答案在下方生长
+  scheduleSave(sess); // 新建/续写都只动这一条：save-one 对不存在的 id 会追加行（store.upsertSession），不必整库
+
+  // model 显式带上闸门算过的那一个（同一把尺：闸门 / 截断 / 请求 / 记账都用 useModel）
+  beginStream(sess, aiMsg.id, undefined, Object.assign(routeOpts(pick), { model: useModel }));
+}
+
+/* 发送后的锚定（2026-12 阅读优先三修，用户拍板「输出时界面留在对话的开始，不用每次输出完还要
+   返回第一段」）：把**本轮提问**钉到视口上部（留 64px 标题区），答案在下方生长、视口不动。
+   走 smoothScrollToNode 的迭代钉靶（cv 占位高会漂靶，见 scroll-map.js 头注）——不许自己写
+   scrollTop = scrollHeight 那套（假底 = 白屏根因）。找不到节点（畸形数据）就保持原位，不猜。 */
+function anchorToRound(userMsgId) {
+  const node = document.querySelector(`#messages [data-mid="${userMsgId}"]`);
+  if (node) smoothScrollToNode(node);
+}
+
+// 发起一次流式请求：history 截止到指定助手消息之前
+// 上下文护栏：按「模型窗口」估算 tokens，超限时自动截断最旧轮次。
+// 2026-11-21 拆 app.js 第一刀：估算/窗口/裁剪/闸门/校准的**实现**搬进 context-guard.js（UMD，
+// 同 TableRepair 先例），这里只留三样：① 顶层别名（本文件与 vm 沙箱测试的调用形状一字不改）；
+// ② 三个要读渲染层状态的接线函数（effectiveSystemPrompt / fixedOverheadTokens / estimateCtxTokens
+// 的固定开销经 configure 回调喂给模块 —— 真源仍在这里，不造第二把尺）；③ ctxCalibration 的
+// 读写代理（存放收编进模块，finalizeStream 的公式走 ContextGuard.calibrate）。
+// 估算三处修正（超窗事故根因，注释随实现搬进 context-guard.js）：
+//  ① 窗口按模型取，不再所有模型共用 128K  ② 中文 ≈1 token/字、图片按 base64 体积
+//  ③ 计入 tools schema / systemPrompt / tool_calls / tool_results，并用真实 prompt_tokens 校准
+// ⚠ 别名必须挂 globalThis：顶层 const 是词法绑定，vm 沙箱测试靠 ctx[fn] 取函数（函数声明才挂全局），
+// 解构成 const 会让十几个测试入口静默取不到。挂全局后浏览器与沙箱两侧形状都与拆分前一致。
+Object.assign(globalThis, {
+  parseContextWindow: ContextGuard.parseContextWindow,
+  contextWindowFor: ContextGuard.contextWindowFor,
+  estimateTextTokens: ContextGuard.estimateTextTokens,
+  imageBytesOf: ContextGuard.imageBytesOf,
+  estimateImageTokens: ContextGuard.estimateImageTokens,
+  estimateTokens: ContextGuard.estimateTokens,
+  estimateMessageTokens: ContextGuard.estimateMessageTokens,
+  ctxBudget: ContextGuard.ctxBudget,
+  trimmedMessagesOf: ContextGuard.trimmedMessagesOf,
+  singleRoundGuard: ContextGuard.singleRoundGuard,
+  truncateHistory: ContextGuard.truncateHistory,
+});
+// 常量仍走顶层 const（测试经 vm.runInContext 读词法绑定，与拆分前同形）
+const DEFAULT_CONTEXT_LIMIT = ContextGuard.DEFAULT_CONTEXT_LIMIT;
+const MIN_KEEP_ROUNDS = ContextGuard.MIN_KEEP_ROUNDS;
+const CONTEXT_WINDOWS = ContextGuard.CONTEXT_WINDOWS;
+const CTX_WINDOW_MIN = ContextGuard.CTX_WINDOW_MIN;
+const CTX_WINDOW_MAX = ContextGuard.CTX_WINDOW_MAX;
+// 校准系数：住在 ContextGuard 里（唯一存放处）。这对顶层访问器让「读 ctxCalibration / 写
+// ctxCalibration = x」的老写法（本文件 + vm 沙箱测试 + route-audit）继续成立，读写的都是同一份。
+function getCtxCalibration() { return ContextGuard.getCalibration(); }
+function setCtxCalibration(v) { ContextGuard.setCalibration(v); }
+Object.defineProperty(globalThis, 'ctxCalibration', {
+  configurable: true,
+  get: getCtxCalibration,
+  set: setCtxCalibration,
+});
+
+// 系统提示词**只有一个出口**（批次 30）：设置页那格（全局 = 角色设定）+ 本会话那一格（本任务要求）。
+// 拼接规则就一条、且只写在这里：全局在前、空行分隔、本会话在后；两份都空则 undefined（请求里不带这个字段）。
+// 为什么必须同源：「估算用的那份」与「真发出去的那份」若各拼一次，就成了「预算按 A 算、请求发的是 B」
+// —— 那正是 P0.5-3 口径分叉的形状（路由与截断会对同一轮给出两个答案）。
+// 估算那一侧没有「哪条会话」这个入参，所以按**当前会话**算：发送路径上 activeSession() 就是即将发出的
+// 那一条（send() 里草稿转正是 push 同一个对象，估算与发送看的是同一条，不会错位）。
+function effectiveSystemPrompt(sess) {
+  const g = (state.settings && state.settings.systemPrompt) || '';
+  const p = (sess && sess.systemPrompt) || '';
+  if (!g) return p || undefined;
+  if (!p) return g;
+  return g + '\n\n' + p;
+}
+
+// 每次请求都带的固定开销：系统提示 + 工具 schema（原来全漏算）+ 会话结构开销。
+// 截断与单轮闸门必须用同一个口径，否则两边对「这一轮塞不塞得下」的判断会打架。
+// 它留在 app.js（要读 state / activeSession / TOOLS），经 configure 喂给 ContextGuard ——
+// 模块里的 estimateCtxTokens 用的就是这一份，不另拼第二份（P0.5-3 的口径分叉禁忌）。
+function fixedOverheadTokens() {
+  return estimateTextTokens(effectiveSystemPrompt(activeSession()) || '') +
+    estimateTextTokens(JSON.stringify(TOOLS)) + 16;
+}
+
+// 接线：模块的估算/窗口经这两个回调读渲染层真源。estimateCtxTokens 也走别名（三处估算的唯一入口
+// 仍是同一个函数，只是实现住在 context-guard.js）。ctxBudget / trimmedMessagesOf / singleRoundGuard /
+// truncateHistory 的实现与纪律注释都在模块里，这里不再重复。
+ContextGuard.configure({
+  fixedOverhead: fixedOverheadTokens,
+  contextOverride: () => state.settings && state.settings.contextWindow,
+});
+globalThis.estimateCtxTokens = ContextGuard.estimateCtxTokens; // 同上：沙箱测试经 ctx[fn] 取
+
+/* 「本轮真会发出去的那份消息」一族（2026-11-21 拆 app.js 第四刀）：实现住在 route-wire.js
+   （UMD，index.html 里在 app.js 之前加载）。别名挂 globalThis（陷阱 93）；两个估算函数要读
+   渲染层的固定开销与轮次裁剪，经 configure 喂真源 —— estimateCtxTokens / trimmedMessagesOf
+   仍是同一个函数（实现住在 context-guard.js），不造第二把尺（P0.5-3 的口径分叉禁忌）。 */
+Object.assign(globalThis, {
+  textOfContent: RouteWire.textOfContent,
+  wireHistoryOf: RouteWire.wireHistoryOf,
+  routeMessagesOf: RouteWire.routeMessagesOf,
+  routeMessagesFor: RouteWire.routeMessagesFor,
+  routeEstTokens: RouteWire.routeEstTokens,
+  routeEstTokensFull: RouteWire.routeEstTokensFull,
+});
+RouteWire.configure({
+  estimateCtxTokens: ContextGuard.estimateCtxTokens,
+  trimmedMessagesOf: ContextGuard.trimmedMessagesOf,
+  // 组消息出口走别名层（不直呼模块内实现）：vm 沙箱测试靠换全局绑定钉 prefix 传递（组 2b）
+  routeMessagesFor: (h, c, p) => routeMessagesFor(h, c, p),
+});
+
+// 继续生成：length 截断/手动停止后从断点续写，追加到同一条消息
+function continueGeneration(aiMsgId) {
+  const sess = activeSession();
+  if (!sess || state.streaming) return;
+  const msg = sess.messages.find((m) => m.id === aiMsgId);
+  if (!msg) return;
+  msg.truncated = false;
+  msg.stopped = false;
+  renderMessages();
+  // 续写同样要走选型（同重试）：不然 ⚡ 白开、退回手选模型，且 state.lastRoute.task 被覆写成 ''
+  // 会让下一轮「同任务沿用」的粘性判定误以为任务变了。
+  // 续写那半截进估算：不传 prefix 就会少算「已经写出来的这一屏」（选到的模型可能装不下）
+  const pick = decideRouteForAssistant(sess, aiMsgId, msg.content || '');
+  beginStream(sess, aiMsgId, msg.content || '', routeOpts(pick));
+}
+
+// opts.model —— 本轮实际使用的模型（自动路由的决策优先，其次用户当前选择）。
+//   模型一换窗口就换：截断 / 超窗提示 / 请求 / 记账四处必须同一个值，
+//   所以这里定一次 useModel，下面一路用它，别再各自去调 activeModel()（那样中途切模型会串账）。
+// opts.route —— 路由决策（可空）：只用来在消息上留一句「这条为什么是这个模型」。
+// opts.routeDebug —— 该决策的取证快照（可空）：随请求送进主进程，debugMode 下与请求写进同一份 JSON。
+function beginStream(sess, aiMsgId, prefix, opts) {
+  const s = state.settings;
+  const o = opts || {};
+  const useModel = o.model || activeModel();
+  const idx = sess.messages.findIndex((m) => m.id === aiMsgId);
+  /* 销旧章（2026-12-04）：重试/续写复用同一条 aiMsgId，上一轮 finalize 盖的 model 章还挂着。
+     自检层（sweepDataLen / paintLagSweep）拿「有章 + state.streams 里还有这条」当「收尾跑过但流残留」
+     ⇒ 把**新一轮的活流**误判成 STREAM_LEAK（三次 e2e 真跑都留痕：同会话 1.35s 内两条 START、
+     217ms 后 STREAM_LEAK），还会拿上一轮的 msg.content 当数据去「修」正在吐字的屏。
+     章的语义是「这条消息当前这一轮收尾跑过」——开新轮就销章，收尾时 finalizeStream 重新盖。
+     不动 content/stopped/error：续写要拿旧半截当 prefix，stopped/error 由各自路径清。 */
+  const reMsg = idx >= 0 ? sess.messages[idx] : null;
+  if (reMsg) { reMsg.model = ''; reMsg.modelInferred = false; }
+  const requestId = uid();
+  // phase: ind(等待首字) → think(输出思考中) → answer(正式回答) / tool(等你点工具确认)
+  const st = addStream({
+    requestId, sessionId: sess.id, messageId: aiMsgId,
+    buf: prefix || '', shown: prefix || '', thinkBuf: '', thinkShown: '', phase: 'ind', dirty: false, lastHl: 0,
+    // 吐字节拍器（批次 26）：ansRate/thinkRate = 源速率估计（字/秒），ansAcc/thinkAcc = 攒下的小数，
+    // arrTs/arrKind = 上一次到货的时刻与路径（估速率只认「同一路、相邻两次」，见 noteArrival）
+    ansRate: 0, thinkRate: 0, ansAcc: 0, thinkAcc: 0, arrTs: 0, arrKind: '',
+    // 渲染侧饥饿判据（2026-09-24）：lastReleaseAt = 上一次真吐出去字的时刻（0 = 还没吐过），
+    // starveShown = 屏上那条「画面没跟上」是不是本流挂的（恢复时只撤自己那条，见 clearStallIndFor）
+    lastReleaseAt: 0, starveShown: false,
+    startTs: 0, lastSec: -1,
+    isContinue: !!prefix, // 续写模式：finalize 时合并 usage，不覆盖前半截计数
+    follow: false, // 阅读优先（2026-12 三修，用户拍板「输出时界面留在对话的开始」）：默认**不跟底**。
+    // 想看直播有两条显式路：滚轮向下滚到贴底（wheel 重夺）或点「↓ 回到底部」（resumeFollow）。
+    // 旧默认 true 是「输出时页面随着内容向下滑、完了还要自己滚回第一段」的直接来源。
+    toolCalls: [], // 本条流的待确认工具（并行时各会话互不干扰）
+    toolRound: 0, toolMaxRounds: 48, toolRun: null, // 本轮执行进度（批次 14）：{index,total,name,approve}
+    usageRounds: null, // 工具轮 usage 按 round 去重攒（onToolCall），finalizeStream 合并进 msg.usage —— 看板不再丢前 N-1 轮
+    estTokens: 0, // 本次请求的上下文估算值，供 finalizeStream 校准
+    fixedTokens: 0, // 本次请求的本地固定开销估算（批③：calibrate 要先扣它，cal 只学内容侧偏差）
+    reqModel: useModel, // 发起时锁定的模型：收尾记账用它，避免生成期间切模型导致记错
+    reqProviderId: s.activeProviderId || '', // 发起时锁定的接口：与 reqModel 同理，收尾按 pk 查价要用
+    route: o.route || null, // 自动选型的决策（含 reason），收尾时钉到消息上
+  });
+  setSendMode('stop');
+  syncComposerLine(); // 线尾风车当场亮（2026-12 流式线态）：重试/续写不经 send() 的收回，这里自己对账
+  renderSidebar(); // 侧栏立刻亮起该会话的运行指示
+
+  // 历史带工具痕迹；滤空回合与字段映射都走 wireHistoryOf —— 与 routeEstTokens 同一份口径：
+  // 路由器判「窗口装不装得下」用的就是这个列表，两边各写一遍 = 两把尺（P0.5-3 的根因）。
+  const rawHistory = wireHistoryOf(sess.messages.slice(0, idx));
+  // 续写模式：把已有的半截内容接回历史，模型看到自己的输出后会从断点续写
+  if (prefix) {
+    rawHistory.push({ role: 'assistant', content: prefix });
+  }
+  const { messages: history, truncated, removedRounds, estTokens, overBudget, overBy, droppedFirstRound } =
+    truncateHistory(rawHistory, useModel);
+  // 记下本次估算值，流结束时用真实 prompt_tokens 校准（见 finalizeStream）
+  st.estTokens = estTokens;
+  // 固定开销与 estTokens 同一时刻取（同一份系统提示/工具表）：校准公式要先扣它（批③口径）
+  st.fixedTokens = fixedOverheadTokens();
+
+  // 发生了截断：提示条两条路都要走，缺一不可
+  //   ① 记在消息对象上（contextTrim）→ 之后每次整条重渲染（流收尾等）都还在，不会一闪就没
+  //   ② 立刻插进 DOM → 用户按下发送那一刻就能看到，不必等收尾重渲染
+  if (truncated) {
+    const aiMsg = sess.messages.find((m) => m.id === aiMsgId);
+    // 三个事实一起记在消息上：掉了几轮 / 有没有丢首轮 / 丢了之后还装不装得下
+    // （少了后两个，界面就只会说「已省略 N 轮」，把「这一轮可能被拒收」瞒下来）
+    if (aiMsg) aiMsg.contextTrim = { removedRounds, limit: contextWindowFor(useModel), overBudget, overBy, droppedFirstRound };
+    const msgWrap = document.querySelector(`[data-mid="${aiMsgId}"]`);
+    // ⚠ 必须插进**气泡那一层（msg-wrap 内部、气泡之前）**，与 buildMessageNode 里那个分支同一位置
+    //   （app.js:708 `wrap.insertBefore(buildContextNotice(...), bubble)`）。
+    //   2026-10-18 真机取证：早先这句插的是 `msgWrap.parentNode`（= round 容器）⇒ 那一轮变成
+    //   [用户, 提示条, 回答] 三个子节点，于是两处都把它当成「多余的第三个孩子」：
+    //     · 新的产房留痕报 DUP_NODE「round 经 insertBefore 长出第 3 个节点」——我查了两轮才认出是自己人；
+    //     · syncRoundChildren 拿 children[1] 当回答位，直接 replaceChild 把提示条顶掉
+    //       ⇒ 用户按下发送那一刻看到的「已省略 N 轮 / 精简后仍超窗」，在下一次整条重渲染时消失。
+    if (msgWrap && !msgWrap.querySelector('.context-notice')) {
+      msgWrap.insertBefore(buildContextNotice({ removedRounds, overBudget, overBy, droppedFirstRound }), msgWrap.firstChild);
+    }
+  }
+
+  // 记下本轮实况：下一轮判粘性要用「上一轮真正用了哪个模型、干的是什么活」
+  state.lastRoute = { model: useModel, providerId: s.activeProviderId, task: o.route ? o.route.task : '' };
+  if (o.route) updateAutoRouteButton(); // ⚡ 悬停提示换成这一轮的理由
+
+  window.api.chatStart({
+    requestId,
+    sessionId: sess.id,
+    // 仅首轮、未被手动重命名、且设置里的总开关开着：主进程在回答结束后静默求标题并推回。
+    // 主进程还会再与一次 settings.autoSummarizeTitle（ipc.js）——这里先判一次是为了「关掉后连参数都不带」，
+    // 免得日后有人看日志以为还在发（真正的权威在主进程）。
+    autoTitle: state.settings.autoSummarizeTitle !== false && sess.titleAuto !== false
+      && sess.messages.filter((m) => m.role === 'user').length === 1,
+    providerId: s.activeProviderId,
+    model: useModel,
+    // 判定取证：主进程在 debugMode 下把它与请求写进同一份 debug JSON（可离线回放对账）。
+    // 少传这一项 = 「这轮为什么是它」在日志里查无此事，方案 A 的价值全系于此。
+    routeDebug: o.routeDebug || null,
+    temperature: typeof s.temperature === 'number' ? s.temperature : undefined,
+    // 防重复罚项（2026-10-26）：默认 undefined = 主进程不发。原因见 chat-service 那段注释：
+    // 无条件发 0.6/0.6 会让模型躲重复 → 表格/分隔行/代码块被挤成符号垃圾（「重复惩罚退化」）。
+    // 只有用户在设置里显式填了数才传；留空 = 完全不带这两个字段。
+    frequencyPenalty: typeof s.frequencyPenalty === 'number' ? s.frequencyPenalty : undefined,
+    presencePenalty: typeof s.presencePenalty === 'number' ? s.presencePenalty : undefined,
+    systemPrompt: effectiveSystemPrompt(sess),
+    messages: history,
+    tools: TOOLS,
+    tool_choice: 'auto',
+    // 工具轮次上限：设置里填了就用，没填走主进程默认（chat-service.roundLimit 内兜底并封顶）
+    maxToolRounds: s.maxToolRounds || undefined,
+  });
+}
+
+function stopSend() {
+  const st = state.streaming; // 当前视图会话的流：风车只停你正在看的这一条
+  if (!st) return;
+  // 先登记流身份：主进程的工具结果可能晚于本地收尾到达（stopChat 是 invoke，结果推送是 send），
+  // 流已从索引里摘掉时 onToolResults 仍能按 requestId 找回该写进哪条消息，不丢结果
+  stoppedStreamInfo.set(st.requestId, { sessionId: st.sessionId, messageId: st.messageId });
+  window.api.chatStop(st.requestId); // 主进程：abort 活 fetch（若有）+ 删工具暂停点防续跑
+  if (st.toolCalls && st.toolCalls.length) {
+    const sess = state.sessions.find((x) => x.id === st.sessionId);
+    const msg = sess && sess.messages.find((m) => m.id === st.messageId);
+    if (msg && msg.tool_calls) {
+      // 取消也配平历史：每个未决调用补一条取消结果，防止下轮协议报 tool_call_id 无响应
+      reconcileToolResults(msg, '用户取消了此操作');
+    }
+  }
+  // 一律本地收尾，不等 chat:done：主进程可能正处在两次 fetch 的间隙（工具执行中、暂停点等待期），
+  // 那里没有活请求，abort 打不到任何东西，done 事件永远不会来——旧实现只在确认期本地收尾，
+  // 间隙里点风车=空操作，留下转个不停、「仍在接收」走秒的僵尸流（2026 停不下来事故）
+  finalizeStream({ requestId: st.requestId, aborted: true }, false);
+}
+
+// 工具结果配平：assistant 的每个 tool_call_id 都必须有一条 tool 结果，否则下次请求被服务端整条拒收
+// （报错原文：An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'）
+// 停止/报错/删会话/关窗都会留下悬空调用，这里统一补占位结果
+function reconcileToolResults(msg, text) {
+  if (!msg || !Array.isArray(msg.tool_calls) || !msg.tool_calls.length) return 0;
+  const done = new Set((msg.tool_results || []).map((r) => r && r.tool_call_id));
+  const missing = msg.tool_calls.filter((c) => c && c.id && !done.has(c.id));
+  if (!missing.length) return 0;
+  msg.tool_results = (msg.tool_results || []).concat(
+    missing.map((c) => ({ tool_call_id: c.id, content: text || '（该工具调用未执行完成，无结果）' }))
+  );
+  return missing.length;
+}
+
+// 统一释放工具确认态（clearToolConfirmUI）：2026-11-21 第十一刀起住在 tool-confirm.js
+// （「任何流结束/切会话路径都必须走到」「keepPending 保待决防僵尸流」论证在那边），
+// 经 globalThis 别名调用。
+
+// 任务栏图标闪烁：用户可能在干别的事，需要「该你点了」/「答完了」的信号
+// 三重门槛：设置开着 + 页面没焦点 + 窗口不在前台（后两者由主进程 isFocused 兜底判一次）
+function flashAttention() {
+  if (state.settings.attentionFlash === false) return;
+  if (document.hasFocus()) return;
+  try { window.api.flashAttention(false); } catch {}
+}
+
+/* 收尾那一跳必须把**屏上这一条**对齐到 msg.content —— 不管用户此刻看的是不是这个会话。
+   为什么要有这一支（2026-10-16，用户第三次截到「半句话」+ 小字「未知」）：
+
+     · 正文的唯一来源是渲染层的 `msg.content`：主进程从不写正文（`src/main` 里没有一处
+       `msg.content =`），`chat:done` 的载荷只有 `{aborted, finishReason, usage, model}`，
+       落盘走的也是渲染层递过去的会话（`sessions:save-one`）⇒ 「盘上全、屏上短」只可能是
+       **没重画**，不是没收到；
+     · 流式期间 `updateStreamingNode` 是**直接往节点上画** `st.shown`（`st.buf` 的一个前缀），
+       而它**不写 meta 小字**：时间/模型只在 `buildMessageNode` 里写一次 ⇒ 一条**已经收尾**的
+       消息上还显示「未知」，就是「这个节点建出来之后再没被重画过」的直接证据 —— 和「半句话」
+       是同一个原因（用户第三次的截图里两个症状同时在：半句 + `15:45 · 未知`）；
+     · 而收尾时的重画原先只有 `if (wasActive)` 那一支：后台会话跑完只剩人工清三样残留
+       （live 思考块 / 多余的 .md / stall 条），正文谁都不管。
+
+   这里按**数据**重建这一条（只这一条，不是整条会话）：残留三样随新节点一起消失，正文与 meta
+   对齐到 msg.content。幂等 —— 重复调用只是再建一个同样的节点。
+   缓存记账必须一起改：`takeOrBuild` 命中缓存的条件是 `JSON.stringify(msg)` 与建节点时那份快照
+   相等，不改就会在**下一次** renderMessages 里把刚被换下来的旧节点又搬回屏上（半句话复现）。 */
+function repaintFinishedMessage(sess, msg) {
+  if (!sess || !msg) return;
+  const old = document.querySelector(`[data-mid="${msg.id}"]`);
+  if (!old || !old.parentNode) return; // 不在屏上（折叠 / 别的会话）：交给下一次 renderMessages
+  let node;
+  try { node = buildMessageNode(msg); } catch { return; } // 建不出来就不动它，别把好节点弄没
+  old.parentNode.replaceChild(node, old);
+  const cached = sessNodeCaches.get(sess.id);
+  if (cached && cached.msg && cached.msg.has(msg.id)) {
+    cached.msg.set(msg.id, { node, sig: JSON.stringify(msg) });
+  }
+}
+
+function finalizeStream(payload, isError) {
+  // 并行改造：事件按 requestId 路由到对应流，与「用户此刻在看哪个会话」无关
+  const st = state.streamsById.get(payload.requestId);
+  if (!st) return;
+  const wasActive = st.sessionId === activeSessionId();
+  if (wasActive) clearToolConfirmUI(); // 流一旦结束（含异常），确认态必须释放
+  clearToolRunUI(); // 执行进度条同理：流结束（含异常/停止）就不该再挂着
+  const sess = state.sessions.find((x) => x.id === st.sessionId);
+  const msg = sess && sess.messages.find((m) => m.id === st.messageId);
+  if (msg) {
+    msg.content = st.buf;
+    if (st.thinkBuf) msg.reasoning = st.thinkBuf;
+    if (isError) msg.error = payload.message;
+    else if (payload.aborted) msg.stopped = true;
+    else if (payload.finishReason === 'length') msg.truncated = true;
+    // 用量记账：工具轮（st.usageRounds，onToolCall 按 round 去重攒的）+ 收尾这一份，逐轮累加。
+    // 旧实现只记 chat:done 那份 → 工具循环前 N-1 轮全丢（看板对 qwen-max 这类主力严重少计）。
+    // 续写（isContinue）再叠上 msg 里已有的前半截计数（P4.5 口径不变）；停止/出错时收尾没有
+    // usage，但已烧掉的工具轮照记 —— 那也是真花出去的 tokens。
+    {
+      const parts = [];
+      if (st.isContinue && msg.usage) parts.push(msg.usage);
+      if (st.usageRounds) for (const k of Object.keys(st.usageRounds).sort((a, b) => a - b)) parts.push(st.usageRounds[k]);
+      if (payload.usage) parts.push(payload.usage);
+      if (parts.length) {
+        msg.usage = parts.reduce((a, b) => ({
+          prompt_tokens: (a.prompt_tokens || 0) + (b.prompt_tokens || 0),
+          completion_tokens: (a.completion_tokens || 0) + (b.completion_tokens || 0),
+          total_tokens: (a.total_tokens || 0) + (b.total_tokens || 0),
+        }), { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
+      }
+    }
+    // 消息级模型盖章：来源三态，猜的不许冒充真的
+    //   stamped  —— 服务器返回的 model（网关/路由可能把请求的模型改写成真实模型），正常显示
+    //   inferred —— 服务器没给章（含真流被切断）时回落「发起时锁定的模型」，界面上加「(推)」标记
+    //               （不是结束那一刻的当前选择，中途切模型不会串账）
+    //   unknown  —— 主进程自造的收尾（ipc.js 全部拒绝分支，synthetic）或压根没有模型 → 显示「未知」，不回填猜测值
+    const srvModel = String((payload && payload.model) || '').trim();
+    if (payload.synthetic) {
+      msg.model = '';
+      msg.modelInferred = false;
+    } else if (srvModel) {
+      msg.model = srvModel;
+      msg.modelInferred = false;
+    } else {
+      msg.model = st.reqModel || '';
+      msg.modelInferred = !!msg.model;
+    }
+    // 接口盖章：费用按「哪个接口的哪个模型」查价（同名模型在两条接口上是两个价，见 src/shared/pricing.js）。
+    // 取**发起时锁定**的那个接口，不是收尾这一刻的当前选择——生成期间切接口不会串账。
+    msg.providerId = st.reqProviderId || '';
+    // 自动选型留痕：这条为什么用这个模型（悬停看完整 reason）。
+    // 服务器盖章的模型若与决策不一致（网关改写）以盖章为准，理由照样保留。
+    if (st.route) {
+      msg.route = { model: st.route.model, task: st.route.task, reason: st.route.reason, source: st.route.source };
+    }
+    // 上下文校准：用服务端返回的真实 prompt_tokens / 本次本地估算，修正后续估算的固定偏差。
+    // 公式（EMA 各半 + clamp 0.5~3）收编在 ContextGuard.calibrate —— 存放与更新都在模块里，
+    // 这里只把真实用量递过去；没有 usage / 没记估算值时它一个字节都不改。
+    // 第三参 = 本次请求的本地固定开销（批③）：cal 只学内容侧偏差，fixed 不乘 cal 也不进 ratio。
+    if (payload.usage) ContextGuard.calibrate(payload.usage.prompt_tokens, st.estTokens, st.fixedTokens);
+    // 协议护栏：收尾时把悬空的 tool_call 补上结果，否则这条会话之后每次发送都被服务端整条拒收
+    reconcileToolResults(msg, isError || payload.aborted ? '（该工具调用未完成：' + (isError ? '请求失败' : '已停止') + '）' : '（该工具调用未执行完成，无结果）');
+    if (sess) sess.updatedAt = Date.now();
+  }
+  removeStream(st);
+  // 停止登记只用于接住晚到的工具结果，保留一小段后清掉（防止 Map 长期增长）
+  if (stoppedStreamInfo.has(st.requestId)) setTimeout(() => stoppedStreamInfo.delete(st.requestId), 30000);
+  renderSidebar(); // 运行指示熄灭
+  /* 收尾前把**这条流的残留**清干净（2026-09-24 修「显示两个思考过程、两个回答」）。
+     实测现场（F12）：静止时 `wraps=214 uniq=214`、助手消息是 `:0:1`（一个正文块、零个 live 思考块）
+     ⇒ 重复**不是**节点重复，而是**收尾那一瞬间**的残留：live 思考块还没被换成折叠块、
+     或气泡里多出一个 `.md`（复用节点时多插一个）。而这条路径原先**一处清理都没有** ——
+     `unmountThinkLive` 只在「离开思考期」那次相位转换里被调过；且 `renderMessages()` 只在
+     `wasActive` 时才跑 ⇒ 后台会话跑完，残留会一直挂在 DOM 里直到用户切过去。
+     这里按 messageId **幂等**清三样，只动这一条消息的容器（不碰别人、不碰渲染逻辑）：
+       · `.thinking-block.live` —— 临时思考块（正常路径由 unmountThinkLive 清，这里兜残留）；
+       · 多余的 `.md` —— 正文块只该有一个（保第一个，删后面的）；
+       · `.stall-ind` —— 「未完成 · 仍在接收」条（流都结束了，它不该在）。 */
+  const doneWrap = document.querySelector(`[data-mid="${st.messageId}"]`);
+  if (doneWrap) {
+    const liveBlocks = doneWrap.querySelectorAll('.thinking-block.live');
+    for (let i = 0; i < liveBlocks.length; i++) liveBlocks[i].remove();
+    const mdBlocks = doneWrap.querySelectorAll('.md');
+    for (let i = 1; i < mdBlocks.length; i++) mdBlocks[i].remove();
+    const stallInd = doneWrap.querySelector('.stall-ind');
+    if (stallInd) stallInd.remove();
+  }
+  if (wasActive) {
+    setSendMode('send');
+    syncComposerLine(); // 线尾风车当场摘（2026-12 流式线态）：下面 renderMessages 若抛错，风车也不能留着转
+    // 收尾这一跳的重画必须留痕：它是「屏上停在半句 + 未知」唯一的现场。
+    // 10-18 16:53 那次（8f3d0d9c…）盘上 2478 字、章已盖，屏上却停在 2002 字、小字「未知」——
+    // 说明这一跳的重画**没有生效**（新节点带了模型章，屏上那个没有），而当时这条路径外面没有 try/catch，
+    // 一旦抛异常就只剩「屏冻住」这一个结果，连证据都没有。这里包住，抛了就记一笔（RENDER_ERROR）。
+    try {
+      /* 收尾落点（2026-12 三修，用户拍板「输出时界面留在对话的开始」）：收尾**一像素不动**。
+         历史两版都在这写 scrollTop：v1 无条件 maybeScroll(true) 抢阅读位；v2 按 follow 分流 +
+         逐帧钉真底 —— 但「钉底」本身就是用户不要的行为，且 cv 占位态下 scrollHeight 是假底，
+         钉上去落在估值撑出的空白区 = 「思考完输出完屏幕是白的」。现在重画走 keepScroll，
+         不做任何落点动作：想看结尾的用户自己滚（或流式中点过「回到底部」，那时视口本来就在底部，
+         内容替换后仍停在底部附近）。白屏与「拽人」两宗一起免疫。 */
+      renderMessages(true); // 整条重渲染：此时统一做代码高亮（流式期间不做）；视口原地不动
+    } catch (e) { noteRenderError('finalize.renderMessages', e); }
+  } else if (msg) {
+    // 后台会话跑完：整条会话不重画（不打扰用户在看的那一屏），但**这一条**必须对齐
+    // ——否则屏上永远停在 st.shown 那个前缀上，见上面 repaintFinishedMessage 的注释
+    try { repaintFinishedMessage(sess, msg); } catch (e) { noteRenderError('finalize.repaintFinished', e); }
+  }
+  // 手动停止的不闪（用户刚按过键，人就在屏幕前）；正常完成与出错都闪，提醒正在干别的事的用户
+  // 并行下后台会话跑完同样要提醒——用户可能正在 Sancho 里看另一个会话，也可能在干别的
+  if (!payload.aborted) flashAttention();
+  saveNow(sess); // 只落这一条会话（批次 34 A）：整库 92MB 的全量重写是 3s 级停摆，见陷阱 82
+}
+
+window.api.onThink((p) => {
+  const st = state.streamsById.get(p.requestId);
+  if (!st) { dropLateDelta(p.requestId, String(p.delta || '').length, '思考'); return; }
+  if (st.phase === 'ind') {
+    st.phase = 'think';
+    // 进入 think 就落 DOM（见 mountThinkLive 注释）：等帧会让整段思考期被长任务吞掉
+    if (st.sessionId === activeSessionId()) mountThinkLive(st);
+  }
+  noteArrival(st, 'think', (p.delta || '').length, performance.now()); // 节拍器的输入：源的节奏
+  st.thinkBuf += p.delta;
+  st.dirty = true;
+});
+window.api.onChunk((p) => {
+  const st = state.streamsById.get(p.requestId);
+  if (!st) { dropLateDelta(p.requestId, String(p.delta || '').length, '正文'); return; }
+  if (st.phase !== 'answer') {
+    st.phase = 'answer';
+    st.thinkShown = st.thinkBuf; // 思考阶段结束，剩余思考内容立即补全
+    // 阶段独占：离开 think 立刻撤块（进出成对，同一任务内也得成对，否则留下一个空思考块）
+    if (st.sessionId === activeSessionId()) unmountThinkLive(st);
+  }
+  noteArrival(st, 'answer', (p.delta || '').length, performance.now()); // 同上：正文那条路的到货登记
+  st.buf += p.delta;
+  st.dirty = true;
+});
+window.api.onDone((p) => finalizeStream(p, false));
+window.api.onError((p) => finalizeStream(p, true));
+window.api.onToolCall((p) => {
+  const st = state.streamsById.get(p.requestId);
+  if (!st) return;
+  // 源头归一：每项补 `decision: null`（未决）。三处「它在等你点」的判据都读这个字段，而**后台到达**的
+  // 这一次确认不走 renderToolConfirmBar（唯一做归一的地方）—— 只在那边归一，后台那条就永远停在
+  // undefined 上，三处判据集体装瞎（见 stillUndecided 注释）。
+  // 就地改、不另建副本：msg.tool_calls 与这里共用同一批对象引用，decision 才随下一笔 scheduleSave 落盘
+  // （审计口径：[A1] 请求侧 tool_calls 是 decision 的孤本，见 tools/tool-audit.js）。
+  st.toolCalls = p.toolCalls || [];
+  for (const tc of st.toolCalls) if (tc && tc.decision === undefined) tc.decision = null;
+  /* 轮间断开（CODEMAP 陷阱 84 的显示层一半）：一条消息 = 若干工具轮的正文首尾相连，
+     而模型的轮间前言与上一轮结尾之间**一个分隔符都没有** —— 真库实测出 `…insertion points.`
+     紧跟 `Technical work is done (…)`（`.T` 之间零空白，模型自己不会这么写，因为那是两轮）。
+     这里补一个空行：轮与轮在排版上断开，但**一个字都不删**（正文仍是这条消息的完整累积 ——
+     e2e 的 `allMd[last]` 与「复制全文」都按这个口径读，见 HANDOFF 的「一条消息 = 整轮」）。
+     只补在真有正文、且当前没有生效中的轮间空行时：连撞两轮的中间轮不会叠出连续空行；
+     工具轮本身没写正文（只发了 tool_calls）时 st.buf 为空，守卫直接跳过 —— 简单工具流一个字不变。 */
+  if (st.buf && !/\n\n$/.test(st.buf)) st.buf += '\n\n';
+  // 思考面板同理：48 轮的思考在一条消息里累加（截图那条 66426 字），轮与轮之间补空行便于折叠阅读。
+  // 同样只补空行、不删内容（reasoning 是证据链，见 HANDOFF；这里只让它可读）。
+  if (st.thinkBuf && !/\n\n$/.test(st.thinkBuf)) st.thinkBuf += '\n\n';
+  // 相位推进：工具调用到达 = 这一轮输出结束、界面进入「等你点」的第三相位。两件事都要做：
+  //   ① 思考收进折叠块（updateStreamingNode 的判据放宽成 phase !== 'think'）—— 只摘掉 live 块而不折，
+  //      那一整段思考会从屏上消失；
+  //   ② 'tool' 相位既不挂流式光标、也不挂「未完成·仍在接收」（光标只认 phase !== 'tool'；
+//      指示的判据自批次 33 起是 answer/think **两相**，'tool' 仍排除 —— 那是在等人点，不是等数据）。
+  //      那两条都是「还有数据要来」的暗示，而此刻是在**等人**：旧实现相位停在 'answer'，屏上于是留着一根
+  //      跳动的光标暗示「还在输出」—— 等人等成了等数据，这是本次事故第二个病（可见性）的根。
+  st.phase = 'tool';
+  st.thinkShown = st.thinkBuf; // 思考阶段结束：剩余思考内容立即补全（与 onChunk 里同一条）
+  // 节拍器的锚点也一起清掉（批次 26）：工具轮要等你点确认 + 真跑完，下一轮到货可能隔几十秒，
+  // 拿那个空档算「瞬时速率」会把估计砸到地板，之后整条流都吐得死慢（见 noteArrival 注释）。
+  st.arrTs = 0;
+  st.arrKind = '';
+  // 立刻补绘一次：tool 相位下 advanceStream 没有 pending 数据就不会调 updateStreamingNode，
+  // 光靠帧循环这里既折不了思考、也摘不掉那根光标。
+  if (st.sessionId === activeSessionId()) updateStreamingNode(st);
+  st.toolRun = null; // 新一轮确认开始：上一轮的执行进度到此为止（进度条随即由确认条接替）
+  st.redirectWarnings = p.redirectWarnings || {}; // 越界落点告警（主进程判定），确认条标红用
+  st.installWarnings = (p.installWarnings && typeof p.installWarnings === 'object') ? p.installWarnings : {}; // 安装闸（2026-12 安全批次）：主进程判定「包名/版本/来源」，确认条列字段 + 一次性豁免勾选
+  st.adhocWarnings = (p.adhocWarnings && typeof p.adhocWarnings === 'object') ? p.adhocWarnings : {}; // 即席脚本闸（安全批次第 3 步升格）：主进程判定（与执行闸门同一份判据），确认条警示 + 一次性豁免勾选
+  st.commandPaths = (p.commandPaths && typeof p.commandPaths === 'object') ? p.commandPaths : {}; // 命令里提到的越界绝对路径（run_command 边界三刀·第一刀，主进程判定，确认条提示用）
+  st.outsideCommandWarnings = (p.outsideCommandWarnings && typeof p.outsideCommandWarnings === 'object') ? p.outsideCommandWarnings : {}; // 第四刀（2026-12 审计立项）：红档/祖先档越界路径默认拒 + 一次性豁免（主进程判定，与审计同一把尺）
+  st.sensitiveReads = (p.sensitiveReads && typeof p.sensitiveReads === 'object') ? p.sensitiveReads : null; // 敏感只读（批次 31）：主进程按同一份表判定后下发（按 tool_call_id 索引）
+  st.scriptApprovals = (p.scriptApprovals && typeof p.scriptApprovals === 'object') ? p.scriptApprovals : null; // run_script 会话记忆（批③）：主进程按内容哈希判定「本会话批准过」后下发（按 tool_call_id 索引）
+  st.noWorkspace = !!p.noWorkspace; // 未设置工作目录：run_command/run_script 执行侧硬拒，确认条黄字预告（不逐条判越界，避免泛红噪音）
+  st.toolRound = p.round || 1; // 工具轮次可视化：确认条与卡片显示 n/上限
+  st.toolMaxRounds = p.maxRounds || 48; // 兜底值需与 chat-service.js MAX_TOOL_ROUNDS 一致
+  /* 工具轮记账（用量看板少计修复）：这一轮的 usage 随 tool-call 下发（chat-service 三处都带），
+     在这里累进流状态 —— 旧实现只有收尾 chat:done 那份进 msg.usage，前 N-1 轮全丢，
+     qwen-max 这类干工具活的主力模型在看板上只剩最后一轮的零头。
+     按 round 去重：主进程重推同一轮（确认条提交撞车）时不许双计；round 是 resumeChat 递增的，
+     同一条消息内单调。finalizeStream 收尾时把 st.usageRounds 合并进 msg.usage（含停止/出错：
+     已烧掉的 tokens 也是账）。 */
+  if (p.usage && p.usage.total_tokens != null) {
+    if (!st.usageRounds) st.usageRounds = {};
+    if (!st.usageRounds[st.toolRound]) st.usageRounds[st.toolRound] = p.usage;
+  }
+  // 落盘 tool_calls：否则工具轮在历史里是空 assistant 回合，下轮模型会困惑并复述。
+  // **累积、不是覆盖**（P1-5）：原来这里是 `msg.tool_calls = p.toolCalls`，每轮把上一轮冲掉，
+  // 库里只剩「最后一轮的想做 + 全部轮次的做了」——命令文本/路径/你批没批(decision) 丢了 96%，
+  // 「模型在这台电脑上干了什么」根本无法审计（真库实测 257 条调用 vs 6,613 条结果）。
+  // 代价已量过：参数文本只占工具结果的 1/144，累积后 store +7%、上下文预算 +18%，可接受。
+  // 去重按 tool_call_id：确认条提交与主进程重推若撞上同一轮，重复项既白占预算，
+  // 也会让 wire 端出现两条同 id 的 tool 消息（服务端按「每个 id 只能响应一次」拒收 → 400）。
+  const sess = state.sessions.find((x) => x.id === st.sessionId);
+  const msg = sess && sess.messages.find((m) => m.id === st.messageId);
+  if (msg) {
+    const seenIds = new Set((msg.tool_calls || []).map((c) => c && c.id).filter(Boolean));
+    const freshCalls = (p.toolCalls || []).filter((c) => c && c.id && !seenIds.has(c.id));
+    msg.tool_calls = (msg.tool_calls || []).concat(freshCalls);
+    msg.toolRound = st.toolRound;
+    msg.toolMax = st.toolMaxRounds;
+  }
+  scheduleSave(sess);
+  // 并行：只有该会话正在被看着才弹确认条；后台会话转为「待确认」标记 + 任务栏提醒
+  if (st.sessionId === activeSessionId()) {
+    disableInput(true); // 先锁；renderToolConfirmBar 全只读时会立即提交并释放
+    renderToolConfirmBarSafely(st); // 渲染路径异常不许静默停摆（解锁 + 报错上屏 + 提交收尾，实现见文件末尾）
+  } else {
+    renderSidebar();
+    flashAttention();
+  }
+});
+
+// 工具执行结果回传：随消息落盘，保证历史里 tool_calls 与结果成对
+window.api.onToolResults((p) => {
+  const st = state.streamsById.get(p.requestId);
+  // 流已收尾（停止/出错）时结果仍可能到达：按停止时登记的身份找回消息，
+  // 否则结果被丢弃 → 该会话历史留下悬空 tool_call_id → 之后每次发送都 400
+  const where = st || stoppedStreamInfo.get(p.requestId);
+  if (!where) return;
+  const sess = state.sessions.find((x) => x.id === where.sessionId);
+  const msg = sess && sess.messages.find((m) => m.id === where.messageId);
+  if (!msg || !Array.isArray(p.results) || !p.results.length) return;
+  msg.tool_results = (msg.tool_results || []).concat(p.results);
+  // 这一轮的执行到此为止：结果一到就撤进度条（紧跟着不是下一轮的确认条，就是收尾）
+  if (st) st.toolRun = null;
+  if (where.sessionId === activeSessionId()) clearToolRunUI();
+  scheduleSave(sess);
+});
+
+// 工具执行进度（批次 14）：主进程每开始跑一个调用就推一条（见 ipc.js 的 chat:tool-run）。
+// 这句原来写的是 chat:tool-respond —— 那是渲染层→主进程提交决策的 handle，方向正好相反，
+// 按注释去翻会翻到错的函数（2026-09-19 批次 15 顺手改）。
+// 为什么需要它：确认条一提交就撤、结果又只在最后一并回传，中间那整段时间界面上是**完全静默**的 ——
+// run_command 跑几分钟时，用户分不出「在跑」与「卡死」（与「等待首字」的跳动圆点同一条理由）。
+window.api.onToolRun((p) => {
+  const st = state.streamsById.get(p.requestId);
+  if (!st) return;
+  st.toolRun = p; // {index, total, name, approve}
+  if (st.sessionId === activeSessionId()) renderToolRunBar(st);
+});
+
+// 工具执行活体信号（2026-12「一半天不动」）：run_command / run_tests 收齐才回，长命令期间
+// chat:tool-run 只推过一次 —— 主进程每 2s 推一条 chat:tool-progress（秒数/字节数），这里并进
+// st.toolRun 再重画进度条。只认**当前正在执行的那一项**（index 对得上才收：上一条命令的
+// 迟到心跳不许污染下一条的显示）；只更新内存态不落盘（活体信号是瞬态，重启后无意义）。
+window.api.onToolProgress((p) => {
+  const st = state.streamsById.get(p.requestId);
+  if (!st || !st.toolRun || st.toolRun.index !== p.index) return;
+  st.toolRun.elapsedMs = p.elapsedMs;
+  st.toolRun.outBytes = p.outBytes;
+  st.toolRun.errBytes = p.errBytes;
+  if (st.sessionId === activeSessionId()) renderToolRunBar(st);
+});
+
+// 自动总结标题推送：侧栏与 nav-bar 同步替换；titleAuto=false（手动重命名过）的会话永久忽略
+// 例外：manual=true（会话菜单「总结标题」手动触发）无视 titleAuto，用户主动要的就给
+window.api.onSessionTitle((p) => {
+  const sess = state.sessions.find((s) => s.id === p.sessionId);
+  if (!sess || !p.title) return;
+  /* 标题请求的账（2026-12「用量和费用合计和官方界面的出入很大」）：自动/手动总结标题是一次
+     真实计费调用，主进程随 session:title 把 usage 递过来，记在会话级 titleUsage（不混进消息
+     列表——它不是一条对话消息）。手动「总结标题」可多次：**累加**而不是覆盖（每次都是真花的钱）。
+     store.getUsageStats 会把它聚进总账/按天/按会话/按模型。
+     ⚠ 记账在 titleAuto 闸**之前**：titleAuto=false 只是「标题不采用」，那次请求的钱已经花了——
+     闸后记账会把这笔真账静默丢掉（正是本次对不上的口径之一）。 */
+  if (p.usage && p.usage.total_tokens != null) {
+    const prev = sess.titleUsage;
+    sess.titleUsage = {
+      prompt_tokens: ((prev && prev.prompt_tokens) || 0) + (p.usage.prompt_tokens || 0),
+      completion_tokens: ((prev && prev.completion_tokens) || 0) + (p.usage.completion_tokens || 0),
+      total_tokens: ((prev && prev.total_tokens) || 0) + (p.usage.total_tokens || 0),
+      model: p.model || (prev && prev.model) || '',
+      providerId: p.providerId || (prev && prev.providerId) || '',
+      at: Date.now(),
+    };
+    scheduleSave(sess); // 标题不采用也要把账落盘（下面 titleAuto 闸可能直接 return）
+  }
+  if (sess.titleAuto === false && !p.manual) return;
+  sess.title = p.title;
+  renderSidebar();
+  updateNavTitle();
+  scheduleSave(sess);
+});
+
+/* 防误关 v3（2026-12，用户原话「那个提醒关闭窗口的ui也太无语了」）：确认框回到渲染层 ——
+   系统 MessageBox 与应用是两种视觉语言。主进程拦下点 × 后推 app:quit-ask，这里弹 #quit-dialog
+   （与设置窗同款几何）；「接管」立刻回报（取消主进程 800ms 回落系统框的定时器），
+   用户点按钮再回报决定。Escape/点遮罩 = 取消（dialog 的 cancel 事件 + 遮罩 click）。
+   默认焦点在「取消」：误触 × 之后再误触回车，两次误触不叠加成退出（与 v2 同纪律）。 */
+window.api.onQuitAsk(() => {
+  const d = $('#quit-dialog');
+  if (!d || d.open) return; // 已开着：不叠第二个（主进程 closeAskOpen 闸之外的第二道）
+  window.api.quitConfirm({ tookOver: true }); // 先接管：页面活着，别让系统框再弹出来
+  d.showModal();
+  $('#quit-cancel').focus(); // 默认焦点在取消
+});
+function closeQuitDialog(confirm) {
+  const d = $('#quit-dialog');
+  if (d && d.open) d.close();
+  /* 退出前递完待落盘队列（2026-12「关闭慢」配套）：防抖窗口里标脏的会话（savePendingMany）
+     此刻可能还没到点 —— 主进程 before-quit 的 flush 只补「主进程内存里已知的脏行」，
+     渲染层这边改了内存但还没递上去的那几条，不递就丢。逐条 saveNow(sess)（save-one 毫秒级），
+     再回报决定。取消路径不递（用户没要退出，防抖照常）。 */
+  if (confirm && savePendingMany.size) {
+    const list = [...savePendingMany.values()];
+    savePendingMany.clear();
+    for (const x of list) { try { saveNow(x); } catch { /* 单条失败不挡退出：主进程 flush 兜底 */ } }
+  }
+  window.api.quitConfirm({ confirm: !!confirm });
+}
+$('#quit-confirm').addEventListener('click', () => closeQuitDialog(true));
+$('#quit-cancel').addEventListener('click', () => closeQuitDialog(false));
+// Escape = 取消（不退出）；点遮罩空白处 = 取消。与设置窗「Escape 不关」不同 ——
+// 这里 Escape 的语义是「取消退出」，正是用户期望的安全方向。
+$('#quit-dialog').addEventListener('cancel', (e) => { e.preventDefault(); closeQuitDialog(false); });
+$('#quit-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeQuitDialog(false); });
+
+/* 工具执行进度条（renderToolRunBar / clearToolRunUI）+ 确认条一族（renderToolConfirmBar /
+   decideTool / submitToolDecisions）：2026-11-21 第十一刀起住在 tool-confirm.js，
+   经 globalThis 别名调用（批次 14「共 N 个」「拒了也占位次」、TDZ 事故原型等论证在那边）。 */
+
+// 撤销会话级信任（revokeEditTrust）：2026-11-21 第十一刀起住在 tool-confirm.js
+// （「只回退 byTrustRule 自动放行的、手点过的不动」论证在那边），经 globalThis 别名调用
+// （两个入口：确认条徽标 + 会话菜单 Sidebar.configure）。
+
+// 禁用/启用输入区；风车=停止，流式与工具确认期始终可点（否则转着却点不动=假死观感）
+function disableInput(disabled) {
+  const input = document.querySelector('#input');
+  const sendBtn = document.querySelector('#send-btn');
+  if (input) input.disabled = disabled;
+  if (sendBtn) sendBtn.disabled = disabled && !state.streaming;
+  syncComposerLine(); // 锁/解锁常与确认条挂摘同拍：线/框形态当场对账，不等下一次重渲染
+}
+
+/* ---------------- 吐字的节拍器（批次 26「用延迟换平滑」；2026-11-21 拆 app.js 第二刀） ----------------
+   实现（SMOOTH_PACE 参数表 / smoothRelease / noteArrival / stallText）整体搬进 smooth-pace.js
+   （UMD，同 ContextGuard 先例，index.html 里在 app.js 之前加载）—— 批次 26 的完整设计论证
+   （为什么不是「泵太慢」、R = clamp(max(源速率, 积压/deadlineSec), minRate, maxRate)、
+   用延迟换平滑的代价与离线模拟数据）随实现住在那个文件的头注释里，这里只留指针。
+   留在 app.js 的是**泵**：advanceStream / catchUpStream / tick / paintStallInd —— 它们碰
+   state.streams / DOM / rAF；泵调用模块，不另写一套节拍（看门狗补吐也走同一个 smoothRelease）。
+   别名形状照陷阱 93 三件套：函数挂 globalThis（vm 沙箱靠 ctx[fn] 取）、常量走顶层 const
+   （test-smooth-pace 用 runInContext 读词法绑定）。 */
+Object.assign(globalThis, {
+  smoothRelease: SmoothPace.smoothRelease,
+  noteArrival: SmoothPace.noteArrival,
+  stallText: SmoothPace.stallText,
+});
+const SMOOTH_PACE = SmoothPace.SMOOTH_PACE;
+
+// 单一 rAF 循环：只重渲染流式那条消息
+// 吐字：chunk 只进缓冲池 buf，由**节拍器**（上面 SMOOTH_PACE / smoothRelease）匀速释放到 shown。
+// 顺带记一笔：这几行注释原来写的是「约 900 字/秒」，而代码是 1200（思考）/ 1400（正文）——
+// 注释与代码各说各话；批次 26 起速率不再是常数（跟着源走），这句话也就一起改掉了。
+// 流式期间不做代码高亮（结束时统一上色），避免高亮重排造成的每 300ms 一次卡顿。
+// 等待首字期的活体指示：跳动圆点 + 走秒计时，证明软件在等而不是卡死
+function paintThinkingInd(st, sec) {
+  const wrap = st && document.querySelector(`[data-mid="${st.messageId}"]`);
+  if (!wrap) return;
+  let ind = wrap.querySelector('.thinking-ind');
+  if (!ind) {
+    ind = document.createElement('div');
+    ind.className = 'thinking-ind';
+    ind.innerHTML =
+      '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="thinking-label"></span>';
+    wrap.querySelector('.msg-bubble').prepend(ind);
+  }
+  const label = sec >= 30 ? '模型响应较慢，仍在等待' : sec >= 10 ? '深度思考中' : '正在思考';
+  ind.querySelector('.thinking-label').textContent = `${label} · ${sec}s`;
+}
+
+// 看门狗（confirmBarWatchdog）：2026-11-21 第十一刀起住在 tool-confirm.js
+// （「确认条只允许活在存在未决项期间、孤儿条每帧清除」论证在那边），经 globalThis 别名调用（tick 每帧）。
+
+// 并行 tick：所有会话的流同时推进。
+// 吐字缓冲（shown/thinkShown）对所有流都推进——这是纯字符串切片，成本极低；
+// 但 DOM 更新与滚动跟随只对「当前看着的那条」做，后台流切回来时内容已是最新，无需补渲染。
+function tick(ts) {
+  /* 泵的下一帧排在 finally 里，每条流再各包一层（2026-10-16）：
+     原来 `requestAnimationFrame(tick)` 是函数体**最后一行**，而 advanceStream 这条链（updateStreamingNode
+     → renderStreamingMarkdown → marked/DOMPurify）没有任何 try —— 那里抛一次，整个 rAF 链就断了，
+     从那一刻起**所有会话**的画面一起冻住（节点停在上一次画上去的那半句、小字停在建节点时的「未知」），
+     而数据层照常收尾、盘上照样完整。这正是「盘全屏短、重启就全」最省事的成因，所以这里必须堵死：
+     一次异常最多让「这一帧这一条流」少画一次，不许升级成全局停摆。 */
+  try {
+    confirmBarWatchdog();
+    if (state.streams.size) {
+      const actId = activeSessionId();
+      for (const st of state.streams.values()) {
+        try { advanceStream(st, ts, st.sessionId === actId); }
+        catch (e) { noteRenderError('advanceStream', e); }
+      }
+    }
+  } finally {
+    requestAnimationFrame(tick);
+  }
+}
+
+function advanceStream(st, ts, isActive) {
+  if (!st.startTs) st.startTs = ts;
+  if (st.phase === 'ind') {
+    const sec = Math.floor((ts - st.startTs) / 1000);
+    if (sec !== st.lastSec) {
+      st.lastSec = sec;
+      if (isActive) paintThinkingInd(st, sec);
+    }
+    return;
+  }
+  /* 帧间隔**按真实经过时间算，只在 deadlineSec（1s）处封顶** —— 这一步决定「屏上那半句话会不会挂住」。
+     旧口径是「帧间隔封顶在 50ms」：帧被限速到 1fps（被遮挡/隐藏的窗口，陷阱 75）时，
+     1 秒的真实时间被当成 50ms 花 ⇒ 每个真实秒最多吐 maxAnswer×0.05 ≈ 70 字，积压越滚越大；
+     屏上就是「最后半句话挂在那儿不动」——而光标是 CSS 动画、照旧闪，看着更像卡死。
+     批次 34 的看门狗本该兜住这一档，兜不住：它的判据是 `now - lastReleaseAt ≥ 800ms`，可**这些迟到的帧
+     自己每帧都吐一点、每帧都把 lastReleaseAt 推新** ⇒ 门限永远够不着（相位被自己的小释放刷掉），
+     「画面没跟上」用的又是同一个时钟 ⇒ 这一档既治不了也看不见（用户截图里正是：积压 > 0 却没那条提示）。
+     所以补救不能只靠外面那一层：`smoothRelease` 里的 `avail / SMOOTH_PACE.deadlineSec` 这条**契约**
+     （积压必须在 deadlineSec 秒内放完）必须拿真实时间兑现。封顶留在 deadlineSec 处而不是取消：
+     一帧最多补 1 秒的量，冻结再久也不会一次倒出几屏字。
+     实测（2026-10-16，真库快照 + 真渲染层，见 test/_probe-render.js）：流式逐帧绘制 1~3ms、
+     收尾那一跳 94~107ms、整会话冷重画 330ms ⇒ 屏上滞后不是「画不动」，是这里把时间算少了。 */
+  const dt = st.lastTs ? Math.min(SMOOTH_PACE.deadlineSec * 1000, Math.max(0, ts - st.lastTs)) : 16;
+  st.lastTs = ts;
+  const hasPending = st.dirty || st.shown.length < st.buf.length || st.thinkShown.length < st.thinkBuf.length;
+  if (hasPending) {
+    if (st.stallTs) { st.stallTs = 0; if (isActive) removeStallInd(); } // 数据恢复：撤掉"仍在接收"指示
+    st.dirty = false;
+    // 吐字节拍器（批次 26，见 SMOOTH_PACE）：两个方向各算各的速率、各留各的小数余额。
+    // 上一版是 `Math.max(2, round(dt/1000*1400))`，即「有多少立刻吐多少」——那才是「不流畅」的根。
+    const tRemain = st.thinkBuf.length - st.thinkShown.length;
+    let released = 0; // 这一帧真吐出去的字数（两路合计）—— 「画面还在动」的唯一判据（见 stallText）
+    if (tRemain > 0) {
+      const rel = smoothRelease(tRemain, st.thinkRate, dt, st.thinkAcc, SMOOTH_PACE.maxThink);
+      st.thinkAcc = rel.acc;
+      if (rel.n > 0) { st.thinkShown = st.thinkBuf.slice(0, st.thinkShown.length + rel.n); released += rel.n; }
+    }
+    const remaining = st.buf.length - st.shown.length;
+    if (remaining > 0) {
+      const rel = smoothRelease(remaining, st.ansRate, dt, st.ansAcc, SMOOTH_PACE.maxAnswer);
+      st.ansAcc = rel.acc;
+      if (rel.n > 0) { st.shown = st.buf.slice(0, st.shown.length + rel.n); released += rel.n; }
+    }
+    if (released > 0) {
+      st.lastReleaseAt = ts;
+      if (st.starveShown) { st.starveShown = false; if (isActive) clearStallIndFor(st); } // 画面恢复：撤掉「没跟上」
+    }
+    if (isActive) {
+      updateStreamingNode(st);
+      maybeScroll(false); // 流式跟随：指数趋近底部，不走缓动动画
+      /* 渲染侧饥饿（2026-09-24）：**有积压、但已经 ≥2s 一个字都没吐出去** —— 这就是「数据在到、
+         画面没跟上」的形状（rAF 被限流/停帧；光标是 CSS 动画，照旧在闪，所以它最容易被误读成
+         「服务商卡了」）。旧实现这里什么都不挂：hasPending 为真就永远进不了下面的静默分支，
+         于是两种成因在屏上**一模一样**（都只是一个不动的光标 + 冻住的字数）。
+         判据落在这里而不是相位上：它与「阶段独占」不冲突（饿了才挂），且思考期同样生效。 */
+      const backlog = (st.buf.length - st.shown.length) + (st.thinkBuf.length - st.thinkShown.length);
+      const starved = st.lastReleaseAt ? Math.floor((ts - st.lastReleaseAt) / 1000) : 0;
+      if (backlog > 0 && st.lastReleaseAt && starved >= 2) { st.starveShown = true; paintStallInd(st, starved, true); }
+      else if (st.starveShown) { st.starveShown = false; clearStallIndFor(st); }
+    }
+  } else if (isActive && (st.phase === 'answer' || st.phase === 'think')) {
+    // 无新字（积压已吐空）＝ 等的是服务商：静默超 2s 挂「未完成 · 仍在接收」，防止把卡顿误认为输出完毕。
+    /* ⚠ 判据从「只认 answer」放开到 think（批次 33，2026-09-24）：
+       旧理由写的是「阶段独占：思考期屏上已经有思考文字这一种活信号，别叠第二种」。那条理由的**前提**是
+       「活信号真的在动」—— 而用户实测的现场恰恰是它不动了：思考期服务商停发，屏上只剩一块不动的思考文字
+       加一个闪动的光标（光标是 CSS 动画，与数据无关），用户读完只有一个结论：「卡死了，等很久没反应」。
+       所以思考期现在也挂这条 —— 'tool' 相位仍然不挂：那条是「等你点确认」，不是等数据
+       （与 paintStallInd 里「三点接管、光标让位」同一条规矩：屏上不许同时有两种活信号）。 */
+    if (!st.stallTs) st.stallTs = ts;
+    const quiet = Math.floor((ts - st.stallTs) / 1000);
+    if (quiet >= 2) paintStallInd(st, quiet, false);
+  }
+}
+
+/* 静默/饥饿的判词 stallText：纯函数，2026-11-21 起住在 smooth-pace.js（三档互斥的判词设计与
+   「前缀不许改」的纪律注释都在那边；单测 test-idle [D] 直接 require 那个模块取真身）。
+   这里经 globalThis 别名调用（见上方节拍器段的 Object.assign）。 */
+
+// 静默期指示：与等待圆点同形但文案明确说"未完成"；确认条在场时不显示（那是等点击不是等数据）
+function paintStallInd(st, sec, starved) {
+  if (!st || document.querySelector('.tool-confirm-bar')) return;
+  const wrap = document.querySelector(`[data-mid="${st.messageId}"]`);
+  if (!wrap) return;
+  let ind = wrap.querySelector('.stall-ind');
+  if (!ind) {
+    ind = document.createElement('div');
+    ind.className = 'thinking-ind stall-ind';
+    ind.innerHTML =
+      '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="thinking-label"></span>';
+    wrap.querySelector('.msg-bubble').appendChild(ind);
+  }
+  wrap.querySelectorAll('.stream-cursor').forEach((c) => c.remove()); // 三点接管：光标让位，屏上只留一种活信号
+  const backlog = (st.buf.length - st.shown.length) + (st.thinkBuf.length - st.thinkShown.length);
+  ind.querySelector('.thinking-label').textContent = stallText(st.phase, sec, backlog, !!starved, st.dogLateSec || 0);
+}
+
+/* ---------------- 渲染看门狗（批次 34）：rAF 停/限速时，屏上不该只剩一个闪动的光标 ----------------
+   两条成因、屏上一模一样：① Chromium 把「被遮挡/隐藏」窗口的 rAF 压到 ~1fps 甚至**暂停**；
+   ② **主线程被长任务占住**（这一条连定时器也会迟到）。而节拍器是**按帧放字**的，且 advanceStream 里
+   dt 被 `Math.min(50, …)` 封顶 ⇒ 真帧间隔 1000ms 时它以为只过了 50ms ⇒ 每个真实秒最多吐
+   `maxAnswer×0.05 ≈ 70 字`；源比这快时积压只会越长 —— 用户看到的就是「卡死」。
+   为什么必须另起一层：饥饿判据原先写在 rAF 帧里 ⇒ 帧停了它**自己也不跑**，于是这一档既看不见、也治不了。
+   这一层不依赖 rAF：每 RENDER_DOG_MS 跑一次，① 发现「距上次吐字 ≥800ms 且手里有积压」就按**真实经过
+   时间**把该吐的补上（走同一个 smoothRelease，不另写一套节拍）；② 顺手量本次定时器**迟到**了多少 ——
+   迟到 ≥1s 就是「主线程被占住」的指纹（rAF 限速不会让定时器迟到），写进 st.dogLateSec 由屏上说出来。 */
+const RENDER_DOG_MS = 500;
+let renderDogAt = 0;
+function catchUpStream(st, dtMs) {
+  const tRemain = st.thinkBuf.length - st.thinkShown.length;
+  if (tRemain > 0) {
+    const rel = smoothRelease(tRemain, st.thinkRate, dtMs, st.thinkAcc, SMOOTH_PACE.maxThink);
+    st.thinkAcc = rel.acc;
+    if (rel.n > 0) st.thinkShown = st.thinkBuf.slice(0, st.thinkShown.length + rel.n);
+  }
+  const remaining = st.buf.length - st.shown.length;
+  if (remaining > 0) {
+    const rel = smoothRelease(remaining, st.ansRate, dtMs, st.ansAcc, SMOOTH_PACE.maxAnswer);
+    st.ansAcc = rel.acc;
+    if (rel.n > 0) st.shown = st.buf.slice(0, st.shown.length + rel.n);
+  }
+  st.lastReleaseAt = performance.now(); // 账要记在真实时刻上（不看帧有没有来）
+}
+function renderDog() {
+  const now = performance.now();
+  const lateMs = renderDogAt ? Math.max(0, now - renderDogAt - RENDER_DOG_MS) : 0; // 定时器迟到量
+  renderDogAt = now;
+  /* 这一层自己必须绝不外抛：它是「rAF 停了」的唯一兜底，它再抛出去，屏上就真只剩一个闪动的光标了
+     （而光标是 CSS 动画，与数据无关 —— 正是最容易被误读成「服务商卡了」的那一幕）。 */
+  try { if (state.streams.size) renderDogStreams(now, lateMs); }
+  catch (e) { noteRenderError('renderDogStreams', e); }
+  // 「屏上比数据短」自检：不依赖 rAF，所以帧停了它照样能发现、照样能就地补上（含已收尾的消息）
+  try { paintLagSweep(now); } catch (e) { noteRenderError('paintLagSweep', e); }
+}
+
+function renderDogStreams(now, lateMs) {
+  const actId = activeSessionId();
+  for (const st of state.streams.values()) {
+    if (st.phase === 'ind') continue; // 等待首字那一段由 paintThinkingInd 走秒，别叠第二种信号
+    const backlog = (st.buf.length - st.shown.length) + (st.thinkBuf.length - st.thinkShown.length);
+    if (!backlog) continue;
+    const since = st.lastReleaseAt ? now - st.lastReleaseAt : 0;
+    if (since < 800) continue; // 帧在跑：正常路径归 advanceStream，别插手
+    catchUpStream(st, since);  // 帧停了：按真实经过时间把该吐的补上（这是「卡死」的正解）
+    /* 补完再量一次积压（批次 46）：**补上了就不该挂「画面没跟上」** —— 它已经跟上了。
+       旧实现按补前的 backlog 无条件 paint，而 paintStallInd 内部用的是补后的数据（backlog=0），
+       于是判词落到兜底那一档「服务商已 Ns 没给新内容」—— 一句**当场就是假的**话（数据刚到过），
+       而且它正是切回会话那一帧最容易画出来的东西（那时 lastReleaseAt 往往已经很旧）。
+       注意**重绘与滚动不能跟着这个条件走**：补绘成功后 st.shown 已经变长，不重绘就是「数据补进内存、
+       屏上还是旧的」—— 正是陷阱 42 那条「盘全屏短」的形状。判词只影响那行小字。 */
+    const stillBacklog = (st.buf.length - st.shown.length) + (st.thinkBuf.length - st.thinkShown.length);
+    if (st.sessionId === actId) {
+      st.dogLateSec = lateMs >= 1000 ? Math.round(lateMs / 1000) : 0;
+      try { updateStreamingNode(st); } catch (e) { noteRenderError('renderDog.updateStreamingNode', e); }
+      maybeScroll(false);
+      if (stillBacklog > 0) {
+        /* 还剩积压（smoothRelease 按速率没吐完）才算「没跟上」；`starveShown` 必须一起置上 ——
+           advanceStream 里撤这块牌的**两处**都以它为条件，只画不置就是「牌挂着没人撤」（旧写法就是这样）。 */
+        st.starveShown = true;
+        paintStallInd(st, Math.round(since / 1000), true);
+      } else if (st.starveShown) {
+        st.starveShown = false;
+        clearStallIndFor(st);
+      }
+    }
+  }
+}
+
+/* ---------------- 「屏上比数据短」自检 · 自愈 · 留痕（2026-10-16） ----------------
+   事故形状（用户第四次截到，四次同一个形状）：屏上停在半句话上 + 小字「未知」，而盘上那条消息是
+   完整的 2740 字、模型已盖章（deepseek-flash）。三件事钉在一起只剩一种解释：**这条消息的节点自收尾
+   之后再也没有被重画过** —— 「未知」只会出现在收尾之前建出来的节点上（model 是收尾才盖章的：
+   app.js 的 `msg.model = srvModel`），而收尾时的重画原先只有 `if (wasActive)` 一支。
+   成因这一轮没能复现（前缀模糊测试：3546 个前缀、31 个块、所有半截块，一次都没抛；收尾那一跳在探针里
+   是好的），所以这里不猜成因，改成一**判据 + 自愈**：
+     · 每条消息的正文块自己记「画上去多少字」（`.md` 的 dataset.paintedLen，由两条渲染路径写）；
+     · 每 RENDER_DOG_MS（500ms，**不依赖 rAF** —— 帧停了它照样跑）与「应该有多少字」比一次：
+       流式期间 = st.shown.length，收尾之后 = msg.content.length；
+     · 短了且**持续** ≥PAINT_LAG_MIN_MS → 就地重画（流式清 memo 重画；已收尾走 repaintFinishedMessage），
+       再持续 → 整条 renderMessages()；每一步都发一笔到主进程写进运行日志（PAINT_LAG 行）。
+   为什么值得单立一层：这类「数据全、屏短」以前只有一条修复路 —— 切走再切回来，或者重启。 */
+const PAINT_LAG_MIN_MS = 1000;      // 滞后多久才算真滞后（正常追字每帧都在涨，必须有时长门槛）
+const PAINT_LAG_MAX_PER_SWEEP = 3;  // 一轮最多补几条（防雪崩）
+const PAINT_LAG_NOTE_MS = 30000;    // 同一处留痕节流（别把日志刷爆）
+const paintLagSince = new Map();    // id → 首次发现「屏上短」的时刻
+const paintLagNotedAt = new Map();  // id → 上次留痕时刻
+const leakedNoted = new Set();      // id → 已为「收尾跑过但流状态残留」留过一笔（每条只报一次）
+
+/* 纯函数判据（单测直接喂用例，见 test/test-idle.js [N]）：
+     domLen     —— 这条消息正文块里**已经画上去**的字数
+     dataLen    —— **应该**画上去的字数（流式 = st.shown.length；已收尾 = msg.content.length）
+     staleSince —— 首次发现 domLen < dataLen 的时刻（0/undefined = 这一轮才第一次发现）
+   第一轮只记时刻、不动作：正常追字（每帧都在涨）也会瞬时满足 domLen < dataLen，
+   **只有持续短下去才是「没跟上」** —— 这个时长门槛是这一层的防误报主力。 */
+function paintLagStale(domLen, dataLen, staleSince, now, minStaleMs) {
+  if (!Number.isFinite(domLen) || !Number.isFinite(dataLen)) return false; // 没记账的节点：宁可不动作
+  if (dataLen <= 0) return false;      // 空消息（纯工具轮 / 刚落地的空气泡）不算滞后
+  if (domLen >= dataLen) return false; // 画够了
+  if (!staleSince) return false;       // 第一次发现：只记时刻，下一轮才算
+  return (now - staleSince) >= (minStaleMs || 1000);
+}
+
+/* 留痕节流判据（纯函数，单测见 test/test-idle.js [N]）。
+   为什么单立：写成 `now - (上次 || 0) < 窗` 是错的 —— performance.now() 在刚启动的几十秒里
+   **本来就小于节流窗**（实测 5000 < 30000），那样「开机后头一笔」会被整个吞掉，而这恰恰是最该留下的
+   那一笔（用户开机 → 第一条回答就冻住，正是本类事故的形状）。判据只看「有没有上一笔」。 */
+function noteDue(lastAt, now, minMs) {
+  if (!lastAt) return true;
+  return (now - lastAt) >= (minMs || 0);
+}
+
+function notePaintLag(key, kind, domLen, dataLen, action) {
+  const now = performance.now();
+  if (!noteDue(paintLagNotedAt.get(key), now, PAINT_LAG_NOTE_MS)) return;
+  paintLagNotedAt.set(key, now);
+  const detail = kind + ' dom=' + domLen + ' data=' + dataLen + ' gap=' + (dataLen - domLen) + ' → ' + action;
+  try { console.warn('[paint] 屏上比数据短：' + detail); } catch { /* 取证不许反过来打断渲染 */ }
+  try { if (window.api && window.api.note) window.api.note('PAINT_LAG', detail); } catch { /* 同上 */ }
+}
+
+/* 渲染路径抛异常也要留痕 + 记在 window.__renderErrors 里（探针与 e2e 直接读）。
+   为什么必须留痕：这些异常以前只进 DevTools 控制台，而用户看不到控制台 ⇒ 屏上只剩「卡住」这一个信息。 */
+function noteRenderError(where, e) {
+  const msg = (e && e.message) ? e.message : String(e || '');
+  const stack = String((e && e.stack) || '').split('\n').slice(0, 3).join(' | ').slice(0, 300);
+  try { console.error('[render] ' + where + ' 抛出：' + msg); } catch { /* 同上 */ }
+  try {
+    const ring = (window.__renderErrors = window.__renderErrors || []);
+    ring.push({ at: Date.now(), where, msg: msg.slice(0, 200), stack });
+    if (ring.length > 40) ring.shift();
+  } catch { /* 同上 */ }
+  try {
+    if (window.api && window.api.note) {
+      window.api.note('RENDER_ERROR', where + ' :: ' + msg.slice(0, 160) + ' :: ' + stack);
+    }
+  } catch { /* 同上 */ }
+}
+
+/* 自检层的「数据应该有多少字」（纯函数，单测见 test/test-idle.js [O]）。
+   为什么要单立一道判据而不是随手 `st ? st.shown.length : msg.content.length`：
+   `msg.model` 只在 finalizeStream 里盖章，盖了章就说明**收尾跑过**。如果收尾在 removeStream 之前抛
+   （或中途 return），这条 id 会一直留在 state.streams 里 ⇒ 自检层永远拿 st.shown 当「数据」，
+   而 st.shown 和屏上画的本来就是同一份 ⇒ 自我印证，永远判不出滞后 ⇒ 除 Ctrl+R 没有出路。
+   这正是「每次都要按 Ctrl+R」唯一可能被代码解释的路径，所以这里堵死：盖了章就只认 msg.content。
+   不变量的另一半在 beginStream：重试/续写复用同一条消息 id，开新轮前**销旧章** —— 否则新一轮的
+   活流会被这里误判成「收尾跑过但流残留」（2026-12-04 三次 e2e 真跑的 STREAM_LEAK 即此，非泄漏）。 */
+function sweepDataLen(msg, st) {
+  if (msg && String(msg.model || '').length) return String(msg.content || '').length; // 已盖章：数据说了算
+  if (st) return st.shown.length;                                                     // 还在流：屏该跟着它涨
+  if (msg && msg.role === 'assistant') return String(msg.content || '').length;       // 收尾但无章（synthetic）：也比
+  return null;
+}
+
+/* 自检主体：只看**当前会话已经渲染出来的**那些消息（一次 querySelectorAll，不逐条查属性选择器）。 */
+function paintLagSweep(now) {
+  /* 窗口不可见时**只放掉流式那一条**（不整层 return）。
+     原先第一行是 `if (document.visibilityState !== 'visible') return;`，理由是「被遮挡/最小化时 rAF 被限速、
+     画面本来就该滞后（陷阱 75 的正常形状）」—— 这条对**正在流的那条**成立（它每次可见都会补绘）。
+     但**已经收尾的消息**不一样：没有下一帧会来纠正它，账就那么歪着，用户切回来看到的还是半句 + 未知。
+     实测（test/_probe-half2.js A 段）：把窗口置为 hidden、节点退回 2200/2740，6 秒内一动不动；
+     同一份数据在可见窗口里 517ms 就被修好（C 段）。长工具轮跑着、窗口在后面，正是这台机器最常见的形状。 */
+  const hidden = document.visibilityState !== 'visible';
+  const sess = activeSession();
+  if (!sess || !sess.messages.length) return;
+  const wraps = document.querySelectorAll('#messages .msg-wrap[data-mid]');
+  if (!wraps.length) return;
+  /* 先摘重复节点：同一条消息在屏上出现两次时，下面所有按 `[data-mid=…]` 的定位（本层、
+     repaintFinishedMessage、继续生成按钮、工具确认条）都只看见**第一个**，第二个谁也修不到 ——
+     真机 2026-10-18 17:13：2401 字的回答整段显示两遍、第二遍尾部缺字（盘上只有一份）。 */
+  const byMid = new Map();
+  for (const w of wraps) {
+    const id = w.dataset.mid;
+    if (!byMid.has(id)) byMid.set(id, []);
+    byMid.get(id).push(w);
+  }
+  for (const [id, list] of byMid) {
+    if (list.length < 2) continue;
+    // 留画得最多的那份（多的那份才是收尾后重建的）；一样多就留最后一个（新插的通常在后面）
+    let keep = list[list.length - 1];
+    let keepLen = -1;
+    for (const w of list) {
+      const m = w.querySelector('.md');
+      const n = m ? Number(m.dataset.paintedLen) : NaN;
+      const v = Number.isFinite(n) ? n : -1;
+      if (v > keepLen) { keepLen = v; keep = w; }
+    }
+    for (const w of list) if (w !== keep) w.remove();
+    noteDupWrap('同一条消息重复渲染', 'data-mid=' + String(id).slice(0, 8) + ' × ' + list.length +
+      ' → 保留画了 ' + (keepLen >= 0 ? keepLen + ' 字' : '（未记账）') + ' 的那份，其余已摘');
+  }
+  const byId = new Map();
+  for (const m of sess.messages) byId.set(m.id, m);
+  const live = new Set();
+  for (const s of state.streams.values()) if (s.messageId) live.add(s.messageId);
+  let fixed = 0;
+  for (const wrap of wraps) {
+    if (fixed >= PAINT_LAG_MAX_PER_SWEEP) break;
+    const id = wrap.dataset.mid;
+    const md = wrap.querySelector('.md');
+    if (!md) continue;                       // 用户消息 / 没有正文块的消息：不归这一层管
+    const domLen = Number(md.dataset.paintedLen);
+    if (!Number.isFinite(domLen)) continue;  // 没记账：不猜、不碰
+    const msg = byId.get(id);
+    const key = 'm:' + id;
+    let st = null;
+    if (live.has(id)) {
+      if (hidden) continue; // 流式那条在不可见窗口里跳过：rAF 被限速是正常形状，可见时会补绘
+      for (const s of state.streams.values()) if (s.messageId === id) { st = s; break; }
+    }
+    // 残留流状态：盖了章却还在 state.streams 里（收尾跑过、removeStream 没跑到）。
+    // 这时把 st 丢掉，让屏按 msg.content 对齐 —— 否则自检层拿 st.shown 自我印证，永远看不见这条歪账。
+    if (st && msg && String(msg.model || '').length) {
+      st = null;
+      if (!leakedNoted.has(id)) {
+        leakedNoted.add(id);
+        try { if (window.api && window.api.note) window.api.note('STREAM_LEAK', 'finalize 跑过但流状态残留 id=' + id.slice(0, 8)); } catch { /* 留痕不许打断渲染 */ }
+      }
+    }
+    const dataLen = sweepDataLen(msg, st);
+    if (dataLen === null) continue;
+    if (!paintLagStale(domLen, dataLen, paintLagSince.get(key), now, PAINT_LAG_MIN_MS)) {
+      if (domLen >= dataLen || dataLen <= 0) paintLagSince.delete(key); // 追上了 / 是本就不该画的：清账
+      else if (!paintLagSince.has(key)) paintLagSince.set(key, now);    // 第一次发现：只记时刻
+      continue;
+    }
+    // 真滞后：先就地重画。流式那一侧必须清 liveText —— renderStreamingMarkdown 拿它当尾段缓存键，
+    // 不清的话「同一段文字」会命中缓存被整段跳过（switchSession 的补绘踩过同一个坑）。
+    if (st) {
+      st.liveText = null;
+      try { updateStreamingNode(st); } catch (e) { noteRenderError('paintLagSweep.updateStreamingNode', e); }
+    } else if (msg) {
+      try { repaintFinishedMessage(sess, msg); } catch (e) { noteRenderError('paintLagSweep.repaintFinishedMessage', e); }
+    }
+    // 就地重画有没有真的补上？（节点可能刚被整个换掉，所以重新从文档里取）
+    const node2 = document.querySelector(`#messages .msg-wrap[data-mid="${id}"] .md`);
+    const domAfter = node2 ? Number(node2.dataset.paintedLen) : NaN;
+    const since0 = paintLagSince.get(key) || now;
+    if (Number.isFinite(domAfter) && domAfter >= dataLen) {
+      paintLagSince.delete(key);
+      notePaintLag(key, st ? 'streaming' : 'finished', domLen, dataLen, 'repaint-ok');
+    } else if (now - since0 >= PAINT_LAG_MIN_MS * 3) {
+      // 就地重画都补不上：整条重渲染（重锤，最后手段），并重新计时
+      paintLagSince.set(key, now);
+      try { renderMessages(); } catch (e) { noteRenderError('paintLagSweep.renderMessages', e); }
+      notePaintLag(key, st ? 'streaming' : 'finished', domLen, dataLen, 'rebuild');
+    } else {
+      notePaintLag(key, st ? 'streaming' : 'finished', domLen, dataLen, 'repaint');
+    }
+    fixed++;
+  }
+}
+
+/* 渲染层的任何未捕获异常都要留痕（含 promise 拒绝）：这是被冻住的屏最缺的那条线索。 */
+try {
+  window.addEventListener('error', (e) => noteRenderError('window.error', (e && (e.error || e.message)) || e));
+  window.addEventListener('unhandledrejection', (e) => noteRenderError('unhandledrejection', e && e.reason));
+} catch { /* 环境不支持就算了，别让取证代码自己把启动搞挂 */ }
+
+/* 窗口重新可见的那一下就把账对齐：不等下一跳 500ms，更不等用户「切走再切回」——
+   那一招实测无效（缓存会把陈旧节点原样搬回去，见 takeOrBuild 的 nodePaintsShort）。 */
+try {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    try { paintLagSweep(performance.now()); } catch (e) { noteRenderError('visibilitychange', e); }
+  });
+} catch { /* 同上 */ }
+
+/* ---------------- 从磁盘回拽当前会话：把「Ctrl+R」自动化 ----------------
+   为什么必须另起一层：上面的 paintLagSweep 比的是「屏上 vs **渲染层内存里**的 msg」。如果内存本身就旧
+   （收尾那条 done 没到手 / 分片丢在后台节流里 / 收尾那跳恰好抛了），两边一起旧 ⇒ 自检判不出差异 ⇒
+   屏上永远是半句 + 未知，除 Ctrl+R 没有任何出路。真库现场（10-18 16:53，8f3d0d9c…）：
+   盘上 2478 字 + deepseek-flash，屏上 2002 字 + 「未知」，Ctrl+R 后立刻变全 —— 正是这一种。
+   所以这一层的判据**完全不看流、不看事件**，只问主进程要一份摘要（每条 id + 字数 + 章），
+   对不上才把这条会话整条拉回来，并留一笔 RECONCILE。
+   代价纪律：摘要几百字节、5 秒一次；只有真不一致才搬整条会话（一次），并只重画当前这一屏。 */
+const RECONCILE_MS = 5000;
+let reconcileBusy = false;
+
+/* 纯函数（单测 test/test-idle.js [P]）：渲染层内存 vs 盘上摘要，要不要回拽？
+   只认「盘上更全」这一个方向 —— 内存更长是流式中的正常形状（盘上落盘可能滞后），不许拿它覆盖。 */
+function needsReconcile(memMsgs, diskMsgs) {
+  if (!Array.isArray(diskMsgs) || !diskMsgs.length) return false;
+  const mem = new Map();
+  for (const m of memMsgs || []) if (m && m.id) mem.set(m.id, m);
+  for (const d of diskMsgs) {
+    if (!d || !d.id) continue;
+    const x = mem.get(d.id);
+    if (!x) return true;                                    // 盘上多一条：渲染层压根没收到
+    const len = String(x.content || '').length;
+    if (Number(d.len) > len) return true;                    // 盘上更长：屏上一定停在半句
+    if (d.model && String(x.model || '') !== String(d.model)) return true; // 章没盖上（「未知」）
+  }
+  return false;
+}
+
+async function reconcileVisible() {
+  if (reconcileBusy) return;
+  if (state.draft) return;                       // 草稿还没落盘：盘上没有它，没得对
+  const id = state.activeId;
+  if (!id) return;
+  if (state.streams.has(id)) return;             // 还在流：屏故意落后，别跟节拍器抢
+  const sess = state.sessions.find((s) => s && s.id === id);
+  if (!sess || !window.api || !window.api.sessionDigest) return;
+  if (sess.loaded === false) return; // 阶段③：摘要行的 [] 是占位不是「盘上比内存新」，别拿它去对账（ensureLoaded 负责取正文）
+  reconcileBusy = true;
+  try {
+    const d = await window.api.sessionDigest(id);
+    if (!d || !d.ok || !Array.isArray(d.messages)) return;
+    if (!needsReconcile(sess.messages || [], d.messages)) return;
+    const r = await window.api.sessionLoad(id);
+    if (!r || !r.ok || !r.session || !Array.isArray(r.session.messages)) return;
+    const memLen = (sess.messages || []).reduce((a, m) => a + String((m && m.content) || '').length, 0);
+    // 原地替换（保持这个对象在 state.sessions 里的身份：侧栏、流状态都指着它）
+    sess.messages = r.session.messages;
+    sess.updatedAt = r.session.updatedAt || sess.updatedAt;
+    sess.title = r.session.title || sess.title;
+    const diskLen = sess.messages.reduce((a, m) => a + String((m && m.content) || '').length, 0);
+    // 只在它正显示时重画（后台会话只把数据换掉，等用户切过去自然就是新的）
+    const showing = (state.draft ? state.draft.id : state.activeId) === id;
+    if (showing) {
+      try { renderMessages(); } catch (e) { noteRenderError('reconcileVisible.renderMessages', e); }
+    }
+    try {
+      if (window.api && window.api.note) {
+        window.api.note('RECONCILE', '会话 ' + id.slice(0, 8) + ' 内存 ' + memLen + ' 字 → 盘上 ' + diskLen +
+          ' 字（' + sess.messages.length + ' 条）' + (showing ? ' 已重画' : ' 仅换数据'));
+      }
+    } catch { /* 留痕不许打断 */ }
+  } catch (e) {
+    noteRenderError('reconcileVisible', e);
+  } finally {
+    reconcileBusy = false;
+  }
+}
+
+try { window.addEventListener('focus', () => { reconcileVisible(); }); } catch { /* 同上 */ }
+
+/* 只清**这一条流**的指示。removeStallInd() 是全局的（querySelectorAll('.stall-ind')）——多会话并流时
+   会把别人那格的也抹掉；「饥饿恢复」是每秒都可能发生的常规路径，不能借它动全局。 */
+function clearStallIndFor(st) {
+  if (!st) return;
+  const wrap = document.querySelector(`[data-mid="${st.messageId}"]`);
+  const ind = wrap && wrap.querySelector('.stall-ind');
+  if (ind) ind.remove();
+}
+
+function removeStallInd() {
+  document.querySelectorAll('.stall-ind').forEach((el) => el.remove());
+}
+
+/* ---------------- 输入区 ---------------- */
+
+function autoResize() {
+  const el = $('#input');
+  el.style.height = 'auto';
+  // 2026-12「无感」：空内容时**不写内联 height**（留 ''）—— 自然高 37.5 与收起态复位后的值同参，
+  // 开合零位移。旧版把 scrollHeight 取整成 38 写进去，比自然高多 0.5px，点开那一下整条长 0.5（探针实锤）。
+  el.style.height = el.value ? Math.min(el.scrollHeight, 200) + 'px' : '';
+  updateSendState();
+}
+
+/* 附件预览与三条来路（renderAttachRow / maxImageBytes / onPasteImage / attachImage）：
+   2026-11-21 第十刀起住在 composer.js（「✕ 按对象删不按下标删」「上限由主进程下发」
+   「putAttachment 并进 addFiles 的三个动机」论证在那边头注释），经 globalThis 别名调用。 */
+
+/* ---------------- 主题 ---------------- */
+
+// 主题**模式**：'light' | 'dark' | 'system'（跟随系统）。注意「模式」与「实际生效的深浅」是两件事：
+// system 得去问系统。渲染层用 matchMedia 问；主进程按同一个模式设 nativeTheme.themeSource ——
+// 那是 Windows **窗体标题栏**深浅的唯一开关（只改页面 CSS 的话，深色界面会顶一条白色标题栏）。
+const THEME_MODES = ['light', 'dark', 'system'];
+
+function systemPrefersDark() {
+  try { return window.matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; }
+}
+
+// 模式 → 实际生效的深浅
+function resolvedTheme(mode) {
+  if (mode === 'dark' || mode === 'light') return mode;
+  return systemPrefersDark() ? 'dark' : 'light';
+}
+
+// 把模式落到界面：页面 dataset（CSS 看它）/ 高亮主题 / 侧栏图标 / 同步设置里的分段控件 /
+// 把模式告诉主进程（窗体标题栏）。**纯展示**：不写 state.settings，落盘由调用点决定
+// （点侧栏钮会存盘；boot 只读）。老 preload 没有 setThemeSource 也不能因此抛错。
+function applyTheme(mode) {
+  const m = THEME_MODES.indexOf(mode) >= 0 ? mode : 'system';
+  const eff = resolvedTheme(m);
+  /* 主题真的变了才挂「一瞬到位」窗口（2026-12，用户实锤「黑切白，思考过程那几个字会跳动、不丝滑」）：
+     带 color 过渡的控件（summary/会话标题…）比瞬变的正文/底色慢 120ms 到位，错拍读成「闪/跳」。
+     挂 .theme-switching 把这一窗口内的过渡/动画钉到 0.01ms（styles.css），两帧后摘掉 ——
+     第一帧让新主题色以 ~0 时长落位，第二帧摘类，之后的悬停/展开动效原样。
+     同值重入（boot 回写 / 系统事件没变档）不挂：不产生无谓的全局样式重算。 */
+  const root = document.documentElement;
+  const changed = root.dataset.theme !== eff;
+  if (changed) root.classList.add('theme-switching');
+  root.dataset.theme = eff;
+  if (changed) {
+    /* 强制一次同步样式/布局重算：0.01ms 过渡在**本帧内**走到终值。
+       不这么做的话，摘类若赶在首次重算前发生，浏览器只看到「旧值→新值、过渡 120ms」，
+       错拍原样复发（探针实测：双 rAF 摘类版 bodyColor 第一帧仍是旧值）。 */
+    void root.offsetHeight;
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
+  }
+  $('#hljs-dark').disabled = eff !== 'dark';
+  $('#hljs-light').disabled = eff !== 'light';
+  const btn = $('#theme-toggle');
+  if (btn) {
+    // ◐ = 跟随系统（半明半暗），☀/☾ 与原来一致；一档轮换比两个开关少一次「我这是哪一档」的心算
+    btn.textContent = m === 'system' ? '◐' : m === 'dark' ? '☾' : '☀';
+    btn.setAttribute('aria-label', m === 'system' ? '主题：跟随系统（点击切到浅色）'
+      : m === 'dark' ? '主题：深色（点击切到跟随系统）' : '主题：浅色（点击切到深色）');
+  }
+  syncThemeSeg();
+  try { if (window.api && window.api.setThemeSource) window.api.setThemeSource(m); } catch {}
+}
+
+// 三档轮换：浅色 → 深色 → 跟随系统 → 浅色
+function nextThemeMode(cur) {
+  return cur === 'light' ? 'dark' : cur === 'dark' ? 'system' : 'light';
+}
+
+/* ---------------- 设置对话框 + 分段控件 + 权限清单 + 导航 + 明文告警（2026-11-30 拆 app.js 第十三刀） ----------------
+   实现整体搬进 settings-core.js（UMD，同 ToolConfirm 先例，index.html 里在 app.js 之前加载）：
+   renderProviderSelect / closeProviderMenu / switchSettingsProvider / syncProviderToFields /
+   syncFieldsToProvider / persistProviderChanges + 四份分段配置与通用实现（批次 19）+
+   renderRetentionNote / renderPermissionList / permRowOf / paintPermRow / bindPermissions /
+   bindSettingsNav / openSettings / renderKeySecurityNote / checkBaseUrlHint /
+   insecureBaseUrl / warnInsecureTransport + activeSettingsProviderId / insecureWarned 两个状态。
+   「切接口串号」「留空=不改动」「增删立即落盘+拒绝要说话」「分段值语义一致+对不上当场喊」
+   「权限失败弹回+只重画一行」「回环不警告+每 URL 只提示一次」论证随实现住那个文件的头注释。
+   别名形状照陷阱 93/94/95 三件套：函数挂 globalThis（bind()/boot/e2e 调用点不动）；
+   state 活引用 / $ / document / requestAnimationFrame / window.api / THEME_MODES / ICON_CARET
+   经 configure 喂；跨族函数走箭头别名层；window.SanchoRouter 经 router() 喂。
+   模块本体单测 test/test-settings-core.js（89 断言，此前这一族全仓 0 条）。 */
+Object.assign(globalThis, {
+  renderProviderSelect: SettingsCore.renderProviderSelect,
+  closeProviderMenu: SettingsCore.closeProviderMenu,
+  switchSettingsProvider: SettingsCore.switchSettingsProvider,
+  syncProviderToFields: SettingsCore.syncProviderToFields,
+  syncFieldsToProvider: SettingsCore.syncFieldsToProvider,
+  persistProviderChanges: SettingsCore.persistProviderChanges,
+  segValuesOf: SettingsCore.segValuesOf, segValueOf: SettingsCore.segValueOf,
+  syncSeg: SettingsCore.syncSeg, bindSeg: SettingsCore.bindSeg,
+  bindThemeSeg: SettingsCore.bindThemeSeg, syncThemeSeg: SettingsCore.syncThemeSeg,
+  bindStartupSeg: SettingsCore.bindStartupSeg, syncStartupSeg: SettingsCore.syncStartupSeg,
+  bindAutorouteSeg: SettingsCore.bindAutorouteSeg, syncAutorouteSeg: SettingsCore.syncAutorouteSeg,
+  bindRetentionSeg: SettingsCore.bindRetentionSeg, syncRetentionSeg: SettingsCore.syncRetentionSeg,
+  renderRetentionNote: SettingsCore.renderRetentionNote,
+  renderPermissionList: SettingsCore.renderPermissionList,
+  permRowOf: SettingsCore.permRowOf, paintPermRow: SettingsCore.paintPermRow,
+  bindPermissions: SettingsCore.bindPermissions,
+  bindSettingsNav: SettingsCore.bindSettingsNav,
+  openSettings: SettingsCore.openSettings,
+  renderKeySecurityNote: SettingsCore.renderKeySecurityNote,
+  checkBaseUrlHint: SettingsCore.checkBaseUrlHint,
+  insecureBaseUrl: SettingsCore.insecureBaseUrl,
+  warnInsecureTransport: SettingsCore.warnInsecureTransport,
+  revealModelPicker: SettingsCore.revealModelPicker,
+  renderModelPicker: SettingsCore.renderModelPicker,
+  fetchModelList: SettingsCore.fetchModelList,
+  clampPenalty: SettingsCore.clampPenalty,
+  saveSettings: SettingsCore.saveSettings,
+});
+/* ---------------- 隐私与本地数据 + 用量看板（2026-11-30 拆 app.js 第十四刀，拆 app.js 收口） ----------------
+   实现整体搬进 privacy-usage.js（UMD，同 SettingsCore 先例，index.html 里在 app.js 之前加载）：
+   intOr / fmtBytes / fmtWhen / renderSessionEncNote / setDataStatus / renderDataSummary /
+   renderDataDescribe / openDataDir / clearDebugLogs / gcOrphanBlobs / clearDataBackups /
+   clearRunLogs / clearSavedKeys / clearEverythingAndQuit / clearAllSessions +
+   openUsageDialog / formatTokens / bindPricingRow / pricingRow / renderPricingEditor / savePricing。
+   「判定一律在主进程（渲染层不重算孤儿/备份）」「确认先于动作（取消=零 IPC）」
+   「clearAllSessions 先掐流+commitPendingDelete 再清状态+saveNow」「一键清干净不动 store.json」
+   「清密钥同步内存态」「savePricing 按文档顺序=偏好序」「intOr 的 0 合法」「fmtBytes 与
+   text-bits 的 formatBytes 两份口径别合并」论证随实现住那个文件的头注释。
+   别名形状照陷阱 93/94/95 三件套：函数挂 globalThis（bind() 调用点不动）；
+   state 活引用 / $ / document / confirm / setTimeout 经 configure 喂；window.api 十三个通道包成依赖；
+   跨族函数（escapeHtml/syncProviderToFields/commitPendingDelete/clearToolConfirmUI/setSendMode/
+   disableInput/renderAttachRow/renderSidebar/renderMessages/saveNow）走箭头别名层。
+   **反向接缝**：下面 SettingsCore.configure 的 intOr/fmtBytes/fmtWhen/renderSessionEncNote/
+   setDataStatus/renderDataSummary 六个改喂本模块别名（第十三刀留的占位就是等这一刀）。
+   模块本体单测 test/test-privacy-usage.js（73 断言，此前这一族渲染层全仓 0 条）。 */
+Object.assign(globalThis, {
+  intOr: PrivacyUsage.intOr,
+  fmtBytes: PrivacyUsage.fmtBytes,
+  fmtWhen: PrivacyUsage.fmtWhen,
+  renderSessionEncNote: PrivacyUsage.renderSessionEncNote,
+  setDataStatus: PrivacyUsage.setDataStatus,
+  renderDataSummary: PrivacyUsage.renderDataSummary,
+  renderDataDescribe: PrivacyUsage.renderDataDescribe,
+  openDataDir: PrivacyUsage.openDataDir,
+  clearDebugLogs: PrivacyUsage.clearDebugLogs,
+  clearToolOutputs: PrivacyUsage.clearToolOutputs,
+  gcOrphanBlobs: PrivacyUsage.gcOrphanBlobs,
+  clearDataBackups: PrivacyUsage.clearDataBackups,
+  clearRunLogs: PrivacyUsage.clearRunLogs,
+  clearSavedKeys: PrivacyUsage.clearSavedKeys,
+  clearEverythingAndQuit: PrivacyUsage.clearEverythingAndQuit,
+  clearAllSessions: PrivacyUsage.clearAllSessions,
+  openUsageDialog: PrivacyUsage.openUsageDialog,
+  formatTokens: PrivacyUsage.formatTokens,
+  bindPricingRow: PrivacyUsage.bindPricingRow,
+  pricingRow: PrivacyUsage.pricingRow,
+  renderPricingEditor: PrivacyUsage.renderPricingEditor,
+  savePricing: PrivacyUsage.savePricing,
+  syncOfficialPricing: PrivacyUsage.syncOfficialPricing,
+});
+PrivacyUsage.configure({
+  document: typeof document !== 'undefined' ? document : null, // 陷阱 95
+  $: (sel) => $(sel),
+  state, // 活引用（boot 里 Object.assign(state, …) 不换对象；clearAllSessions 的重新赋值也写回同一对象）
+  confirm: (m) => confirm(m),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  api: { // window.api 包成依赖（只包本族用到的十三个）
+    dataSummary: () => window.api.dataSummary(),
+    dataOpenDir: (k) => window.api.dataOpenDir(k),
+    egressVolumes: () => window.api.egressVolumes(),
+    egressRead: (v) => window.api.egressRead(v),
+    dataClearDebug: () => window.api.dataClearDebug(),
+    dataClearToolOutputs: () => window.api.dataClearToolOutputs(),
+    dataOrphanBlobs: () => window.api.dataOrphanBlobs(),
+    dataGcOrphans: () => window.api.dataGcOrphans(),
+    dataClearBackups: () => window.api.dataClearBackups(),
+    dataClearLogs: () => window.api.dataClearLogs(),
+    dataClearKeys: () => window.api.dataClearKeys(),
+    dataClearAll: () => window.api.dataClearAll(),
+    quitApp: () => window.api.quitApp(),
+    chatStop: (id) => window.api.chatStop(id),
+    getUsageStats: () => window.api.getUsageStats(),
+    updatePricing: (p) => window.api.updatePricing(p),
+    syncPricing: () => window.api.syncPricing(),
+  },
+  escapeHtml: (s) => escapeHtml(s),
+  syncProviderToFields: (pid) => syncProviderToFields(pid),
+  commitPendingDelete: () => commitPendingDelete(),
+  clearToolConfirmUI: (keep) => clearToolConfirmUI(keep),
+  setSendMode: (m) => setSendMode(m),
+  disableInput: (d) => disableInput(d),
+  renderAttachRow: () => renderAttachRow(),
+  renderSidebar: () => renderSidebar(),
+  renderMessages: () => renderMessages(),
+  saveNow: (sess) => saveNow(sess),
+});
+SettingsCore.configure({
+  document: typeof document !== 'undefined' ? document : null, // 陷阱 95
+  raf: typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame : null,
+  $: (sel) => $(sel),
+  state, // 活引用（boot 里 Object.assign(state, …) 不换对象）
+  api: { // window.api 包成依赖（只包本族用到的三个）
+    saveSettings: (p) => window.api.saveSettings(p),
+    fetchModels: (p) => window.api.fetchModels(p),
+    setPermission: (k, v) => window.api.setPermission(k, v),
+  },
+  themeModes: THEME_MODES,
+  iconCaret: ICON_CARET,
+  escapeHtml: (s) => escapeHtml(s),
+  prettyModel: (id) => prettyModel(id),
+  modelNote: (id, pid) => modelNote(id, pid),
+  activeProvider: () => activeProvider(),
+  autoRoutePolicy: () => autoRoutePolicy(),
+  parseContextWindow: (v) => parseContextWindow(v),
+  applyTheme: (m) => applyTheme(m),
+  updateComposerModel: () => updateComposerModel(),
+  updateBalanceUI: () => updateBalanceUI(),
+  renderMessages: () => renderMessages(),
+  showComposerWarn: (m) => showComposerWarn(m),
+  // 第十四刀反向接缝：这六个的真源已搬进 privacy-usage.js（第十三刀留的占位就是等这一刀）
+  fmtWhen: (ms) => PrivacyUsage.fmtWhen(ms), fmtBytes: (n) => PrivacyUsage.fmtBytes(n),
+  intOr: (raw, d, min, max) => PrivacyUsage.intOr(raw, d, min, max),
+  renderSessionEncNote: () => PrivacyUsage.renderSessionEncNote(),
+  setDataStatus: (m, e) => PrivacyUsage.setDataStatus(m, e),
+  renderDataSummary: () => PrivacyUsage.renderDataSummary(),
+  router: () => (typeof window !== 'undefined' ? window.SanchoRouter : null), // getter：热加载途中可能换
+});
+
+/* ---------------- 模型列表 + 罚项解析 + 保存（2026-11-30 第十三刀起住在 settings-core.js） ----------------
+   fetchedModels / pickerEmptyMsg 两个状态与 revealModelPicker / renderModelPicker /
+   fetchModelList / clampPenalty / saveSettings 经 globalThis 别名调用（接线见上面 configure）。
+   「获取即清空框但选择不丢」「失败也摊开列表写明原因」「罚项 clamp 而不是丢弃」
+   「空框回落默认」「保存成功抹内存明文 Key」「加密被拒勾选框退回」「visionCaps 保留原值」
+   论证在模块头注释与 test-settings-core。 */
+
+/* ---------- 学习目录 + 随堂答疑（原第九刀 study-view.js / study-format.js） ----------
+   2026-12 整体退役（用户拍板「学习功能是个半残功能我想砍了」）：模块、接线、bind 绑定段、
+   index.html 的 🎓 入口与 #study-view/#study-ask markup、主进程 library:tree / library:read /
+   study:ask 三通道与 library.js / chat-service.askOnce 全部删除。老库 mode:'study' 会话由
+   store.migrateStudyMode 启动时摘标降级（学习规矩逐字保留为会话自定义提示词）。
+   历史论证见 git log（批次 48–56）；此处只留退役指针，防止后人按旧 CODEMAP 找回来。 */
+/* ---------- 输入区一族（2026-11-21 拆 app.js 第十刀） ----------
+   实现（showComposerWarn / clearComposerWarn / updateSendBtn（原 updateSendState）/
+   renderAttachRow / maxImageBytes / appendAttachments / reportAttachProblems / addFiles /
+   onPasteImage / attachImage / bindDropUpload + 问候语 DEFAULT_GREETINGS / parseGreetings /
+   pickGreeting）整体搬进 composer.js（UMD，同 Sidebar 先例，index.html 里在 app.js 之前加载）
+   —— 「三条来路一条流水线」「失败只有一处说法（不用 alert）」「一张坏图不牵连整批」
+   「✕ 按对象删不按下标删」「拖放三个 preventDefault/Files 判定/计数高亮」「上限由主进程下发」
+   「池空回退只有一句」的论证随实现住在那个文件的头注释里，这里只留指针。
+   别名形状照陷阱 93/94/95 三件套：函数挂 globalThis（bind() 里 $('#attach-btn') 直接绑
+   attachImage、paste 绑 onPasteImage；send()/clearAllSessions 调 renderAttachRow）；
+   state.attachments 是共享可变数组，经 attachments() getter 拿活引用就地 push/splice，
+   两处「清空」是重新赋值：send 后那处留在 app.js 原地；clearAllSessions 里那处第十四刀起随函数住在 privacy-usage.js；
+   updateSendState 名字保留成薄壳（全文件 20+ 调用点不动），真身在模块里叫 updateSendBtn；
+   图片显示取址一族（attachmentPart/displaySrcOfPart/onImgError/makeImgMissing）留在 app.js
+   （消息渲染也用），经 configure 喂；四个纯判定真源在 text-bits.js，经 configure 喂；
+   window.api 两通道（blobsPut/pickImage）包成依赖保持可测；document 喂引用（陷阱 95）。 */
+Object.assign(globalThis, {
+  showComposerWarn: Composer.showComposerWarn,
+  clearComposerWarn: Composer.clearComposerWarn,
+  renderAttachRow: Composer.renderAttachRow,
+  maxImageBytes: Composer.maxImageBytes,
+  appendAttachments: Composer.appendAttachments,
+  reportAttachProblems: Composer.reportAttachProblems,
+  addFiles: Composer.addFiles,
+  onPasteImage: Composer.onPasteImage,
+  attachImage: Composer.attachImage,
+  bindDropUpload: Composer.bindDropUpload,
+  parseGreetings: Composer.parseGreetings,
+  pickGreeting: Composer.pickGreeting,
+});
+Composer.configure({
+  document: typeof document !== 'undefined' ? document : null, // 陷阱 95
+  $: (sel) => $(sel),
+  attachments: () => state.attachments,
+  blobsMaxBytes: () => state.blobsMaxBytes,
+  isStreaming: () => !!state.streaming,
+  inputValue: () => ($('#input') ? $('#input').value : ''),
+  updateSendState: () => updateSendState(),
+  onWarnChange: () => syncComposerLine(),
+  isEphemeralContext: () => isEphemeralContext(),
+  attachmentPart: (a) => attachmentPart(a),
+  displaySrcOfPart: (p) => displaySrcOfPart(p),
+  onImgError: (img, part) => onImgError(img, part),
+  makeImgMissing: (part) => makeImgMissing(part),
+  planAttach: (list, opt) => planAttach(list, opt),
+  formatBytes: (n) => formatBytes(n),
+  attachProblemLine: (bad) => attachProblemLine(bad),
+  attachSummaryText: (list) => attachSummaryText(list),
+  blobsPut: (payload) => window.api.blobsPut(payload),
+  pickImage: (opt) => window.api.pickImage(opt),
+});
+
+/* ---------------- 事件绑定与启动 ---------------- */
+
+function bind() {
+  $('#rail-toggle').addEventListener('click', () => {
+    document.body.classList.toggle('rail-only');
+  });
+  // 「收起对话」钮已删（2026-12）：这里原来绑它的一键折叠，现改绑输入条的线钮 —— 点线展开成对话框
+  // 线尾风车灌同一张 SVG（与 #send-btn 的风车同形同转；index.html 里留空 span，图形统一住 app.js）
+  const lineStop = $('#composer-line .cl-stop');
+  if (lineStop) lineStop.innerHTML = WINDMILL_SVG;
+  $('#composer-line').addEventListener('click', (e) => {
+    // 线尾风车 = 停止生成（2026-12「思考时也变成线」）：不展开、直接停，与框里那颗风车同一个 stopSend。
+    // stopPropagation：别让这次点击再冒到 document 的「点框外收回」上（无实害但语义干净）。
+    const stop = e.target instanceof Element && e.target.closest('.cl-stop');
+    if (stop) { e.stopPropagation(); stopSend(); return; }
+    setComposerOpen(true);
+  });
+  // 键盘可达：线钮本体是 <button>（Enter/空格原生触发 click），风车是嵌在里面的 span[role=button]，
+  // 原生 button 不派发嵌套激活 —— 这里补 Enter/空格两键（与原生按钮同语义）。
+  $('#composer-line').addEventListener('keydown', (e) => {
+    if (!(e.target instanceof Element) || !e.target.closest('.cl-stop')) return;
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    stopSend();
+  });
+  // 点框外空白处 → 收回成线（2026-12 用户原话「我点空白地方它不会回弹到一条线」）。
+  // **收回不清草稿**（与 Esc 同口径，线尾小圆点提示「有未发送内容」）—— 旧版怕误触丢字才不收回，
+  // 现在收回只是视图态，字一直在，误触零代价。排除区：输入条本体 / 图标栏 / 会话面板 / ⋯菜单 /
+  // 任何 dialog 及其内部（设置窗、确认窗里的点击不算「框外」）/ toast（点撤销不该收框）。
+  // 待确认条/警告条挂着时 syncComposerLine 会强制展开，这里收不动 —— 安全规矩不变。
+  // （2026-12 修订：流式中**不再**强制展开 —— 思考时也保持线态，停止走线尾风车；
+  //   待确认条/警告条仍强制展开，那两类收不动的规矩不变。）
+  document.addEventListener('click', (e) => {
+    if (!composerOpen) return;
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    if (t.closest('#composer, #rail, #session-panel, dialog, #toast, #undo-toast')) return;
+    const om = Sidebar.openMenu();
+    if (om && om.contains(t)) return;
+    setComposerOpen(false);
+  });
+  // 轮次上限：失焦即夹回 200，让 9999 这类手滑值在保存前就变成可见的 200。
+  // 不用原生 min/max 属性——它们会在提交时拦下整个表单，saveSettings 的 JS 夹取永远执行不到
+  // （症状：点保存没反应、重开对话框变回旧值）
+  $('#set-maxrounds').addEventListener('change', (e) => {
+    const n = parseInt(e.target.value, 10);
+    if (Number.isFinite(n) && n > 200) e.target.value = '200';
+  });
+  $('#composer-auto').addEventListener('click', toggleAutoRoute);
+  $('#new-chat').addEventListener('click', newChat);
+  $('#theme-toggle').addEventListener('click', async () => {
+    // 三档轮换（批次 17）：浅色 → 深色 → 跟随系统 → 浅色。**必须走 nextThemeMode** ——
+    // 这里原来是两档（dark ↔ light），只改 applyTheme 不接这条，侧栏钮就永远进不到「跟随系统」
+    // （e2e 实测 themeCycleOk=false：第二次点击期望 ◐、实得 ☀）。
+    const next = nextThemeMode(state.settings.theme || 'system');
+    state.settings.theme = next;
+    applyTheme(next);
+    await window.api.saveSettings(state.settings);
+  });
+  $('#open-settings').addEventListener('click', () => openSettings());
+  bindSettingsNav(); // 设置窗左分区导航：点击定位 + 滚动反向高亮
+  bindAutorouteSeg(); // ⚡ 取向分段控件：点击写隐藏输入，saveSettings 照旧读它
+  bindThemeSeg(); // 主题三档：浅色 / 深色 / 跟随系统（批次 17）
+  renderPermissionList(); // 权限清单（清单第 11 条）：行由主进程下发的清单渲染
+  bindPermissions();      // 开关点一下立即生效（走 app:set-permission，不等「保存」）
+  bindStartupSeg(); // 启动落点：新对话 / 上次的对话（批次 17）
+  bindRetentionSeg(); // 保存期限四档（清单第 5 条）
+  // 跟随系统：系统深浅色**变了**要立刻跟着切（Windows 到点自动切换时不该等到重启才变）
+  try {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq && mq.addEventListener) mq.addEventListener('change', () => {
+      if ((state.settings.theme || 'system') === 'system') applyTheme('system');
+    });
+  } catch {}
+  $('#open-usage').addEventListener('click', openUsageDialog);
+  $('#close-usage').addEventListener('click', () => $('#usage-dialog').close());
+  $('#save-pricing').addEventListener('click', savePricing);
+  $('#sync-pricing').addEventListener('click', syncOfficialPricing);
+  $('#set-debug').addEventListener('change', (e) => {
+    $('#debug-panel').hidden = !e.target.checked;
+    if (e.target.checked) {
+      window.api.getLastDebugLog().then(log => {
+        $('#debug-content').textContent = log ? JSON.stringify(log, null, 2) : '暂无调试日志';
+      });
+    }
+  });
+  $('#set-plaintext').addEventListener('change', (e) => {
+    // 只影响底栏那行小字（真正的落盘在「保存」时，由主进程闸门把关）
+    renderKeySecurityNote(e.target.checked);
+  });
+  // 本地数据的四个动作（批次 3）：全部是 type=button，不触发表单提交；
+  // 每个动作都先 confirm 再调主进程 —— 主进程那边不设二次确认，因为它分不清「用户点了确认」与「渲染层被改坏」。
+  $('#data-refresh').addEventListener('click', renderDataSummary);
+  $('#data-open-dir').addEventListener('click', () => openDataDir('root')); // 打开 userData 本体
+  // 破坏性按钮统一走 PrivacyUsage.bindDataActions()（两段式防误删，2026-12「我怕手滑点错」）：
+  // 第一次点只武装（变红说话），4 秒内再点同一下才执行；点别处/超时自动解除。
+  // 逐个 addEventListener 的老接线已撤 —— 护栏与动作住在一起，加新按钮不会漏包。
+// 临时会话（隐私批次 8）：只在内存里活着的对话 —— 不写盘（落盘过滤在 store.diskPayload），退出即弃。
+// 与普通会话只差一个 ephemeral 标记：并行流、工具、图片、记账全部照旧。
+$('#new-ephemeral').addEventListener('click', () => newChat(true));
+  PrivacyUsage.bindDataActions();
+  $('#set-encrypt-sessions').addEventListener('change', renderSessionEncNote);
+  $('#settings-cancel').addEventListener('click', () => $('#settings-dialog').close());
+  // 说明文字默认收两行（styles.css .set-desc）：点说明本身钉住展开（.open），再点收回。
+  // 委托在表单上：权限清单那几行是 innerHTML 重渲染的，逐行绑会丢。
+  $('#settings-form').addEventListener('click', (e) => {
+    const d = e.target.closest ? e.target.closest('.set-desc') : null;
+    if (d) d.classList.toggle('open');
+  });
+  // 设置对话框只能通过「保存」或「取消」按钮关闭：
+  // 点击遮罩空白处不关闭（防止用户误触丢失填写内容），Escape 键也不关闭
+  $('#settings-dialog').addEventListener('cancel', (e) => e.preventDefault());
+  $('#settings-form').addEventListener('submit', saveSettings);
+  // 填写 API 信息时，在单行输入框里按回车不应触发表单提交——否则对话框会保存并关闭，
+  // 用户只是在填字段，观感=窗口莫名关闭。让回车只用于明确点击「保存」按钮时提交。
+  $('#settings-form').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const t = e.target;
+    if (t && t.tagName === 'INPUT' && ['text', 'password', 'number', 'url'].includes(t.type)) {
+      e.preventDefault();
+    }
+  });
+  $('#fetch-models').addEventListener('click', fetchModelList);
+  $('#set-baseurl').addEventListener('input', () => { checkBaseUrlHint(); updateBalanceUI(); });
+  // 协议下拉（2026-12 多协议）：切换即刷新两条提示（/v1 提示只对 openai 有意义；官方协议给填法提示）
+  $('#set-protocol').addEventListener('change', () => { SettingsCore.checkProtocolHint(); checkBaseUrlHint(); });
+  // 模型框：触碰（聚焦/输入）时展开已缓存的列表；点选后列表自动收起（renderModelPicker 的点击分支）
+  $('#set-model').addEventListener('focus', () => {
+    if (SettingsCore.getFetchedModels().length || SettingsCore.getPickerEmptyMsg()) $('#model-picker').hidden = false;
+    renderModelPicker();
+  });
+  $('#set-model').addEventListener('input', () => {
+    if (SettingsCore.getFetchedModels().length || SettingsCore.getPickerEmptyMsg()) $('#model-picker').hidden = false;
+    renderModelPicker();
+  });
+  // Provider 管理：自定义下拉（.mini-select），与输入框模型下拉同一套视觉语言
+  $('#provider-select').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = $('#provider-menu');
+    if (menu.hidden) {
+      menu.hidden = false;
+      $('#provider-select').classList.add('open');
+    } else {
+      closeProviderMenu();
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if ($('#provider-menu').hidden) return;
+    if (e.target.closest('#provider-menu') || e.target.closest('#provider-select')) return;
+    closeProviderMenu();
+  });
+  $('#add-provider').addEventListener('click', async () => {
+    syncFieldsToProvider(); // 先写回旧 provider 的编辑
+    const id = 'p' + Date.now();
+    state.settings.providers.push({ id, name: '新建', baseUrl: '', apiKey: '', model: '', protocol: 'openai' });
+    state.settings.activeProviderId = id;
+    SettingsCore.setFetchedModels([]);
+    syncProviderToFields(id); // 显式传入新 id：编辑目标已是新接口
+    renderModelPicker();
+    updateComposerModel();
+    await persistProviderChanges(); // 立即落盘：新增后即使直接点取消，provider 也不会丢
+  });
+  $('#del-provider').addEventListener('click', async () => {
+    if (state.settings.providers.length <= 1) return;
+    const idx = state.settings.providers.findIndex(p => p.id === state.settings.activeProviderId);
+    if (idx < 0) return;
+    state.settings.providers.splice(idx, 1);
+    state.settings.activeProviderId = state.settings.providers[0].id;
+    SettingsCore.setFetchedModels([]);
+    syncProviderToFields(state.settings.activeProviderId); // 显式传入回退后的 id
+    renderModelPicker();
+    updateComposerModel();
+    await persistProviderChanges(); // 立即落盘：删除后即使点取消/重启也不会复活（3 个千问复活 bug 的根因）
+  });
+
+  // 余额查询：设置对话框内的安静动作（2026-12 恢复，用户明确要）
+  $('#balance-query').addEventListener('click', queryBalanceInSettings);
+  // 工作目录 / 资料目录（批次 36）：同一个对话框、同一套「填进表单」的动作。
+  // 点选**不等于保存** —— 路径要先经过 settings:save 才落盘（与工作目录同一条路，见 saveSettings）。
+  const bindPickDir = (btnSel, inputSel, title) => {
+    $(btnSel).addEventListener('click', async () => {
+      const r = await window.api.pickWorkspace({ title });
+      if (r.ok && r.path) $(inputSel).value = r.path;
+    });
+  };
+  bindPickDir('#pick-workspace', '#set-workspace', '选择工作目录');
+  bindPickDir('#pick-materials', '#set-materials', '选择资料目录');
+  bindPickDir('#pick-docdir', '#set-docdir', '选择文档目录');
+  $('#undo-btn').addEventListener('click', undoDelete);
+  // 会话内检索（2026-12）：nav-bar「问过的」/ Ctrl+F 唤出，Esc 关闭；输入与命中行的绑定在模块里。
+  // 按钮是开关：再点一下收起（用户原话「再点一下这个按钮不会把对话框回收回去」）；Ctrl+F 仍只开不关。
+  $('#open-msg-search').addEventListener('click', () => MsgSearch.toggleMsgSearch());
+  bindMsgSearch();
+  $('#session-search').addEventListener('input', renderSidebar);
+  $('#import-session').addEventListener('click', importSession);
+
+  $('#composer-model').addEventListener('click', openModelMenu);
+  $('#model-menu-filter').addEventListener('input', renderModelMenuList);
+  // 点击菜单与 pill 之外的空白处关闭下拉
+  document.addEventListener('click', (e) => {
+    if ($('#model-menu').hidden) return;
+    if (e.target.closest('#model-menu') || e.target.closest('#composer-model')) return;
+    closeModelMenu();
+  });
+  // 模型下拉键盘导航：↑↓ 移动、Enter 选中、Esc 关闭
+  document.addEventListener('keydown', (e) => {
+    if ($('#model-menu').hidden) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      modelMenuActive = (modelMenuActive + (e.key === 'ArrowDown' ? 1 : -1) + modelMenuItems.length) % modelMenuItems.length;
+      paintModelMenuActive();
+    } else if (e.key === 'Enter') {
+      if (e.isComposing || e.keyCode === 229) return; // 输入法回车确认候选词，不触发选中
+      e.preventDefault();
+      if (modelMenuItems[modelMenuActive]) pickModel(modelMenuItems[modelMenuActive].dataset.id);
+    } else if (e.key === 'Escape') {
+      closeModelMenu();
+      $('#composer-model').focus();
+    }
+  });
+
+  initCtxMenu(); // 右键菜单（批次 21）：消息区与输入框的 contextmenu 都在里面绑
+  // 原生复制拦截（2026-12「全选图片文字，图片变成图片2个字」）：划选 Ctrl+C 碰到带图消息时
+  // 接管成图文整条复制（onMessagesCopy），不碰图的选区一律放行默认行为。
+  $('#messages').addEventListener('copy', onMessagesCopy);
+  bindDropUpload(); // 拖放上传（批次 22）：document 级 dragenter/over/leave/drop
+  initToast(); // 提示面（批次 23）：点掉 / Esc / 鼠标停上去先别消失
+  $('#attach-btn').addEventListener('click', attachImage);
+  $('#send-btn').addEventListener('click', () => (state.streaming ? stopSend() : send()));
+  $('#input').addEventListener('input', () => {
+    // 2026-12「bug还在」：收起态打字（IME 候选/程序化 input/焦点漏到隐藏框）必须**当场展开**。
+    // 旧版只 autoResize 把 textarea 撑高、row 却仍 hidden ⇒ 文案飘顶/风车居中/橙线掉底的分离态。
+    // 有字就开框，让草稿永远落在看得见的框里，而不是撑高一个隐藏的槽。
+    if ($('#input').value && !composerOpen) setComposerOpen(true);
+    autoResize(); syncComposerLine();
+  });
+  $('#input').addEventListener('paste', onPasteImage);
+  $('#input').addEventListener('keydown', (e) => {
+    // Escape 收回成线，但**保留草稿**（线上小圆点提示有未发送内容，再点开原样还在）。
+    // 模型下拉开着时先让那边关菜单（它的 keydown 先绑、先跑），这里不抢。
+    if (e.key === 'Escape') {
+      if (!$('#model-menu').hidden) return;
+      setComposerOpen(false);
+      return;
+    }
+    if (e.key !== 'Enter') return;
+    if (e.isComposing || e.keyCode === 229) return; // 中文输入法回车确认候选词，不发送
+    if (e.shiftKey) return; // 换行
+    e.preventDefault();
+    state.streaming ? stopSend() : send();
+  });
+
+  /* 跟随权判定（2026-12 二修，_scratch/follow-yank-probe.js A/C 场景实锤后重做）：
+     scroll 事件**不再参与跟随权的交出/重夺**，只刷基线 + 管「回到底部」按钮显隐。
+     旧写法 `if (isPinned()) st.follow = true` 分不清滚动是谁造成的：
+       · 底部内容收缩（工具条撤除/思考块折叠/底部避让变化）→ 浏览器钳制 scrollTop →
+         scroll 事件落点 gap≈0 → 被误判成「用户回到底部」→ 阅读中的 follow=false 被强行重夺（A 场景）；
+       · 用户小幅上滚 <80px 仍在吸附区 → wheel 刚交出、同拍 scroll 立刻重夺（C 场景）。
+     新口径：**交出/重夺只认真用户手势** —— wheel 向上 / 触摸 / 拖滚动条（pointerdown）交出；
+     wheel 向下且已贴底 / 点「回到底部」重夺。程序性落点经 progScrollTops 队列对账（见模块级注释）。 */
+  $('#messages').addEventListener('scroll', () => {
+    const el = $('#messages');
+    if (progScrollTops.length) {
+      const expect = progScrollTops.shift();
+      // 对得上 = 程序滚的；对不上 = 布局钳制等外因：作废登记。两种都**不判跟随权**（只认手势）
+      if (Math.abs(el.scrollTop - expect) >= 2) progScrollTops.length = 0;
+    }
+    $('#scroll-bottom').hidden = isPinned();
+  });
+  /* 队列清扫（rAF，隔帧清）：同一帧内多次程序写入只派发**一条** scroll 事件（浏览器按帧合并），
+     逐条消费会让登记积压、后续事件对账错位。每两帧把更早留下的登记清掉 —— 留一帧宽限是因为
+     scroll 事件可能比写入晚一拍到达（探针 Q 场景实锤：同帧清会把还没对账的登记误杀）。
+     挂独立 rAF 链（不碰 tick 泵），无流时也跑（成本 O(1)）。 */
+  let progDrainTick = 0;
+  (function drainProgScroll() {
+    if (++progDrainTick % 2 === 0) progScrollTops.length = 0;
+    requestAnimationFrame(drainProgScroll);
+  })();
+  // 用户主动滚轮/触摸 = 打断缓动动画；向上滚 = 交出跟随权；向下滚且已贴底 = 重夺（真手势才配重夺）
+  $('#messages').addEventListener('wheel', (e) => {
+    cancelScrollAnim();
+    if (!state.streaming) return;
+    if (e.deltaY < 0) state.streaming.follow = false;
+    else if (e.deltaY > 0 && isPinned()) state.streaming.follow = true;
+  }, { passive: true });
+  $('#messages').addEventListener('touchstart', () => {
+    cancelScrollAnim();
+    if (state.streaming) state.streaming.follow = false;
+  }, { passive: true });
+  // 拖滚动条/点滚动槽 = 阅读手势：先交出（scroll 事件不再重夺，拖回底部想恢复跟随走 wheel 向下或「回到底部」）
+  $('#messages').addEventListener('pointerdown', () => {
+    cancelScrollAnim();
+    if (state.streaming) state.streaming.follow = false;
+  });
+  /* 滚动条淡出（2026-12 细线式重设计的第②态）：滚轮/触摸阅读时 body.is-scrolling → thumb 更淡。
+     只认 wheel/touchmove 这两个**用户手势**，不挂 scroll 事件 —— 流式自动滚底每帧都派发 scroll，
+     挂上去会让细线在整段输出期间常驻淡态、静止后还闪一下（且与跟随权判定层无关，别搅进去）。
+     停手 1s 摘类；鼠标进滑轨的显形态走纯 CSS :hover，优先级压过淡态，互不打架。
+     捕获阶段挂 document：侧栏/设置窗/学习视图里的滚动同样吃到淡出，不用逐容器接线。 */
+  let sbFadeTimer = null;
+  const sbFade = () => {
+    document.body.classList.add('is-scrolling');
+    clearTimeout(sbFadeTimer);
+    sbFadeTimer = setTimeout(() => document.body.classList.remove('is-scrolling'), 1000);
+  };
+  document.addEventListener('wheel', sbFade, { passive: true, capture: true });
+  document.addEventListener('touchmove', sbFade, { passive: true, capture: true });
+  /* 滚动条第③态（进槽带平滑变粗）已迁去 src/renderer/sb.js 的自绘 DOM 滚动条：
+     原生伪元素上「平滑变粗」是 Chromium 死路（border/width 状态切换不重绘 + Fluent overlay
+     满槽跳变，像素探针实锤，见 styles.css 滚动条段注释）。这里只留第②态的 wheel/touch 淡出。 */
+  // 键盘阅读手势（焦点在消息区/正文时）：向上类按键交出跟随权
+  document.addEventListener('keydown', (e) => {
+    if (!state.streaming) return;
+    const inMsgs = $('#messages').contains(document.activeElement) || document.activeElement === document.body;
+    if (!inMsgs) return;
+    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') state.streaming.follow = false;
+  });
+  $('#scroll-bottom').addEventListener('click', () => resumeFollow()); // 主动回底 = 显式恢复跟随权（maybeScroll(true) 现在尊重阅读意图，见 scroll-map.js）
+
+  // 代码复制与消息工具条：委托监听，整体重渲染不丢
+  $('#messages').addEventListener('click', async (e) => {
+    const btn = e.target.closest('.copy-btn');
+    if (btn) {
+      const code = btn.closest('.code-block').querySelector('pre code');
+      if (!code) return; // async 处理器里不能靠同步抛错收场：抛出去只会变成一条没人看的 unhandled rejection
+      // 复制走主进程（copyTextToClipboard / 陷阱 53）：**失败必须有形** —— 旧写法只有 .then，
+      // promise 一 reject 界面上一个字都不变，看起来就是「这个按钮坏了」。
+      const ok = await copyTextToClipboard(code.innerText);
+      btn.textContent = ok ? '已复制' : '复制失败';
+      btn.classList.toggle('copy-failed', !ok);
+      setTimeout(() => {
+        btn.textContent = '复制';
+        btn.classList.remove('copy-failed');
+      }, ok ? 1500 : 2500); // 失败多留一秒：一闪而过的「复制失败」等于没说
+      return;
+    }
+    const tool = e.target.closest('.msg-tools button');
+    if (tool) {
+      const wrap = tool.closest('.msg-wrap');
+      const mid = wrap.dataset.mid;
+      const sess = activeSession();
+      const msg = sess && sess.messages.find((m) => m.id === mid);
+      if (!msg) return;
+      if (tool.classList.contains('tool-copy')) {
+        // 与代码块那颗同一个出口、同一条纪律：成功打勾，失败要有形（红 × + 悬停说明），
+        // 不许再出现「点了没反应」（陷阱 53）。
+        copyTextToClipboard(msg.content || '').then((ok) => {
+          if (ok) {
+            tool.innerHTML = ICON_CHECK;
+            setTimeout(() => (tool.innerHTML = ICON_COPY), 1500);
+            return;
+          }
+          tool.innerHTML = ICON_CROSS;
+          tool.classList.add('copy-failed');
+          tool.title = '复制失败：没写进系统剪贴板';
+          setTimeout(() => {
+            tool.innerHTML = ICON_COPY;
+            tool.classList.remove('copy-failed');
+            tool.removeAttribute('title');
+          }, 2500);
+        });
+      } else if (tool.classList.contains('tool-edit')) {
+        // 编辑重发：把这一轮放回输入框（文字 + 图），再把那一轮删掉（删除有 10 秒撤销窗口）。
+        // 文字与图一起回填，所以「重发」是真整条重发；只回文字不回图 = 静默丢图（见 composerFromMessage）。
+        const back = composerFromMessage(msg);
+        $('#input').value = back.text;
+        appendAttachments(back.attachments); // 唯一的 push 点：push 与重画成对（没有图时它什么都不做）
+        autoResize();
+        deleteRound(mid);
+        setComposerOpen(true); // 回填的草稿必须看得见：线态下 focus 一个 hidden 输入框等于没聚焦
+        $('#input').focus();
+      } else if (tool.classList.contains('tool-del')) {
+        deleteRound(mid);
+      }
+      return;
+    }
+    const thumb = e.target.closest('img.thumb');
+    if (thumb) openImageViewer(thumb);
+  });
+
+  // 消息容器底部避让 = 输入框实际高度 + 24，末行永不被压住。
+  // 2026-12 二修：只量**流内几何**（offsetHeight 会把悬浮的工具进度条/回到底部排除在外吗？
+  // 不会 —— absolute 子元素本就不进 offsetHeight；但确认条/警告条/附件行是流内的，必须进）。
+  // 挂到 globalThis：tool-confirm.js 挂确认条后要当场对账一次（不等 ResizeObserver 下一帧）。
+  const fitMessagesPadding = () => {
+    $('#messages').style.paddingBottom = $('#composer').offsetHeight + 24 + 'px';
+  };
+  globalThis.fitMessagesPadding = fitMessagesPadding;
+  new ResizeObserver(fitMessagesPadding).observe($('#composer'));
+  window.addEventListener('resize', fitMessagesPadding);
+  fitMessagesPadding();
+  initImageViewer(); // 大图查看器：翻页钮/底栏/键盘（←/→/Esc）都在里面绑
+
+}
+
+/* ---------------- 图片大图查看器（2026-12「发了很多图只能一张张开关看」） ----------------
+   点开一张缩略图 → 收集**当前会话全部消息里的图片**（按消息顺序、消息内按 part 顺序）成列表，
+   ←/→ 键或两侧箭头翻页，Esc / ✕ / 点遮罩空白关闭。列表是打开那一刻的快照（数据 part 不是
+   DOM 节点 —— 浏览期间流式重渲染不会把攥着的节点换没）；「引用到输入框」把当前这张收进附件区
+   （与右键引用同一条路：appendAttachments 唯一 push 点 + setComposerOpen(true)）。
+   点图本身**不关**（旧版点哪都关，翻页浏览时误触最恼人）；关闭只认 ✕ / Esc / 遮罩空白。 */
+const imageViewer = { parts: [], index: 0 };
+
+// 别名挂 globalThis（陷阱 93 三件套：vm 沙箱测试靠 ctx[fn] 取；本文件内直呼不受影响）
+Object.assign(globalThis, {
+  collectSessionImageParts,
+  openImageViewer,
+  viewerStep,
+  closeImageViewer,
+  initImageViewer,
+  quoteImagePart,
+  copyImageToClipboard,
+});
+
+function collectSessionImageParts() {
+  const sess = activeSession();
+  const out = [];
+  for (const m of (sess && sess.messages) || []) {
+    if (!Array.isArray(m.content)) continue;
+    for (const p of m.content) {
+      if (p && p.type === 'image_url' && displaySrcOfPart(p)) out.push(p);
+    }
+  }
+  return out;
+}
+
+function paintImageViewer() {
+  const n = imageViewer.parts.length;
+  const i = imageViewer.index;
+  const part = imageViewer.parts[i];
+  $('#image-overlay-img').src = part ? displaySrcOfPart(part) : '';
+  $('#image-overlay-count').textContent = n > 1 ? `${i + 1} / ${n}` : '';
+  // 单张时箭头藏掉（不是灰掉）：没有「下一张」就不该摆一颗按不动的钮
+  $('#image-overlay-prev').hidden = n <= 1;
+  $('#image-overlay-next').hidden = n <= 1;
+  $('#image-overlay-prev').disabled = i <= 0;
+  $('#image-overlay-next').disabled = i >= n - 1;
+}
+
+function openImageViewer(thumb) {
+  const parts = collectSessionImageParts();
+  // 按 src 对回 part（取址确定性：同一 part 两次取址必得同一串）；对不回就单张兜底 ——
+  // 大图永远打得开，翻页列表只是增益，不许因为对不上而把「看图」本身弄坏。
+  let idx = parts.findIndex((p) => displaySrcOfPart(p) === thumb.src);
+  if (idx < 0) { imageViewer.parts = [{ type: 'image_url', image_url: { url: thumb.src } }]; idx = 0; }
+  else imageViewer.parts = parts;
+  imageViewer.index = idx;
+  paintImageViewer();
+  $('#image-overlay').hidden = false;
+}
+
+function viewerStep(d) {
+  const next = imageViewer.index + d;
+  if (next < 0 || next >= imageViewer.parts.length) return;
+  imageViewer.index = next;
+  paintImageViewer();
+}
+
+function closeImageViewer() {
+  $('#image-overlay').hidden = true;
+  $('#image-overlay-img').removeAttribute('src'); // 解绑大图：留着 src 会让下一张打开前闪一帧旧图
+  imageViewer.parts = [];
+  imageViewer.index = 0;
+}
+
+function initImageViewer() {
+  const ov = $('#image-overlay');
+  ov.addEventListener('click', () => closeImageViewer()); // 遮罩空白 = 关（图/箭头/底栏各自拦冒泡）
+  $('#image-overlay-img').addEventListener('click', (e) => e.stopPropagation());
+  $('#image-overlay-bar').addEventListener('click', (e) => e.stopPropagation());
+  $('#image-overlay-prev').addEventListener('click', (e) => { e.stopPropagation(); viewerStep(-1); });
+  $('#image-overlay-next').addEventListener('click', (e) => { e.stopPropagation(); viewerStep(1); });
+  $('#image-overlay-close').addEventListener('click', (e) => { e.stopPropagation(); closeImageViewer(); });
+  $('#image-overlay-copy').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const part = imageViewer.parts[imageViewer.index];
+    if (!part) return;
+    const btn = e.currentTarget;
+    const ok = await copyImageToClipboard(part); // 失败必须有形（陷阱 53）：按钮自己说「复制失败」
+    btn.textContent = ok ? '已复制 ✓' : '复制失败';
+    setTimeout(() => { btn.textContent = '复制图片'; }, ok ? 1200 : 2000);
+    // 复制完**不关**查看器：用户可能还要接着翻下一张（与「引用」不同 —— 引用的下一步在输入框）
+  });
+  $('#image-overlay-quote').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const part = imageViewer.parts[imageViewer.index];
+    if (!part) return;
+    const ok = quoteImagePart(part);
+    const btn = e.currentTarget;
+    btn.textContent = ok ? '已引用 ✓' : '引用失败';
+    setTimeout(() => { btn.textContent = '引用到输入框'; }, ok ? 1200 : 2000);
+    if (ok) closeImageViewer(); // 收进附件区就关查看器：用户的下一步在输入框（图已展开可见）
+  });
+  // 键盘：只在查看器开着时接管（←/→ 翻页、Esc 关）。绑 document 且先于其它 keydown 判断 ——
+  // 查看器开着时它是全屏遮罩，输入框的 Esc/方向键语义不该同时生效。
+  document.addEventListener('keydown', (e) => {
+    if ($('#image-overlay').hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeImageViewer(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); viewerStep(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); viewerStep(1); }
+  }, true); // capture：抢在输入框/菜单的 keydown 之前
+}
+
+/* 图片 part → 附件区（右键「引用到输入框」与大图底栏共用的一条路）。
+   形状归一与 composerFromMessage 同一口径：blobRef → {ref} / 内联 dataUrl → {dataUrl}；
+   push 走唯一入口 appendAttachments（push 与重画成对），展开输入框让图看得见。 */
+function quoteImagePart(part) {
+  if (!part) return false;
+  const a = part.blobRef ? { ref: part.blobRef, name: part.name }
+    : (part.image_url && typeof part.image_url.url === 'string') ? { dataUrl: part.image_url.url, name: part.name }
+      : null;
+  if (!a) return false;
+  appendAttachments([a]);
+  setComposerOpen(true); // 线态下收进来的图必须看得见（与编辑重发同一条纪律）
+  return true;
+}
+
+/* 会话历史锁定态（隐私批次 6）：磁盘上的历史是密文，这台机器/这个用户解不开（换机/换用户/钥匙串被重置）。
+   与迁移黄条同款，但说的是更重的事 —— 那个状态下主进程**拒绝写盘**（宁可这次改动不落盘，也不能把用户
+   攒了很久的历史覆盖成空）。输入框同时锁死，免得用户白写一堆再发现没保存。
+   可以点「知道了」关掉（横幅留在这儿反而挡视线），设置页加密开关旁会一直写着当前状态。 */
+function showSessionsLockedNotice(reason) {
+  if (document.getElementById('sessions-locked-notice')) return;
+  const bar = document.createElement('div');
+  bar.id = 'sessions-locked-notice';
+  bar.className = 'migration-notice';
+  bar.setAttribute('role', 'alert');
+  const span = document.createElement('span');
+  span.textContent = '会话历史暂时打不开：' + (reason || '解密失败') + '。磁盘上那份加密历史原样保留，本窗口不会写入任何东西。';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = '知道了';
+  btn.setAttribute('aria-label', '关闭提示');
+  btn.addEventListener('click', () => bar.remove());
+  bar.append(span, btn);
+  document.body.appendChild(bar);
+}
+
+// 图片外置迁移失败的黄色提示条：只提示不阻断（老格式照常可用、下次启动自动重试）。
+// 关掉只作用于本次会话（删掉 DOM 节点即可，不新增任何持久字段）；迁移成功/无需迁移则不出现。
+function showMigrationNotice(mig) {
+  if (!mig || mig.ok !== false) return;
+  if (document.getElementById('migration-notice')) return;
+  const bar = document.createElement('div');
+  bar.id = 'migration-notice';
+  bar.className = 'migration-notice';
+  bar.setAttribute('role', 'status');
+  const span = document.createElement('span');
+  span.textContent = `图片外置未完成：${mig.reason || '未知原因'}。老图片仍能正常显示，下次启动会自动重试。`;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = '知道了';
+  btn.setAttribute('aria-label', '关闭提示');
+  btn.addEventListener('click', () => bar.remove());
+  bar.append(span, btn);
+  document.body.appendChild(bar);
+}
+
+/* ---------------- 右键菜单（批次 21；2026-11-21 拆 app.js 第五刀） ----------------
+   实现（ctxCopyItems / ctxInputItems / ctxMenuEl / closeCtxMenu / openCtxMenu / activateCtxItem /
+   initCtxMenu + ctxState）整体搬进 ctx-menu.js（UMD，同 ContextGuard 先例，index.html 里在
+   app.js 之前加载）—— 批次 21 的三条纪律（唯一写出口 / 失败必须有形 / 不为空弹菜单）与
+   「故意不做粘贴」的论证随实现住在那个文件的头注释里，这里只留指针。
+   别名形状照陷阱 93 三件套：函数挂 globalThis（vm 沙箱靠 ctx[fn] 取，test-ctx-menu 就靠它）；
+   碰 app.js 真源的三样（$ / activeSession / copyTextToClipboard）经 configure 喂进模块 ——
+   箭头函数在沙箱里求值、读沙箱全局，spy 换得掉（陷阱 94）。ctxState 收编进模块（无第二引用点）。 */
+Object.assign(globalThis, {
+  ctxCopyItems: CtxMenu.ctxCopyItems,
+  ctxInputItems: CtxMenu.ctxInputItems,
+  ctxMenuEl: CtxMenu.ctxMenuEl,
+  closeCtxMenu: CtxMenu.closeCtxMenu,
+  openCtxMenu: CtxMenu.openCtxMenu,
+  activateCtxItem: CtxMenu.activateCtxItem,
+  initCtxMenu: CtxMenu.initCtxMenu,
+});
+CtxMenu.configure({
+  $: (sel) => $(sel),
+  activeSession: () => activeSession(),
+  copyTextToClipboard: (t) => copyTextToClipboard(t),
+  // 引用图片（2026-12「发出去的图引用不了」）：消息里的 image_url part → 附件区。
+  // 真身 quoteImagePart（大图底栏共用同一条路），此处只走箭头别名层（陷阱 94）。
+  quoteImage: (part) => quoteImagePart(part),
+  // 复制图片（2026-12「为什么我不能右键直接复制图片」）：真身 copyImageToClipboard
+  // （→ 主进程 app:copy-image，位图进系统剪贴板；大图底栏共用同一条路）。
+  copyImage: (part) => copyImageToClipboard(part),
+  // 图文整条复制（2026-12「点问题只能复制文字不能复制图片」）：真身 copyMessageToClipboard
+  // （→ 主进程 app:copy-message，text/plain + text/html + 首图位图一次原子写入）。
+  copyMessage: (text, parts) => copyMessageToClipboard(text, parts),
+  textOfContent: (c) => textOfContent(c), // 真源 route-wire：part 数组不许糊成 [object Object]
+  displaySrcOfPart: (p) => displaySrcOfPart(p), // 右键缩略图按 src 对回 part 用同一把取址尺
+  document: typeof document !== 'undefined' ? document : null,
+  window: typeof window !== 'undefined' ? window : null,
+  Event: typeof Event !== 'undefined' ? Event : null, // DOM 全局必须喂引用：模块闭包在 node realm，裸写 document 在 vm 测试里必抛（见模块头注释）；typeof 守卫 = 宽松桩缺 Event 也不在装载期抛
+});
+
+/* ---------------- 附件统一入口（批次 22，清单第 12 条「上传文件/图片统一管理」）----------------
+   2026-11-21 第十刀起 appendAttachments / reportAttachProblems / addFiles / bindDropUpload
+   整体住在 composer.js（「三条来路一条流水线」四条纪律、「这一批没做的：非图片文件三条路」
+   的论证都在那边头注释），经 globalThis 别名调用。
+   四个纯函数（formatBytes / planAttach / attachProblemLine / attachSummaryText）真源在
+   text-bits.js（第三刀），composer.js 经 configure 喂。
+   ⚠ 设置窗那个 fmtBytes（隐私批次 2/3）是**另一份口径**，不在这一族里 —— 别顺手合并。 */
+
+/* ---------------- 提示面（批次 23；2026-11-21 拆 app.js 第六刀） ----------------
+   实现（toastMs / hideToast / showToast / initToast + toastTimer/toastKind +
+   normalizeImported / importOutcomeText / importSessionFiles）整体搬进 feedback.js
+   （UMD，同 CtxMenu 先例，index.html 里在 app.js 之前加载）—— 批次 23 的「七面分工表」、
+   两条纪律（模态只许破坏性操作 / 不回话一律非模态）与导入会话「部分成功必须说出来」的论证
+   随实现住在那个文件的头注释里，这里只留指针。
+   别名形状照陷阱 93/94/95 三件套：函数挂 globalThis（test-feedback 全走 ctx.x）；
+   碰 app.js 真源的四样（api / sessions / saveNow / renderSidebar / uid）经 configure 走
+   箭头函数别名层 —— test-feedback 用 saveNow = spy 换全局绑定钉「零成功不惊动磁盘」，
+   直呼闭包会让 spy 静默失效（陷阱 94）；document 喂引用（陷阱 95，typeof 守卫）。
+   sessions 喂的是 state.sessions 的活引用（导入 push 的就是它）。 */
+Object.assign(globalThis, {
+  toastMs: Feedback.toastMs,
+  hideToast: Feedback.hideToast,
+  showToast: Feedback.showToast,
+  initToast: Feedback.initToast,
+  normalizeImported: Feedback.normalizeImported,
+  importOutcomeText: Feedback.importOutcomeText,
+  importSessionFiles: Feedback.importSessionFiles,
+});
+Feedback.configure({
+  document: typeof document !== 'undefined' ? document : null, // 陷阱 95：模块闭包在 node realm，DOM 全局必须喂引用
+  api: () => window.api,
+  sessions: () => state.sessions,
+  saveNow: (sess) => saveNow(sess),
+  renderSidebar: () => renderSidebar(),
+  uid: () => uid(),
+});
+
+/* 孤儿 assistant：空正文、无工具、无 error、也没盖 stopped —— 说明**收尾该跑到的地方一个都没跑到**
+   （渲染层重载 / 硬杀进程时正生成）。真库实测（2026-10-18）：33 条空 assistant，其中 23 条是这个形状，
+   用户当天按过很多次 Ctrl+R，而 Ctrl+R 会重建渲染层、把 state.streams 整条丢掉 ⇒ 那条流再也没人收尾。
+   为什么必须标：屏上只剩一个空白气泡，既不说「没成功」也不给「继续生成」，用户只能重发一遍 ——
+   于是历史里又多一条空的，而他始终不知道发生过什么。
+   只在**真改了东西**时落一次盘（首次启动一次，之后每次都是 0 条，不产生额外写盘）。 */
+function isOrphanAssistant(m) {
+  if (!m || m.role !== 'assistant') return false;
+  if (String(m.content || '').length) return false;              // 有正文：正常回答，不归这条管
+  if (m.tool_calls && m.tool_calls.length) return false;         // 工具轮：正文本来就可能空着
+  if (m.error || m.stopped || m.truncated) return false;         // 已经有人给它盖过章（失败/停止/截断）
+  return true;
+}
+
+function markOrphanAssistants(onlySess) {
+  let n = 0;
+  const touched = [];
+  /* 阶段③（2026-12-01）：只标**已加载**的会话 —— 摘要行的 messages 是占位 []，遍历它
+     是静默空转（不崩不红、功能消失）。未加载行的补标由 ensureLoaded 在正文到位那一刻做，
+     开机全库补标由主进程 lean 下发前做（ipc.js）—— 三处合起来覆盖面与旧全库遍历相同。 */
+  const list = onlySess ? [onlySess] : (state.sessions || []).filter((s) => s && s.loaded !== false);
+  for (const sess of list) {
+    let hit = false;
+    for (const m of sess.messages || []) {
+      if (!isOrphanAssistant(m)) continue;
+      m.stopped = true;
+      m.stoppedOrphan = true; // 渲染层据此改文案：不许把「没收尾」说成「你按了停止」
+      n++;
+      hit = true;
+    }
+    if (hit) touched.push(sess);
+  }
+  if (n) {
+    try { if (window.api && window.api.note) window.api.note('ORPHAN_EMPTY', '空 assistant 补标 stopped ' + n + ' 条'); } catch { /* 留痕不许打断启动 */ }
+    // 锁定态主进程拒收写盘，别去撞（屏上照样标，只是这次存不下）。
+    // 逐条 save-one（2026-12-01）：开机补标只动了这几条会话，无参 scheduleSave() 是整库 ——
+    // 真库上一次 5–11s，恰好落在启动窗口里（用户报「开启时间长」的其中一刀）。
+    if (!state.sessionsLocked) { for (const sess of touched) scheduleSave(sess); }
+  }
+  return n;
+}
+
+(async function boot() {
+  const s = await window.api.getState();
+  state.settings = s.settings;
+  // 权限清单（清单第 11 条）：清单本体由主进程下发（名字/说明的真源在 src/main/permissions.js），
+  // 开关状态用主进程归一化过的那份 —— 渲染层不自己实现「缺字段算开」，免得出现第二份真源。
+  state.permissionCaps = Array.isArray(s.permissionCaps) ? s.permissionCaps : [];
+  // 保存期限（清单第 5 条）：四档的名字/说明同样由主进程下发（界面不抄文案），
+  // 外加**上次启动清理的结果** —— 界面据此说「这次开机擦掉了什么」，而不是让用户猜它到底生效没有。
+  state.retentionTiers = Array.isArray(s.retentionTiers) ? s.retentionTiers : [];
+  state.retentionReport = s.retentionReport || null;
+  state.sessions = s.sessions || [];
+  state.secureStorage = !!s.secureStorage; // 主进程告知密钥落盘是否已用系统加密（设置页据此显示状态）
+  state.blobsMaxBytes = Number(s.blobsMaxBytes) || 0; // 图片体积上限由主进程下发（渲染层不再写 8MB 字面量）
+  state.sessionsLocked = !!s.sessionsLocked; // 会话历史锁定态（隐私批次 6）：主进程拒绝写盘，界面必须说话
+  state.sessionsLockedReason = s.sessionsLockedReason || '';
+  markOrphanAssistants(); // 先把「收尾没跑到」的空回答标成已中断（屏上不许出现既无失败提示又无继续按钮的空气泡）
+  showMigrationNotice(s.blobsMigration); // 迁移失败 → 一次性黄条（成功/无迁移不出现）
+  if (state.sessionsLocked) {
+    showSessionsLockedNotice(state.sessionsLockedReason);
+    disableInput(true); // 发出去也存不下（主进程拒绝覆盖那份密文），先别让用户白写
+  }
+  // 最近一次保存失败（含「加密失败」这种不该静默的情况）：开机就在输入条上方说一次
+  if (s.storeSaveError) showComposerWarn('⚠ 上一次改动没能写入磁盘：' + s.storeSaveError);
+  applyTheme(state.settings.theme || 'system');
+  // 启动落点（批次 17）：默认落在**新对话主页** —— 不替用户挑一条会话（老行为是自动选中最近的
+  // 那条，一打开就是上次的上下文）。想回到上次那个，在设置里选「上次的对话」。
+  // 这里直接造空草稿而不是调 newChat()：newChat 会抢焦点、且它的「已有草稿就返回」守卫
+  // 会在后续点 ＋ 时早退（草稿空着本来就该复用，这里是**首次**建，走同一条数据形状）。
+  // 草稿不落盘（store.diskPayload 过滤 ephemeral/draft），退出即弃。
+  if (state.settings.startupMode === 'last' && state.sessions.length) {
+    state.activeId = [...state.sessions].sort((a, b) => b.updatedAt - a.updatedAt)[0].id;
+    /* 阶段③：启动落点是「上次的对话」时，那条会话还是摘要行 —— 先画占位再异步取正文，
+       到位后只有落点没变才重画（与 switchSession 同一条纪律）。默认落点（新对话草稿）
+       不预取任何正文：开机零正文 IPC，这正是这一刀的收益来源。 */
+    const lastSess = state.sessions.find((s) => s && s.id === state.activeId);
+    if (lastSess && lastSess.loaded === false) {
+      ensureLoaded(lastSess).then((ok) => {
+        if (ok && !state.draft && state.activeId === lastSess.id) { renderMessages(); syncMsgSearch(); }
+      });
+    }
+  } else {
+    state.draft = { id: uid(), title: '新对话', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+  }
+  document.body.classList.add('rail-only'); // 默认沉浸式：会话面板收起，点 ☰ 展开
+  bind();
+  updateComposerModel();
+  updateSendState();
+  renderSidebar();
+  renderMessages();
+  requestAnimationFrame(tick);
+  setInterval(renderDog, RENDER_DOG_MS); // 渲染看门狗（批次 34）：这条不依赖 rAF —— 帧停了它照样跑
+  /* 从磁盘回拽当前会话（把「Ctrl+R」自动化）：定时器放在这个 IIFE 里，与 renderDog 同一条纪律 ——
+     顶层再起一个 repeating timer 会让**跑 app.js 的测试**（test-smooth-pace / test-ui-surfaces 用的是
+     真 Node 定时器）永远退不出进程（实测：摘要都打完了，命令还在挂）。 */
+  setInterval(() => { reconcileVisible(); }, RECONCILE_MS);
+  // 启动失败防线收口（boot-fail.js）：boot 走到这里 = 渲染层完整活着，此后运行时错误
+  // 归错误条/toast 体系管，不再触发「没能完整加载」横幅（缺席时静默跳过，单测沙箱没有它）。
+  if (window.SanchoBootFail && typeof window.SanchoBootFail.markBootOk === 'function') window.SanchoBootFail.markBootOk();
+})();
+
+// 工具确认条渲染的安全边界（renderToolConfirmBarSafely）：2026-11-21 第十一刀起住在
+// tool-confirm.js（TDZ 事故原型 + 兜底三件事 + finally 无条件解锁的论证在那边头注释），
+// 经 globalThis 别名调用（onToolCall / revokeEditTrust）。
+
+/* 表格有内容没能显示出来时，在界面上说一句话（2026-10-20「同一个表格 prompt，千问那边总是塌」排查）。
+   为什么必须有：marked 对「行比表头多一格」是**静默丢最后一列**，界面上看起来只是一张少了一列的
+   卡片 —— 比整表塌成 <p> 更难发现；用户不会知道自己的备注被吞了。
+   提示挂在正文里、跟警告色走（.md-warn），不打断阅读。重复渲染不会叠加：renderMarkdown 每帧
+   先整体重置 innerHTML，本函数只是在末尾补一个节点。 */
+function showTableWarn(container, warnings) {
+  const list = warnings || [];
+  if (container.dataset) {
+    if (list.length) container.dataset.tableWarn = list.map((w) => `${w.kind}@${w.line}`).join(',');
+    else delete container.dataset.tableWarn;
+  }
+  if (!list.length) return;
+  console.warn('[table] 有内容没能显示出来：', list);
+  const lost = list.filter((w) => w.kind === 'extra-cells').length;
+  const note = document.createElement('div');
+  note.className = 'md-warn';
+  note.textContent = lost
+    ? `这张表有 ${lost} 行的格子数比表头多，多出来的内容没能显示（原文里还在，可选中消息复制）`
+    : '这张表的格式有问题，可能有内容没能显示';
+  container.appendChild(note);
+}

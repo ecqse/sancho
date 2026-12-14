@@ -1,0 +1,5 @@
+# 隐私批次 11 的 e2e 夹具（不是凭证！）
+# 下面这行是**明显编造**的样例钥匙：全 f 的 sk- 串，只为钉住「工具输出进会话那一刻被掩成
+# 占位符」这条路。它不是任何服务商的钥匙，也不对应任何账号。
+API_KEY=sk-ffffffffffffffffffffffffffffffff
+DEBUG=0

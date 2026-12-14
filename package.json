@@ -1,0 +1,60 @@
+{
+  "name": "sancho",
+  "version": "0.1.0",
+  "private": true,
+  "description": "个人用 AI 桌面客户端：多协议大模型对话 + 本地文件工具",
+  "author": "sancho-dev",
+  "license": "SEE LICENSE IN LICENSE",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tools/run-tests.js",
+    "e2e": "powershell -File e2e-run.ps1",
+    "e2e:blobs": "powershell -File e2e-blobs.ps1",
+    "e2e:retention": "powershell -File e2e-retention.ps1",
+    "codemap": "node tools/check-codemap.js",
+    "check:e2e": "node tools/check-e2e.js",
+    "dist": "electron-builder --win portable",
+    "dist:precache": "node tools/dist-precache.js",
+    "dist:bg": "node tools/dist-build.js"
+  },
+  "build": {
+    "appId": "com.sancho.desktop",
+    "productName": "Sancho",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "portable",
+        "nsis"
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "portable": {
+      "artifactName": "Sancho-${version}-portable.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "artifactName": "Sancho-${version}-setup.exe",
+      "shortcutName": "Sancho",
+      "uninstallDisplayName": "Sancho"
+    }
+  },
+  "devDependencies": {
+    "electron": "^44.0.0",
+    "electron-builder": "^26.15.3"
+  },
+  "dependencies": {
+    "@highlightjs/cdn-assets": "^11.12.0",
+    "dompurify": "^3.2.0",
+    "marked": "^15.0.0"
+  }
+}

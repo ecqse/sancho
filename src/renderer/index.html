@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: sancho-blob:; connect-src 'self'"
+  />
+  <title>Sancho</title>
+  <link rel="icon" href="../../assets/favicon.ico" />
+  <link id="hljs-dark" rel="stylesheet" href="../../node_modules/@highlightjs/cdn-assets/styles/github-dark.min.css" disabled />
+  <link id="hljs-light" rel="stylesheet" href="../../node_modules/@highlightjs/cdn-assets/styles/github.min.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="rail-only no-msgs">
+  <!-- 启动失败横幅（2026-12 崩溃事故防线）：渲染层脚本没加载全/ boot 抛错时由 boot-fail.js 填文案并取消 hidden。
+       初始 hidden = 正常启动零痕迹；no-JS 时它保持隐藏（app 本来就整体依赖 JS）。 -->
+  <div id="boot-fail" role="alert" hidden></div>
+  <div id="app">
+    <aside id="sidebar">
+      <div id="rail">
+        <button id="new-chat" class="rail-btn" aria-label="新对话">＋</button>
+        <button id="new-ephemeral" class="rail-btn" aria-label="新建临时会话（只在内存里，退出即弃）">🕶</button>
+        <!-- 🎓 学习目录入口已删（2026-12 学习功能整体退役，用户拍板「半残功能我想砍了」）：
+             老库 mode:'study' 会话由 store.migrateStudyMode 摘标降级，规矩保留为自定义提示词。 -->
+        <button id="rail-toggle" class="rail-btn" aria-label="展开/收起会话列表">☰</button>
+        <!-- 📖 CPA 备考入口已删（2026-12 备考模块整体退役，用户拍板「先去掉，有时间再做」）：
+             模块/IPC/markup/CSS 同批清走；工作目录 cpa/ 的题库与作答数据原样保留。 -->
+        <button id="open-usage" class="rail-btn" aria-label="用量看板"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="20" x2="20" y2="20"/><polyline points="6 16 10 10 14 13 18 6"/></svg></button>
+        <button id="open-settings" class="rail-btn" aria-label="API 设置">⚙</button>
+        <button id="theme-toggle" class="rail-btn" aria-label="切换主题">☀</button>
+      </div>
+      <div id="session-panel">
+        <div id="session-search-wrap">
+          <input id="session-search" type="text" placeholder="搜索会话…" />
+          <button id="import-session" class="rail-btn-small" aria-label="导入会话"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v10"/><polyline points="8 9 12 13 16 9"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></button>
+        </div>
+        <div id="session-list"></div>
+      </div>
+    </aside>
+
+    <main id="main">
+      <header id="nav-bar">
+        <span id="nav-title">MiniChat</span>
+        <button id="open-msg-search" class="nav-btn" type="button" aria-label="问题目录：这条对话里我问过什么（Ctrl+F）" title="问过的（Ctrl+F）">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/><circle cx="4.5" cy="6" r="0.5"/><circle cx="4.5" cy="12" r="0.5"/><circle cx="4.5" cy="18" r="0.5"/></svg>
+          <!-- 2026-12：文字标签删掉（用户原话「问过的这几个字太丑陋了，要么就删了」）——
+               只留目录图标，语义靠 aria-label + title（悬停可见）；Ctrl+F 仍是主入口。 -->
+        </button>
+        <!-- 2026-12：「收起对话」钮连功能一起删（用户原话「整个按钮加功能删」）。
+             它的显隐判据太碎（空态整条 nav 隐藏 / 纯工具轮不算可折叠轮 / 有普通轮才出现），
+             用户看到的就是「有时有有时没有」。逐轮折叠一并退役：历史默认全展开。 -->
+      </header>
+      <!-- 问题目录（2026-12）：Ctrl+F 或 nav-bar「问过的」唤出。点开即列本会话问过的问题
+           （忘了问过什么时靠它认），点条目展开该轮并滚过去；过滤框可留空，想起来词再收窄。
+           纯视图态（不进 store / 不走 IPC），实现见 msg-search.js。 -->
+      <div id="msg-search" hidden>
+        <div id="msg-search-row">
+          <input id="msg-search-input" type="text" placeholder="过滤…（可留空；↑↓/Enter 翻，Esc 关）" autocomplete="off" spellcheck="false" />
+          <span id="msg-search-count"></span>
+          <button id="msg-search-close" type="button" aria-label="关闭问题目录">✕</button>
+        </div>
+        <div id="msg-search-panel" hidden><div id="msg-search-list"></div></div>
+      </div>
+      <div id="messages"></div>
+
+      <!-- 学习目录 #study-view + 随堂提问 #study-ask（批次 48–56）已整体删除：
+           2026-12 学习功能退役（用户拍板），模块/IPC/markup/CSS 同批清走。 -->
+
+      <!-- CPA 做题视图 #cpa-view 已随备考模块 2026-12 整体退役删除（同学习功能先例）。 -->
+
+      <div id="composer">
+        <div id="toast" hidden></div>
+        <div id="undo-toast" hidden><span id="undo-text"></span><button id="undo-btn">撤销</button></div>
+        <div id="eph-note" hidden></div>
+        <div id="attach-row" hidden></div>
+        <div id="composer-warn" class="composer-warn" hidden></div>
+      <!-- 2026-12：输入条改「一条线 → 点开成对话框」（用户原话「能设置成一条线，然后点击会产生
+           一个对话框的形式吗」+「发送后自动收回成线」）。收起态只剩这颗线钮；展开态是下面
+           原有的 #composer-row（同一批 DOM/监听器，零重写）。显隐归 app.js 的 setComposerOpen /
+           syncComposerLine 管：**发送后自动收回成线**（终版口径）、**流式中也保持线态**（2026-12
+           「它在思考的时候也应该变成线」：停止钮以线尾风车 .cl-stop 留在线上）、
+           待确认/警告条挂着时强制展开、有草稿/附件时保留草稿（点开即见，不画额外信号）。初始 = **线态**（composerOpen 初值 false 同口径）：默认就是
+           一条线，新对话主页也是线（newChat 不再强制展开）；no-JS 时线钮点不开，但 app 本来就整体依赖 JS。 -->
+      <!-- v3（2026-12）：线钮与框叠进同一个 grid 槽（.composer-stack），同宽同几何，
+           展开/收起 = 同一颗框长高/塌下 + 交叉淡入淡出，不再是两颗 DOM 硬切（用户原话「看着诡异」）。 -->
+      <div class="composer-stack">
+      <!-- 2026-12 二修：回到底部挪进 stack 内悬浮（absolute，不占流）—— 显隐不再改输入区高度 -->
+      <div id="scroll-wrap"><button id="scroll-bottom" hidden>↓ 回到底部</button></div>
+      <button id="composer-line" type="button" aria-label="展开输入框">
+        <span class="cl-text">说点什么…</span>
+        <!-- 线尾风车（2026-12「它在思考的时候也应该变成线」）：流式中且收起态才亮，
+             点它=停止生成（stopSend）。停止钮的安全底线从「强制展开」换成「留在线上」。 -->
+        <span class="cl-stop" hidden role="button" tabindex="0" aria-label="停止生成" title="停止生成"></span>
+      </button>
+      <div id="composer-row" hidden>
+          <div id="model-menu" hidden>
+            <input id="model-menu-filter" type="text" placeholder="过滤模型…" autocomplete="off" spellcheck="false" />
+            <div id="model-menu-list"></div>
+          </div>
+          <button id="attach-btn" aria-label="添加图片">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+          <button id="composer-auto" type="button" aria-label="自动选模型" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3l5.8 1.9-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z"/></svg></button>
+          <button id="composer-model" type="button" aria-label="切换模型"></button>
+          <button id="send-btn" class="primary" aria-label="发送">↑</button>
+        </div>
+      </div><!-- /.composer-stack -->
+      </div>
+    </main>
+  </div>
+
+  <dialog id="usage-dialog">
+    <div class="usage-content">
+      <div class="usage-header">
+        <h2>用量</h2>
+        <button id="close-usage" class="dialog-close">✕</button>
+      </div>
+      <div class="usage-summary">
+        <div class="usage-stat"><div class="usage-value" id="usage-total-cost">-</div><div class="usage-label" id="usage-total-cost-label">估算总费用（元）</div></div>
+        <div class="usage-stat"><div class="usage-value" id="usage-total-input">-</div><div class="usage-label">输入 tokens</div></div>
+        <div class="usage-stat"><div class="usage-value" id="usage-total-output">-</div><div class="usage-label">输出 tokens</div></div>
+      </div>
+      <div class="usage-section">
+        <h3>每日花费 · 最近 14 天</h3>
+        <div id="usage-chart" class="usage-chart"></div>
+      </div>
+      <div class="usage-section">
+        <h3>花费最高的会话</h3>
+        <div id="usage-top" class="usage-top"></div>
+      </div>
+      <div class="usage-section">
+        <h3>按模型 <span class="usage-hint">用过的每个模型都列；「未配价」= 价目表里没有它，tokens 照记、费用算不出</span></h3>
+        <div id="usage-models" class="usage-models"></div>
+      </div>
+      <div class="usage-section">
+        <h3>价目表 <span class="usage-hint">元 / 百万 tokens；表中顺序也是「自动选模型」同档决胜的偏好序</span></h3>
+        <div id="pricing-editor" class="pricing-editor"></div>
+        <div class="pricing-foot">
+          <span id="pricing-status" class="hint"></span>
+          <button id="sync-pricing" type="button" class="pricing-sync" title="拉取阿里云百炼官方定价页，只补表里没有的模型；你改过的价一分不动">同步官方价</button>
+          <button id="save-pricing" class="btn-primary">保存价目表</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="settings-dialog">
+    <form id="settings-form" method="dialog" autocomplete="off">
+      <div class="settings-shell">
+        <!-- 左分区导航：点击滚到对应分区（折叠区自动展开）；滚动时反向高亮，见 app.js bindSettingsNav -->
+        <nav class="settings-nav" aria-label="设置分区">
+          <div class="settings-head">
+            <h2>设置</h2>
+            <p class="settings-sub">接口与模型常改，其余按需</p>
+          </div>
+          <button type="button" class="setnav-item active" data-goto="provider-section">接口</button>
+          <button type="button" class="setnav-item" data-goto="model-section">模型</button>
+          <button type="button" class="setnav-item" data-goto="perm-section">权限</button>
+          <button type="button" class="setnav-item" data-goto="settings-advanced">高级设置</button>
+          <button type="button" class="setnav-item" data-goto="settings-data">隐私与数据</button>
+        </nav>
+        <div class="settings-main">
+          <div class="settings-body">
+      <!-- 接口：整组一张卡，与「模型」卡同款几何，避免一半有框一半裸奔的割裂感 -->
+      <section id="provider-section" class="set-group">
+        <div class="set-group-head">
+          <span class="set-group-title">接口</span>
+          <span class="set-group-tools">
+            <button id="add-provider" type="button" class="mini-btn" aria-label="添加接口">＋</button>
+            <button id="del-provider" type="button" class="mini-btn danger" aria-label="删除当前接口">删除</button>
+          </span>
+        </div>
+        <div class="provider-select-wrap">
+          <button id="provider-select" type="button" class="mini-select" aria-haspopup="listbox" aria-label="切换接口">
+            <span id="provider-select-label" class="mini-select-label">选择接口</span>
+            <span class="mini-select-caret"></span>
+          </button>
+          <div id="provider-menu" class="mini-menu" hidden></div>
+        </div>
+        <label class="set-row field"><span class="field-name">名称</span>
+          <input id="set-provider-name" type="text" placeholder="如：百炼、DeepSeek、OpenAI" />
+        </label>
+        <label class="set-row field"><span class="field-name">Base URL</span>
+          <input id="set-baseurl" type="text" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+        </label>
+        <div id="baseurl-hint" class="hint" hidden>多数 OpenAI 兼容服务需要以 /v1 结尾</div>
+        <!-- 明文 http：请求内容与 API Key 明文过网。只警示不拦（本机回环地址不算，见 app.js insecureBaseUrl） -->
+        <div id="baseurl-warn" class="hint err" hidden></div>
+        <!-- 协议（2026-12 多协议）：openai = 兼容接口（默认，老行为）；anthropic / gemini = 官方 API 直连。
+             真源在 provider.protocol，主进程 settings:save 归一化；翻译层 src/shared/protocol.js。 -->
+        <label class="set-row field"><span class="field-name">协议</span>
+          <select id="set-protocol" aria-label="接口协议">
+            <option value="openai">OpenAI 兼容（默认，多数中转/网关）</option>
+            <option value="anthropic">Anthropic 官方（Claude）</option>
+            <option value="gemini">Google 官方（Gemini）</option>
+          </select>
+        </label>
+        <div id="protocol-hint" class="hint" hidden></div>
+        <label class="set-row field"><span class="field-name">API Key</span>
+          <input id="set-apikey" type="password" placeholder="sk-..." />
+        </label>
+        <!-- 账户余额（2026-12 恢复：用户明确要「不然我怎么看余额，每次等着用完才发现」）。
+             放在「接口」卡尾部而不是高级区：余额是当前接口的属性，跟着接口切换显隐
+             （updateBalanceUI）：DeepSeek → 用 API Key 查；阿里云/百炼 → 用 AccessKey 查
+             （下面两框仅阿里云显示）；其他接口整块隐藏。字段样式与本卡 label 同款，不再另起一套行式。 -->
+        <div id="balance-section">
+          <div id="balance-aliyun-fields">
+            <label class="set-row field"><span class="field-name">AccessKey ID</span>
+              <input id="set-akid" type="text" placeholder="LTAI...（可选，仅查余额用）" />
+            </label>
+            <label class="set-row field"><span class="field-name">AccessKey Secret</span>
+              <input id="set-aksecret" type="password" placeholder="sk-...（可选，仅查余额用）" />
+            </label>
+          </div>
+          <div class="set-row">
+            <div class="set-txt">
+              <span class="set-name" id="balance-label-text">账户余额</span>
+              <span id="balance-result" class="hint"></span>
+            </div>
+            <button id="balance-query" type="button">查询余额</button>
+          </div>
+        </div>
+      </section>
+      <!-- 模型：与「接口」同款卡片；获取列表放卡头右上，列表就地摊在卡内 -->
+      <section id="model-section" class="set-group">
+        <div class="set-group-head">
+          <span class="set-group-title">模型</span>
+          <button id="fetch-models" type="button" class="mini-btn" aria-label="获取模型列表">获取列表</button>
+        </div>
+        <input id="set-model" type="text" aria-label="模型 ID" placeholder="模型 ID（如 qwen-plus）；输入关键字可过滤下方列表" />
+        <div id="model-picker" hidden>
+          <div id="model-picker-list"></div>
+        </div>
+      </section>
+      <!-- 权限清单（清单第 11 条）：**不放进任何折叠区** —— 它是「这台电脑上的模型被允许做什么」
+           的唯一一处答案，藏进折叠区就等于没有（用户的抱怨正是「设置里要看的东西还得先展开」）。
+           每一行的开关**点一下立即生效**（走 app:set-permission，不等「保存」）。
+           行本身由主进程下发的清单渲染（名字/说明的真源在 src/main/permissions.js），
+           见 app.js 的 renderPermissionList —— 界面不抄一份文案。 -->
+      <section id="perm-section" class="set-group">
+        <div class="set-group-head">
+          <span class="set-group-title">权限</span>
+          <button id="perm-reset" type="button" class="mini-btn">全部打开</button>
+        </div>
+        <div class="hint">这里管的是<b>模型的工具调用</b>与<b>本应用的系统能力</b>。开关<b>点一下立即生效</b>（不用点「保存」）；关掉之后主进程会直接拒绝，并把理由回给模型 —— 它多半会换一种做法，或者告诉你这件事做不了。工具调用另有一层<b>逐次确认</b>，两道都通过才会真执行。</div>
+        <div id="perm-list"></div>
+        <div id="perm-status" class="hint"></div>
+      </section>
+      <!-- 高级（2026-12 设置重设计）：不再是折叠区 —— 用户原话「设置滑块还是要点一下才能滑到
+           高级设置」。左导航点它=滚到这段，滚轮一路滑到底，没有「先展开」这道闸。
+           同批删掉两个没人用的功能：两个罚项（frequency/presence_penalty，说明自己都写着
+           「不推荐」）——「不用的功能就删了」。余额查询**保留**（用户明确要），挪去「接口」卡尾部。
+           老库里已存的罚项值保存时按 null 归一（= 不发），主进程 chat-service 只认 number，天然兼容。 -->
+      <section id="settings-advanced" class="set-group">
+        <div class="set-group-head"><span class="set-group-title">高级</span></div>
+        <div class="adv-body">
+      <!-- 2026-12 密度收口：17 行平铺 → 按语义分小节（.set-sub），组内紧、组间松。
+           纯包装层：id / data-* / 事件链一个没动，JS 全局查找不受层级影响。 -->
+      <div class="set-sub">
+      <div class="set-sub-head">外观与启动</div>
+      <!-- 行式设置：左「名字 + 一句说明」右「控件」。开关一律 .switch 滑块、数字一律右对齐窄框，
+           不再让裸复选框和整行灰输入框占满一屏。
+           数字框不写原生 min/max/step（陷阱 9：requestSubmit 会被交互式校验整表拦下） -->
+      <!-- 外观两行（批次 17）：主题三档（含「跟随系统」）+ 启动落点。两者与侧栏 ◐ 钮共用同一个
+           state.settings.theme / startupMode（见 app.js applyTheme / syncThemeSeg / syncStartupSeg）。 -->
+      <div class="set-row">
+        <div class="set-txt"><span class="set-name">主题</span><span class="set-desc">「跟随系统」随 Windows 深浅色自动切；侧栏 ◐ 钮也能一键轮换三档</span></div>
+        <span class="seg" id="theme-seg">
+          <button type="button" class="seg-btn" data-theme-opt="light">浅色</button>
+          <button type="button" class="seg-btn" data-theme-opt="dark">深色</button>
+          <button type="button" class="seg-btn" data-theme-opt="system">跟随系统</button>
+        </span>
+        <input id="set-theme" type="hidden" value="system" />
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><span class="set-name">启动时</span><span class="set-desc">打开软件落在「新对话」主页，还是回到上次那个对话</span></div>
+        <span class="seg" id="startup-seg">
+          <button type="button" class="seg-btn" data-startup-opt="new">新对话</button>
+          <button type="button" class="seg-btn" data-startup-opt="last">上次的对话</button>
+        </span>
+        <input id="set-startup" type="hidden" value="new" />
+      </div>
+      </div>
+      <div class="set-sub">
+      <div class="set-sub-head">生成与工具</div>
+      <div class="set-row">
+        <div class="set-txt"><span class="set-name">生成温度</span><span class="set-desc">0 最保守、2 最发散；留空由服务端决定</span></div>
+        <input id="set-temp" class="num" type="number" placeholder="自动" />
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><span class="set-name">工具调用轮次上限</span><span class="set-desc">模型连续操作文件的次数；改代码类任务建议 48 以上，封顶 200</span></div>
+        <input id="set-maxrounds" class="num" type="number" placeholder="48" />
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><span class="set-name">上下文窗口</span><span class="set-desc">tokens；留空按模型自动判断</span></div>
+        <input id="set-context-window" class="num wide" type="number" placeholder="自动" />
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><span class="set-name">自动选模型取向</span><span class="set-desc">开启「自动选模型」后生效</span></div>
+        <span class="seg" id="autoroute-seg">
+          <button type="button" class="seg-btn" data-opt="quality">质量</button>
+          <button type="button" class="seg-btn" data-opt="balanced">均衡</button>
+          <button type="button" class="seg-btn" data-opt="cost">省钱</button>
+        </span>
+        <input id="set-autoroute-optimize" type="hidden" value="balanced" />
+      </div>
+      </div>
+      <div class="set-sub">
+      <div class="set-sub-head">文件目录</div>
+      <div class="set-row stack">
+        <div class="set-txt"><span class="set-name">工作目录</span><span class="set-desc">文件工具的默认位置；run_command 的当前目录也只认这里</span></div>
+        <span class="row">
+          <input id="set-workspace" type="text" placeholder="未设置时写/执行类工具将被拒绝" />
+          <button id="pick-workspace" type="button">选择文件夹</button>
+        </span>
+      </div>
+      <div class="set-row stack">
+        <div class="set-txt"><span class="set-name">资料目录</span><span class="set-desc">再给工具一个可读写的位置（讲义、资料、参考文档）；留空 = 不启用。用绝对路径指向这里的文件</span></div>
+        <span class="row">
+          <input id="set-materials" type="text" placeholder="留空 = 不启用" />
+          <button id="pick-materials" type="button">选择文件夹</button>
+        </span>
+      </div>
+      <div class="set-row stack">
+        <div class="set-txt"><span class="set-name">文档目录</span><span class="set-desc">只有这个目录里的 Word/Excel/PPT（docx/xlsx/pptx 等新格式）与 PDF（文本层；扫描件/加密不行）允许提取正文给 AI 读；其余位置照旧禁止。老格式 doc/xls、WPS 专有格式仍不支持（请另存为新格式）。写入/修改/命令不受此豁免；留空 = 不启用</span></div>
+        <span class="row">
+          <input id="set-docdir" type="text" placeholder="留空 = 不启用" />
+          <button id="pick-docdir" type="button">选择文件夹</button>
+        </span>
+      </div>
+      <div class="set-row stack">
+        <div class="set-txt"><span class="set-name">禁碰名单</span><span class="set-desc">用户点名不许工具碰的位置：读、写、列目录、搜索、命令一律硬拒，没有豁免。一行一个路径（绝对路径，或相对工作目录）；目录含其下全部</span></div>
+        <textarea id="set-deny-paths" rows="3" placeholder="一行一个，例如：&#10;D:\私人\日记&#10;secrets&#10;留空 = 不启用"></textarea>
+      </div>
+      </div>
+      <div class="set-sub">
+      <div class="set-sub-head">提醒与调试</div>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">调试模式</span><span class="set-desc">记录请求/响应到 userData/debug/</span></div>
+        <input id="set-debug" type="checkbox" class="switch" />
+      </label>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">任务栏闪烁提醒</span><span class="set-desc">需要你点击或回答完成时闪图标（仅窗口不在前台时闪）</span></div>
+        <input id="set-flash" type="checkbox" class="switch" />
+      </label>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">允许明文保存密钥（不推荐）</span><span class="set-desc">仅当系统加密不可用时才有意义；勾选后 API Key 会以明文写入 store.json</span></div>
+        <input id="set-plaintext" type="checkbox" class="switch" />
+      </label>
+      <div class="set-row">
+        <div class="set-txt"><span class="set-name">调试日志正文截断</span><span class="set-desc">每段正文最多保留多少字（含工具调用参数；0 = 不截断，不推荐）</span></div>
+        <input id="set-debug-text" class="num" type="number" placeholder="200" />
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><span class="set-name">调试日志响应截断</span><span class="set-desc">响应原文最多保留多少字（0 = 不截断，不推荐）</span></div>
+        <input id="set-debug-resp" class="num wide" type="number" placeholder="8000" />
+      </div>
+      <div class="set-row stack">
+        <div class="set-txt"><span class="set-name">自定义路由规则</span><span class="set-desc">一行一条「正则 = 模型名」；命中即用该模型，优先于自动判断</span></div>
+        <textarea id="set-autoroute-rules" class="code" rows="2" placeholder="^翻译 = gpt-4.1-nano&#10;报错|Error|报错 = claude-sonnet-4"></textarea>
+      </div>
+      <div class="set-row stack">
+        <div class="set-txt"><span class="set-name">视觉能力声明</span><span class="set-desc">一行一个模型名 = 它支持看图；写 providerId::模型名 则只对该接口生效；前缀 ! 表示明确不支持（全角 ！ 同样认）。名字里带 vl/vision/omni 的无需填</span></div>
+        <textarea id="set-vision" class="code" rows="2" placeholder="my-gateway-alias&#10;!text-only-model&#10;p1789368660480::qwen3.8-max"></textarea>
+      </div>
+      <div id="debug-panel" hidden>
+        <div class="debug-header">最后一次请求/响应</div>
+        <div id="debug-content" class="debug-content"></div>
+      </div>
+      </div>
+      <div class="set-sub">
+      <div class="set-sub-head">提示词与问候</div>
+      <div class="set-row stack">
+        <div class="set-txt"><span class="set-name">系统提示词</span><span class="set-desc">可选；每次对话开头自动附加的角色设定</span></div>
+        <textarea id="set-system" rows="2" placeholder="每次对话开头自动附加的角色设定"></textarea>
+      </div>
+      <div class="set-row stack">
+        <div class="set-txt"><span class="set-name">问候语池</span><span class="set-desc">一行一句：brand|正文；前缀 MM-DD| 或 YYYY-MM-DD| 为指定日；留空只用内置那一句「你好」</span></div>
+        <textarea id="set-greetings" rows="3" placeholder="今天|想聊点什么？&#10;01-01|新年好|新的一年聊点什么？"></textarea>
+      </div>
+      </div>
+        </div>
+      </section>
+      <!-- 隐私与本地数据（隐私批次 2/3/7）：单独一块，不塞进「高级设置」。理由：这里面有一个会
+           「悄悄多出一次出网请求」的开关，还有一个能删掉全部会话的按钮 —— 它们该被看见。
+           2026-12 起与「高级」同款：常开分区，不是折叠区（滚轮直达，不用先点一下）。 -->
+      <section id="settings-data" class="set-group">
+        <div class="set-group-head"><span class="set-group-title">隐私与数据</span></div>
+        <div class="adv-body">
+      <div class="set-sub">
+      <div class="set-sub-head">会话与密钥</div>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">自动总结标题</span><span class="set-desc">首轮回答后额外发一次请求生成 20 字标题；关掉后只在手动重命名或点「总结标题」时生成</span></div>
+        <input id="set-autotitle" type="checkbox" class="switch" />
+      </label>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">加密会话历史</span><span class="set-desc">用系统钥匙串加密后写入 store.json，<b>只覆盖会话历史</b>：图片（blobs/）、调试日志、备份快照仍是明文。换用户或换机器就打不开历史；不加密时<b>全部对话正文是明文</b>。默认关，启用前请自行导出留底</span></div>
+        <input id="set-encrypt-sessions" type="checkbox" class="switch" />
+      </label>
+      <div id="session-enc-note" class="hint" hidden></div>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">写盘前掩掉会话里的密钥</span><span class="set-desc">把会话正文里<b>像 API Key 的串</b>换成 <b>«redacted:openai-sk»</b> 这类占位符后再写 store.json。只改<b>磁盘副本</b>：当前窗口照旧看得见、当轮请求照旧读得到，<b>重启后</b>历史里是占位符。<b>关掉则正文原样落盘</b>（默认开）。存量核对走命令行 <b>node tools/store-doctor.js scan-secrets</b>（只读）</span></div>
+        <input id="set-mask-secrets" type="checkbox" class="switch" />
+      </label>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">工具输出里的嫌疑凭证先掩码</span><span class="set-desc">工具跑出来的输出（命令 stdout、读到的文件正文…）里<b>像 API Key 的串</b>在<b>进会话那一刻</b>换成 <b>«redacted:openai-sk»</b>：既不进历史，也不随下一轮请求发给服务商。代价是<b>模型只看到占位符</b>，因此它<b>不会</b>把带凭证的内容写回文件（真写会被拒并说明）。默认开；要我就着原文改文件时先关掉它</span></div>
+        <input id="set-mask-tool-out" type="checkbox" class="switch" />
+      </label>
+      </div>
+      <div class="set-sub">
+      <div class="set-sub-head">屏幕与窗口</div>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">屏幕共享时遮挡窗口</span><span class="set-desc">开视频会议共享屏幕或录屏时把窗口内容遮住，不让聊天正文被投出去；代价是<b>自己截这个窗口的图也会是黑的</b></span></div>
+        <input id="set-content-protect" type="checkbox" class="switch" />
+      </label>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">防误关：点 × 先确认</span><span class="set-desc">点右上角 × 时弹出<b>退出确认框</b>，点「退出」才真正退出；点「取消」窗口保持原样（对话和正在生成的回答都不受影响）。默认开；关掉则恢复「点 × 直接退出」</span></div>
+        <input id="set-close-guard" type="checkbox" class="switch" />
+      </label>
+      </div>
+      <div class="set-sub">
+      <div class="set-sub-head">保存期限</div>
+      <!-- 保存期限（清单第 5 条）：四档的 key 与说明由主进程下发（retention.listForUi），
+           界面不抄一份文案。档位只管**副本**（调试日志/工具输出副本/明文备份）；**运行日志与出网台账永久保存，不在其中**；**对话历史要再单独勾一次**
+           —— 一个开关同时删掉两类不可恢复的内容，是「点了一下、没想到删的是这个」的经典成因。 -->
+      <div class="set-row">
+        <div class="set-txt"><span class="set-name">保存期限</span><span class="set-desc"><b>全部副本共用这一个旋钮</b>（调试日志、工具输出副本、明文备份）：超过这个时间的在<b>下次启动</b>时清掉；「永久」（默认）= 一份都不删。<b>运行日志与出网台账是审计资料，任何档位都不清、永久保存</b></span></div>
+        <span class="seg" id="retention-seg">
+          <button type="button" class="seg-btn" data-retention-opt="forever">永久</button>
+          <button type="button" class="seg-btn" data-retention-opt="1y">1 年</button>
+          <button type="button" class="seg-btn" data-retention-opt="1m">1 个月</button>
+          <button type="button" class="seg-btn" data-retention-opt="7d">7 天</button>
+        </span>
+        <input id="set-retention" type="hidden" value="forever" />
+      </div>
+      <label class="set-row">
+        <div class="set-txt"><span class="set-name">对话历史也按这个期限清理</span><span class="set-desc">默认<b>关</b>。开了之后，<b>超过期限没再动过</b>的对话会在下次启动时删掉 —— 判据是<b>最后活动时间</b>，一条还在用的长会话不会因为「创建得早」被删。删了<b>不可恢复</b>，它的图片也会一起清掉；没有时间戳的会话一律留着</span></div>
+        <input id="set-retention-sessions" type="checkbox" class="switch" />
+      </label>
+      <div id="retention-note" class="hint"></div>
+      </div>
+      <div class="set-sub">
+      <div class="set-sub-head">本地副本</div>
+      <!-- 「这些东西都在哪儿」（清单第 4 条）：数字答不了「这里面到底是什么」，所以这一段由主进程
+           下发的清单渲染（真源在 localdata 的 DATA_PLACES：里面是什么 / 什么时候写 / 怎么清），
+           每一行也都能点开看实物。 -->
+      <div class="data-head"><span class="set-group-title">这些副本都在哪儿、里面是什么</span></div>
+      <div id="data-describe"></div>
+      <div class="data-head">
+        <span class="set-group-title">本地数据总览</span>
+        <span class="set-group-tools">
+          <button id="data-open-dir" type="button" class="mini-btn">打开数据目录</button>
+          <button id="data-refresh" type="button" class="mini-btn">刷新</button>
+        </span>
+      </div>
+      <div id="data-summary" class="data-summary"></div>
+      <!-- 出网台账查看器（2026-12「为什么我自己不可以读」）：台账一直在记，读它却只有
+           「打开目录 → 记事本开生文件」一条路（或让 agent 读给你总结 —— 审计工具自己制造
+           审计对象）。这里补「读」这一层：卷选择 + 种类筛选 + 结构化行，点行看原始记录。
+           判定与解析都在主进程（egress.volumes/readVolume），渲染层只递卷号。 -->
+      <div class="data-head">
+        <span class="set-group-title">出网台账（这个应用往外发过什么）</span>
+        <span class="set-group-tools">
+          <select id="egress-vol" class="egress-select" aria-label="选择台账卷"></select>
+          <select id="egress-kind" class="egress-select" aria-label="按种类筛选">
+            <option value="">全部种类</option>
+            <option value="chat">聊天</option>
+            <option value="title">标题</option>
+            <option value="models">模型列表</option>
+            <option value="balance">余额</option>
+          </select>
+          <button id="egress-refresh" type="button" class="mini-btn">刷新</button>
+        </span>
+      </div>
+      <div id="egress-view" class="egress-view"><div class="hint">点「刷新」读取台账（只读本地文件，不产生任何出网）。</div></div>
+      <div id="egress-status" class="hint"></div>
+      <!-- 每一行可点开（批次 13）：总览只给数字、却没有任何路能看见实物，等于「有数字没出口」。
+           缺的是「看」而不是「清」——而「清」比「看」严重得多，所以出口先补「看」。 -->
+      <div class="hint">每一行都能点开：在资源管理器里打开它<b>所在的目录</b>（打开的是文件夹，不是文件）。<b>遮挡只盖本窗口</b>——文件夹一旦打开，里面的内容在共享屏幕上就是可见的。</div>
+      <!-- 凭证指路（隐私批次 9）：这里**不**自动扫会话正文 —— 真库 59MB × 9 条模式，在「打开设置」时
+           扫一遍会把主进程卡住一下，而卡片上只多一个数字，不值。所以只挂「去哪儿查」，不挂数字。
+           模式表在 src/main/secrets.js（与 CLI 共用一份），清单/清洗在 tools/store-doctor.js。 -->
+      <div class="hint">会话正文里可能夹着 API Key（贴进来的配置、工具的返回都会被整段存进历史）。<b>查与清都要走命令行</b>：完全退出后先 <b>node tools/store-doctor.js scan-secrets</b> 看清单（只读，绝不回显钥匙本身），确认无误再 <b>redact-secrets --yes</b>。</div>
+      <div class="data-actions">
+        <button id="data-clear-debug" type="button" class="mini-btn">清除调试日志</button>
+        <button id="data-clear-tool-outputs" type="button" class="mini-btn">清除工具输出副本</button>
+        <button id="data-gc-blobs" type="button" class="mini-btn">清理孤儿图片</button>
+        <button id="data-clear-backups" type="button" class="mini-btn">删除迁移备份</button>
+        <button id="data-clear-sessions" type="button" class="mini-btn danger">删除全部会话</button>
+        <button id="data-clear-logs" type="button" class="mini-btn">清除运行日志</button>
+        <button id="data-clear-keys" type="button" class="mini-btn">清除已保存的密钥</button>
+        <button id="data-clear-all" type="button" class="mini-btn danger">清除全部副本并退出</button>
+      </div>
+      <div id="data-status" class="hint"></div>
+      </div>
+        </div>
+      </section>
+      </div>
+      <div class="settings-foot">
+            <div class="foot-info">
+              <div id="settings-status" class="hint"></div>
+              <div id="key-security" class="security-note" hidden></div>
+            </div>
+            <div class="row end">
+              <button type="button" id="settings-cancel">取消</button>
+              <button type="submit" class="primary">保存</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 退出确认（2026-12 v3，用户原话「那个提醒关闭窗口的ui也太无语了」）：v2 弹的是系统
+       MessageBox —— 系统字体/直角钮，与应用两种视觉语言。v3 = 应用内 dialog（与设置窗同款几何）。
+       纪律不变：默认焦点在「取消」（两次误触不叠加成退出）；Escape/点遮罩 = 取消；
+       渲染层不应答时主进程回落系统框（见 main.js close handler 的超时兜底）。 -->
+  <dialog id="quit-dialog">
+    <div class="quit-box">
+      <div class="quit-title">要退出 Sancho 吗？</div>
+      <div class="quit-desc">正在生成的回答会中断；对话历史已保存的部分不受影响。</div>
+      <div class="row end">
+        <button type="button" id="quit-cancel">取消</button>
+        <button type="button" id="quit-confirm" class="danger-solid">退出 Sancho</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 图片大图查看器（2026-12 升级：左右翻页 + 引用到输入框）。
+       列表 = 点开那一刻当前会话的全部图片（跨消息），←/→ 或两侧箭头翻页，Esc/点遮罩关闭。
+       逻辑在 app.js 的 openImageViewer / viewerStep / closeImageViewer。 -->
+  <div id="image-overlay" hidden>
+    <button type="button" id="image-overlay-prev" class="io-nav" aria-label="上一张">‹</button>
+    <img id="image-overlay-img" alt="" />
+    <button type="button" id="image-overlay-next" class="io-nav" aria-label="下一张">›</button>
+    <div id="image-overlay-bar">
+      <span id="image-overlay-count" aria-live="polite"></span>
+      <button type="button" id="image-overlay-copy">复制图片</button>
+      <button type="button" id="image-overlay-quote">引用到输入框</button>
+      <button type="button" id="image-overlay-close" aria-label="关闭">✕</button>
+    </div>
+  </div>
+
+  <!-- boot-fail 必须第一个加载（防线自己零依赖）：后面任何脚本加载失败/抛错它都抓得到 -->
+  <script src="boot-fail.js"></script>
+  <script src="../../node_modules/marked/marked.min.js"></script>
+  <script src="../../node_modules/dompurify/dist/purify.min.js"></script>
+  <script src="../../node_modules/@highlightjs/cdn-assets/highlight.min.js"></script>
+    <script src="../shared/pricing.js"></script>
+  <script src="../shared/router.js"></script>
+  <script src="../shared/sensitive.js"></script>
+<script src="../shared/session-search.js"></script>
+<script src="../shared/protocol.js"></script>
+<script src="../shared/doctype-guard.js"></script>
+<script src="table-repair.js"></script>
+<script src="context-guard.js"></script>
+<script src="smooth-pace.js"></script>
+<script src="text-bits.js"></script>
+<script src="route-wire.js"></script>
+<script src="ctx-menu.js"></script>
+<script src="feedback.js"></script>
+<script src="delete-undo.js"></script>
+<script src="sidebar.js"></script>
+<script src="composer.js"></script>
+<script src="tool-human.js"></script>
+<script src="tool-confirm.js"></script>
+<script src="scroll-map.js"></script>
+<script src="sb.js"></script>
+<script src="msg-search.js"></script>
+<script src="settings-core.js"></script>
+<script src="privacy-usage.js"></script>
+<script src="tooltip.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

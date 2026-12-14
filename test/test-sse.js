@@ -1,0 +1,277 @@
+// test-sse.js — SSE 解析 / 中止 / 错误路径测试（npx electron test/test-sse.js）
+const http = require('http');
+const assert = require('assert');
+const chat = require('../src/main/chat-service');
+
+const events = [];
+const fakeWin = { isDestroyed: () => false, webContents: { send: (ch, p) => events.push([ch, p]) } };
+
+function waitFor(pred, ms = 5000) {
+  const t0 = Date.now();
+  return new Promise((resolve, reject) => {
+    (function poll() {
+      if (pred()) return resolve();
+      if (Date.now() - t0 > ms) return reject(new Error('timeout waiting: ' + pred.toString()));
+      setTimeout(poll, 20);
+    })();
+  });
+}
+
+let postCount = 0;
+const server = http.createServer((req, res) => {
+  if (req.url === '/chat/completions' && req.method === 'POST') {
+    postCount++;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (postCount >= 2) {
+      // 第二次请求：发一个 chunk 后永不结束，用于测试中止
+      res.write('data: {"choices":[{"delta":{"content":"慢"}}]}\n\n');
+      return;
+    }
+    // 事件 1：整行写
+    res.write('data: {"choices":[{"delta":{"content":"你"}}]}\n\n');
+    // 事件 2：把含中文的一行从多字节字符中间切断，分两次写，验证 TextDecoder stream 模式
+    const line = Buffer.from('data: {"choices":[{"delta":{"content":"好世界"}}]}\n\n', 'utf8');
+    res.write(line.slice(0, 47));
+    setTimeout(() => {
+      res.write(line.slice(47));
+      res.write(': keep-alive\n\n'); // 注释行应被忽略
+      res.write('data: [DONE]\n\n');
+      res.end();
+    }, 50);
+    return;
+  }
+  if (req.url === '/models') {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Incorrect API key provided' } }));
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+
+async function main() {
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // 1. 正常流：两个 chunk + [DONE]
+  events.length = 0;
+  chat.startChat(fakeWin, { requestId: 'r1', baseUrl: base, apiKey: 'k', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+  await waitFor(() => events.some(([ch]) => ch === 'chat:done'));
+  const chunks = events.filter(([ch]) => ch === 'chat:chunk').map(([, p]) => p.delta).join('');
+  assert.strictEqual(chunks, '你好世界', 'UTF-8 split across chunks must decode cleanly');
+  const done = events.find(([ch]) => ch === 'chat:done')[1];
+  assert.strictEqual(done.aborted, false);
+
+  // 2. 中止：慢流中途 stop → chat:done {aborted:true}
+  events.length = 0;
+  chat.startChat(fakeWin, { requestId: 'r2', baseUrl: base, apiKey: 'k', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+  await waitFor(() => events.some(([ch]) => ch === 'chat:chunk'));
+  chat.stopChat('r2');
+  await waitFor(() => events.some(([ch, p]) => ch === 'chat:done' && p.aborted === true));
+
+  // 3. 非 200：/models 401 → fetchModels 返回错误信息
+  const r = await chat.fetchModels(base, 'bad');
+  assert.strictEqual(r.ok, false);
+  assert.ok(/Incorrect API key/.test(r.error), r.error);
+
+  // 4. 缺配置 → chat:error 且不崩
+  events.length = 0;
+  chat.startChat(fakeWin, { requestId: 'r3', baseUrl: '', apiKey: '', model: 'm', messages: [] });
+  await waitFor(() => events.some(([ch]) => ch === 'chat:error'));
+
+  // 5. 空闲超时：流发一个 chunk 后永久沉默，idleTimeoutMs 到期应报中文超时错误
+  events.length = 0;
+  chat.startChat(fakeWin, { requestId: 'r5', baseUrl: base, apiKey: 'k', model: 'm', idleTimeoutMs: 400, messages: [{ role: 'user', content: 'hi' }] });
+  await waitFor(() => events.some(([ch]) => ch === 'chat:error'), 8000);
+  const to = events.find(([ch]) => ch === 'chat:error')[1];
+  assert.ok(/请求超时/.test(to.message), to.message);
+
+  // 6. 活跃流不被误杀：正常流（postCount 回到快流需计数重置不可行，改用新端口服务）
+  const alive = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    let i = 0;
+    const t = setInterval(() => {
+      if (i >= 6) {
+        clearInterval(t);
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `段${i++}` } }] })}\n\n`);
+    }, 250); // 每 250ms 一段，共 1.5s，超过 idleTimeoutMs=400 但持续活跃
+  });
+  await new Promise((r) => alive.listen(0, '127.0.0.1', r));
+  events.length = 0;
+  chat.startChat(fakeWin, {
+    requestId: 'r6',
+    baseUrl: `http://127.0.0.1:${alive.address().port}`,
+    apiKey: 'k',
+    model: 'm',
+    idleTimeoutMs: 400,
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+  await waitFor(() => events.some(([ch]) => ch === 'chat:done'), 8000);
+  const doneAlive = events.find(([ch]) => ch === 'chat:done')[1];
+  assert.strictEqual(doneAlive.aborted, false, 'active stream must not be killed by idle timeout');
+  const got = events.filter(([ch]) => ch === 'chat:chunk').map(([, p]) => p.delta).join('');
+  assert.strictEqual(got, '段0段1段2段3段4段5');
+  alive.close();
+
+  /* 7. 工具轮续跑：上一轮正文必须回填；轮上限那句播报绝不许走 chat:chunk（CODEMAP 陷阱 84）
+     真库实测的现场：一条消息里同一批读数被复述 48 遍、且正文里混着 65 条主机播报。两个独立根因：
+       ① resumeChat 组 assistant 消息时把 content **写死成 ''** —— 模型看不见自己上一轮说过什么，
+          于是每一轮都重新播报同一批事实（这是「复述」那一半）；
+       ② 撞工具轮上限时，主进程用 `chat:chunk` 注入「（工具调用已达 N 轮上限，正在基于已有结果收尾…）」
+          —— 正文是模型说的话，混进主机播报会让它随 msg.content 落盘、进历史、被「复制全文」一起复制走。
+     这里跑**真路径**（真 http 服务 + 真 SSE 解析 + 真 resumeChat），只桩掉窗口。 */
+  const bodies = [];
+  const toolSrv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      bodies.push(JSON.parse(raw));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (bodies.length === 1) {
+        // 第一轮：先说两句、再要工具（finish_reason=tool_calls）
+        res.write('data: {"choices":[{"delta":{"content":"第一轮：读到 3 个文件。"}}]}\n\n');
+        res.write('data: {"choices":[{"delta":{"content":"继续看下一处。"}}]}\n\n');
+        res.write('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"a.txt\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n');
+        res.write('data: [DONE]\n\n');
+      } else {
+        res.write('data: {"choices":[{"delta":{"content":"收尾。"}}]}\n\n');
+        res.write('data: [DONE]\n\n');
+      }
+      res.end();
+    });
+  });
+  await new Promise((r) => toolSrv.listen(0, '127.0.0.1', r));
+  const tbase = `http://127.0.0.1:${toolSrv.address().port}`;
+  const ROUND1 = '第一轮：读到 3 个文件。继续看下一处。';
+
+  // 7a. 正常续跑：第二轮请求里那条 assistant 消息必须带上一轮的正文
+  events.length = 0;
+  chat.startChat(fakeWin, { requestId: 'rc1', baseUrl: tbase, apiKey: 'k', model: 'm', maxToolRounds: 48, tools: [{ type: 'function', function: { name: 'read_file', parameters: {} } }], messages: [{ role: 'user', content: '看看仓库' }] });
+  await waitFor(() => events.some(([ch]) => ch === 'chat:tool-call'));
+  const tcEv = events.find(([ch]) => ch === 'chat:tool-call')[1];
+  assert.strictEqual(tcEv.toolCalls[0].id, 'c1');
+  assert.strictEqual(tcEv.round, 1);
+  await chat.resumeChat(fakeWin, 'rc1', [{ tool_call_id: 'c1', content: 'ok' }]);
+  await waitFor(() => events.some(([ch]) => ch === 'chat:done'));
+  const wire2 = bodies[1].messages;
+  const asst = wire2.find((m) => m.role === 'assistant' && m.tool_calls);
+  assert.ok(asst, '续跑请求必须带上那条带 tool_calls 的 assistant 消息');
+  assert.strictEqual(asst.content, ROUND1, '上一轮正文必须回填（写死空串 = 每轮复述同一批事实的根因）');
+  assert.ok(wire2.some((m) => m.role === 'tool' && m.tool_call_id === 'c1'), '工具结果与 tool_calls 必须成对');
+  assert.ok(bodies[1].tools, '正常续跑仍带着 tools（还没到上限）');
+
+  // 7b. 撞轮上限：收尾请求不许带上那句播报，也不许再有 chat:chunk 注正文
+  events.length = 0;
+  bodies.length = 0;
+  chat.startChat(fakeWin, { requestId: 'rc2', baseUrl: tbase, apiKey: 'k', model: 'm', maxToolRounds: 1, tools: [{ type: 'function', function: { name: 'read_file', parameters: {} } }], messages: [{ role: 'user', content: '看看仓库' }] });
+  await waitFor(() => events.some(([ch]) => ch === 'chat:tool-call'));
+  await chat.resumeChat(fakeWin, 'rc2', [{ tool_call_id: 'c1', content: 'ok' }]); // round=2 > cap=1 → 收尾那一跳
+  await waitFor(() => events.some(([ch]) => ch === 'chat:done'));
+  const capChunks = events.filter(([ch]) => ch === 'chat:chunk').map(([, p]) => p.delta).join('');
+  assert.ok(!/轮上限|工具调用已达/.test(capChunks), '上限播报不许走 chat:chunk（那会让它落进 msg.content）：' + capChunks);
+  const capBody = bodies[bodies.length - 1];
+  assert.ok(!/工具调用已达/.test(JSON.stringify(capBody)), '上限播报不许进请求正文');
+  assert.ok(!capBody.tools, '撞上限后的收尾请求不再带 tools（工具已收回）');
+  assert.ok(capBody.messages.some((m) => m.role === 'user' && /轮数已达上限/.test(m.content)), '上限提醒以「系统提示」的身份走 messages，而不是冒充正文');
+  toolSrv.close();
+
+  /* 8. 防重复参数分档：普通对话模型带上，推理模型一条都不带（docs/fix-deepseek-api.md 提案 1）
+     为什么单独一组：那三个参数是**对所有请求生效**的全局行为，早先是悄悄加进 body 的、全仓零断言
+     （连「为什么加」都只存在一份提案文档里）。判据必须**两个分支都钉** —— 只钉「普通模型有」的话，
+     哪天它又变成对 o1 / reasoner 也发，测试照样绿，而真机是 400。
+     这里只验请求体，不验业务：走真 http + 真 startChat，只桩窗口。 */
+  const pBodies = [];
+  const pSrv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      pBodies.push(JSON.parse(raw));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"好"}}]}\n\n');
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+  await new Promise((r) => pSrv.listen(0, '127.0.0.1', r));
+  const pbase = `http://127.0.0.1:${pSrv.address().port}`;
+  const runOnce = async (rid, model, extra) => {
+    events.length = 0;
+    chat.startChat(fakeWin, Object.assign({
+      requestId: rid, baseUrl: pbase, apiKey: 'k', model, messages: [{ role: 'user', content: 'hi' }],
+    }, extra || {}));
+    await waitFor(() => events.some(([ch]) => ch === 'chat:done'));
+    return pBodies[pBodies.length - 1];
+  };
+
+  // 8a. 普通对话模型：**默认不发罚项**（2026-10-26 修表格退化：0.6/0.6 会把表格
+  //     这种高重复结构挤成稀有符号串，见 chat-service.js 那段注释）。温度兜底 0.8 仍在。
+  const bChat = await runOnce('pp1', 'deepseek-chat');
+  assert.strictEqual(bChat.frequency_penalty, undefined, '默认不许发 frequency_penalty');
+  assert.strictEqual(bChat.presence_penalty, undefined, '默认不许发 presence_penalty');
+  assert.strictEqual(bChat.temperature, 0.8, '设置里没填温度时兜底 0.8');
+
+  // 8e. 设置里显式填了罚项：才发（能力保留，默认伤害去掉）
+  const bPen = await runOnce('pp4', 'deepseek-chat', { frequencyPenalty: 0.3, presencePenalty: 0.2 });
+  assert.strictEqual(bPen.frequency_penalty, 0.3, '设置里填了罚项就要发出去');
+  assert.strictEqual(bPen.presence_penalty, 0.2, '设置里填了罚项就要发出去');
+
+  // 8f. 推理模型 + 设置里填了罚项：仍然一条都不发（否则填一次设置就把 o 系打成 400）
+  const bReasonPen = await runOnce('pp5', 'deepseek-reasoner', { frequencyPenalty: 0.3, presencePenalty: 0.2 });
+  assert.strictEqual(bReasonPen.frequency_penalty, undefined, '推理模型即使填了罚项也不发');
+  assert.strictEqual(bReasonPen.presence_penalty, undefined, '推理模型即使填了罚项也不发');
+
+  // 8b. 设置里填了温度：以设置为准（兜底不许盖用户）
+  const bUserT = await runOnce('pp2', 'deepseek-chat', { temperature: 0.3 });
+  assert.strictEqual(bUserT.temperature, 0.3, '设置的温度必须盖过兜底 0.8');
+
+  // 8c. 推理模型：一条都不带（o 系会 400「Unsupported parameter」，reasoner 不生效）
+  for (const m of ['deepseek-reasoner', 'deepseek-r1', 'o3-mini', 'gpt-5', 'qwq-32b', 'qwen3-thinking']) {
+    const b = await runOnce('pp-' + m, m);
+    assert.strictEqual(b.frequency_penalty, undefined, m + ' 不许带 frequency_penalty');
+    assert.strictEqual(b.presence_penalty, undefined, m + ' 不许带 presence_penalty');
+    assert.strictEqual(b.temperature, undefined, m + ' 不许带 temperature');
+  }
+
+  // 8d. 推理模型 + 设置里填了温度：同样不发（否则填一次设置就把 o 系打成 400）
+  const bReasonT = await runOnce('pp3', 'deepseek-reasoner', { temperature: 0.3 });
+  assert.strictEqual(bReasonT.temperature, undefined, '推理模型即使设置里填了温度也不发');
+  pSrv.close();
+
+  /* 9. 对账修复（2026-12「用量和费用合计和官方界面的出入很大」）：
+     中止/出错的流，服务端已回的 usage 必须随收尾事件下发 —— 那是真烧掉的 tokens，
+     旧实现丢掉它，点一次停止/断一次流就少记一整轮的账。走真 http + 真 SSE。 */
+  const uSrv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    // 先给一段正文 + usage（include_usage 的末尾 chunk 形状），然后永不结束（等中止）
+    res.write('data: {"choices":[{"delta":{"content":"半句"}}]}\n\n');
+    res.write('data: {"choices":[],"usage":{"prompt_tokens":123,"completion_tokens":45,"total_tokens":168}}\n\n');
+  });
+  await new Promise((r) => uSrv.listen(0, '127.0.0.1', r));
+  const ubase = `http://127.0.0.1:${uSrv.address().port}`;
+  events.length = 0;
+  chat.startChat(fakeWin, { requestId: 'ru1', baseUrl: ubase, apiKey: 'k', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+  await waitFor(() => events.some(([ch]) => ch === 'chat:chunk'));
+  await waitFor(() => events.some(([ch]) => ch === 'chat:chunk') && chat.isIdle() === false);
+  // 等 usage chunk 被解析（它不产生事件，给一拍让 reader 循环吃到）
+  await new Promise((r) => setTimeout(r, 100));
+  chat.stopChat('ru1');
+  await waitFor(() => events.some(([ch, p]) => ch === 'chat:done' && p.aborted === true));
+  const abortDone = events.find(([ch, p]) => ch === 'chat:done' && p.aborted === true)[1];
+  assert.ok(abortDone.usage, '中止收尾必须带已收到的 usage（真烧掉的 tokens 不许丢）');
+  assert.strictEqual(abortDone.usage.prompt_tokens, 123);
+  assert.strictEqual(abortDone.usage.completion_tokens, 45);
+  uSrv.close();
+
+  server.close();
+  console.log('SSE TESTS PASS');
+  process.exit(0);
+}
+
+main().catch((e) => {
+  console.error('SSE TESTS FAIL:', e.message);
+  process.exit(1);
+});

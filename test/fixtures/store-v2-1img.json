@@ -1,0 +1,77 @@
+{
+  "version": 2,
+  "settings": {
+    "activeProviderId": "p1",
+    "providers": [
+      {
+        "id": "p1",
+        "name": "本地 mock",
+        "baseUrl": "http://127.0.0.1:8791/v1",
+        "apiKey": "",
+        "model": "mock-model"
+      }
+    ],
+    "model": "mock-model",
+    "temperature": null,
+    "systemPrompt": "",
+    "workspace": "",
+    "debugMode": false,
+    "attentionFlash": true,
+    "maxToolRounds": 48,
+    "contextWindow": null,
+    "theme": "light",
+    "baseUrl": "",
+    "apiKey": ""
+  },
+  "sessions": [
+    {
+      "id": "sess-fixture-1img",
+      "title": "带图会话（v2 老格式）",
+      "createdAt": 1735689600000,
+      "updatedAt": 1735689600000,
+      "messages": [
+        {
+          "id": "m-fixture-1",
+          "role": "user",
+          "createdAt": 1735689600000,
+          "content": [
+            {
+              "type": "text",
+              "text": "看看这张图（迁移后应仍能显示）"
+            },
+            {
+              "type": "image_url",
+              "name": "pixel.png",
+              "image_url": {
+                "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
+              }
+            }
+          ]
+        },
+        {
+          "id": "m-fixture-2",
+          "role": "assistant",
+          "createdAt": 1735689601000,
+          "model": "mock-model",
+          "content": "已收到 1 张图。",
+          "tool_calls": [
+            {
+              "id": "call_fixture_1",
+              "type": "function",
+              "function": {
+                "name": "read_file",
+                "arguments": "{\"path\":\"src/renderer/styles.css\"}"
+              }
+            }
+          ],
+          "tool_results": [
+            {
+              "tool_call_id": "call_fixture_1",
+              "content": "/* 主题变量节选（工具结果正文里恰好含一张内嵌 SVG——迁移不得改动它） */\n  background:\n    url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'></svg>\");\n"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

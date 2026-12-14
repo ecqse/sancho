@@ -1,0 +1,12 @@
+# 换行策略：索引里一律 LF，工作区（checkout 到盘上）也一律 LF。
+#
+# 为什么需要它：仓库里存的每一份文本本来就是 LF（实测 `git ls-files --eol` 索引侧 0 个 CRLF/mixed），
+# 但 Windows 上 `core.autocrlf=true` 会把工作区写成 CRLF —— 同一份文件于是有两种盘上形态：没有内容差异，
+# 只有「看起来像差异」的噪声（混着写一次就多一份）。策略写在 .gitattributes 里，是唯一能让它确定下来的地方；
+# 也顺带说明：这里没有「把 CRLF 提交进仓库」的历史要清理 —— 索引侧从来就是干净的。
+#
+# 实测（2026-09-20，临时 worktree 里验完再落地）：`git add --renormalize .` 之后有内容差异的条目 **0 个**、
+# 提交树哈希不变；新鲜检出 CRLF **0 个** / LF 83 个；在 LF 那份工作区里 `node test/test-tools.js` 132 断言全绿、
+# `node test/test-blobs.js` 照它自己的口径退出 0。二进制（png/ico）不受影响：`text=auto` 判定为二进制即不转换，
+# renormalize 一个也没动。
+* text=auto eol=lf
