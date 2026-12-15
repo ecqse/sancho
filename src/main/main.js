@@ -91,6 +91,11 @@ function electronProcCount() {
 //     且复制那一刻老库若正被另一实例写着，WAL 里的新数据不在主文件里，搬过去的 settings 是旧的。
 //     治本 = 两边共用同一个库（这正是本段最初的目的），迁移整段删除；
 //     开发期在 sancho 里短暂写过的数据不自动并库（并库要处理行冲突，是另一件事），目录原样留着。
+//   · 三修尝试（2026-12-15，已回滚）：改成「sancho 不存在就 renameSync 整体改名」——
+//     又翻车：一修在 %APPDATA%\sancho 留下的**残留目录**（含 24KB 空 store.db）让「目标不存在」
+//     判定为假 → 跳过搬迁 → 开发版钉进残留空库，用户看到「什么都没有了」。
+//     教训：任何「目标目录不存在才搬」的判定都挡不住历史残留；真要改名必须显式处理残留
+//     （识别空壳、备份挪走、再搬真库），且搬完要验真库指纹（会话数/字节量级），不能只看目录存在。
 //   · e2e（--user-data-dir=test\userdata-e2e）必须保留那个 profile，绝不能被这里覆盖回真实库。
 if (!process.argv.some((a) => a.startsWith('--user-data-dir'))) {
   app.setPath('userData', path.join(app.getPath('appData'), 'mini-chat'));
