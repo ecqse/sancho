@@ -29,7 +29,7 @@ let VERBOSE = false;
 function usage() {
   console.log('用法：node tools/readable-audit.js [选项]');
   console.log('  --days N        只看最近 N 天（默认全部）');
-  console.log('  --store <路径>  指定 store.json（默认找 %APPDATA%\\mini-chat）');
+  console.log('  --store <路径>  指定 store.json（默认找 %APPDATA%\\sancho，老目录兜底）');
   console.log('  --paths N       每天最多列 N 个读过的文件名（默认 12，0 = 不列）');
   console.log('  --verbose       连项目内的读取路径也全列出来');
   console.log('  --help          本说明');
@@ -53,7 +53,7 @@ for (let i = 0; i < argv.length; i++) {
 function findStore() {
   if (STORE_ARG) return STORE_ARG;
   const root = process.env.APPDATA || '';
-  const cands = ['mini-chat', 'Sancho', 'sancho'].map(function (n) {
+  const cands = ['sancho', 'mini-chat', 'Sancho'].map(function (n) { // sancho 优先（2026-12-15 改名），其余兜底
     return path.join(root, n, 'store.json');
   });
   for (const c of cands) { try { if (fs.existsSync(c)) return c; } catch (e) {} }
@@ -62,7 +62,7 @@ function findStore() {
 
 const STORE_PATH = findStore();
 if (!STORE_PATH) {
-  console.error('[FAIL] 找不到 store.json（试了 %APPDATA% 下的 mini-chat / Sancho）。用 --store 指定。');
+  console.error('[FAIL] 找不到 store.json（试了 %APPDATA% 下的 sancho / mini-chat / Sancho）。用 --store 指定。');
   process.exit(2);
 }
 

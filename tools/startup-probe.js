@@ -85,7 +85,9 @@ function buildStore(c) {
 
 // 真实库只读参照：只 stat 体积 + 数会话/消息条数（JSON.parse 一次，不打印任何正文）。
 function realStoreRef() {
-  const p = path.join(process.env.APPDATA || '', 'mini-chat', 'store.json');
+  // sancho 优先（2026-12-15 目录改名），mini-chat 兜底 = 搬迁回退期/老机器
+  const p = ['sancho', 'mini-chat'].map((n) => path.join(process.env.APPDATA || '', n, 'store.json'))
+    .find((c) => fs.existsSync(c));
   try {
     const size = fs.statSync(p).size;
     const j = JSON.parse(fs.readFileSync(p, 'utf8'));

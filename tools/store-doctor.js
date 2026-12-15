@@ -1,6 +1,6 @@
 // tools/store-doctor.js — store.json 体检与瘦身（一次性维护工具，输出纯 ASCII 以兼容 PS5 控制台）
 //
-// 用法（在项目根目录，先完全退出 mini-chat）：
+// 用法（在项目根目录，先完全退出 Sancho）：
 //   node tools/store-doctor.js report                      体检：体积/会话/图片/工具结果占比（只读，安全）
 //   node tools/store-doctor.js set-workspace <path>        改 settings.workspace（拒绝指向仓库自身）
 //   node tools/store-doctor.js export <sessionId|index>    完整导出某会话到桌面 JSON（保真，含图片 base64）
@@ -12,13 +12,13 @@
 //   node tools/store-doctor.js check-wire                  只读校验：全部会话发出的请求里悬空 tool_call_id 是否为 0
 //   node tools/store-doctor.js scan-secrets                只读清点：会话正文里「像凭证的串」有几处、在哪条会话、落在哪个字段（绝不回显明文）
 //   node tools/store-doctor.js redact-secrets              预览：把上面那些命中换成 «redacted:<kind>» 会是什么样（DRY-RUN，不写盘）
-//   node tools/store-doctor.js redact-secrets --yes        写盘清洗（须先完全退出 mini-chat；写前自动备份）
+//   node tools/store-doctor.js redact-secrets --yes        写盘清洗（须先完全退出 Sancho；写前自动备份）
 //   node tools/store-doctor.js blobs-gc                    只读预览：userData/blobs 里没被任何会话引用的孤儿图片
-//   node tools/store-doctor.js blobs-gc --yes [--force]    删除孤儿图片 + 半成品 .tmp（须先完全退出 mini-chat）
+//   node tools/store-doctor.js blobs-gc --yes [--force]    删除孤儿图片 + 半成品 .tmp（须先完全退出 Sancho）
 //                                                          --force：连「store 引用数为 0」的极端情况也放行（见护栏说明）
 //
 // 安全：任何写操作前自动备份 store.json -> store.backup-<时间戳>.json；写用 tmp+rename 原子替换。
-// 写操作必须先完全退出 mini-chat：store.js 在退出时 flush 内存态，会覆盖磁盘上的改动。
+// 写操作必须先完全退出 Sancho：store.js 在退出时 flush 内存态，会覆盖磁盘上的改动。
 // （blobs-gc --yes 改的是 blobs/ 不是 store.json，但同样要求先退出：运行中的实例可能刚写完 blob
 //   还没落 store 引用——那时它看起来是孤儿，删掉就会让它随后落盘的引用指向不存在的文件。）
 //
@@ -71,7 +71,7 @@ function cmdScanSecrets(s) {
     console.log('');
     console.log('[FOUND] suspected credentials sit in the session text (see CODEMAP trap 49). Nothing was changed.');
     console.log('        next: node tools/store-doctor.js redact-secrets         (dry-run: shows exactly what would change)');
-    console.log('              node tools/store-doctor.js redact-secrets --yes   (writes; backs up first; close mini-chat first)');
+    console.log('              node tools/store-doctor.js redact-secrets --yes   (writes; backs up first; close Sancho first)');
     console.log('        note: masking only stops FUTURE copies - a credential that already left this machine');
     console.log('              (or already sits in an old backup) has to be rotated at the provider.');
   } else {
@@ -93,7 +93,7 @@ function cmdRedactSecrets(s, doWrite) {
   printSecretRows(rep.sessions);
   if (!doWrite) {
     console.log('\n[DRY-RUN] nothing written. Re-run with --yes to write.');
-    console.log('          --yes backs up store.json first, and refuses to run while this checkout has mini-chat open');
+    console.log('          --yes backs up store.json first, and refuses to run while this checkout has Sancho open');
     console.log('          (a running instance flushes its in-memory state on quit and would overwrite this change).');
     return;
   }
@@ -106,7 +106,12 @@ function cmdRedactSecrets(s, doWrite) {
   console.log('           that something was removed there instead of silently reading a broken string.');
 }
 
-const USERDATA = path.join(process.env.APPDATA || os.homedir(), 'mini-chat');
+// sancho 优先（2026-12-15 目录改名），mini-chat 兜底 = 搬迁回退期/老机器。
+// 写命令的 ensureClosed 闸门与 lockfile 提示都基于这个目录，必须跟 main.js 钉死的 userData 一致。
+const APPDATA_ROOT = process.env.APPDATA || os.homedir();
+const USERDATA = ['sancho', 'mini-chat'].map((n) => path.join(APPDATA_ROOT, n))
+  .find((d) => fs.existsSync(path.join(d, 'store.json')) || fs.existsSync(path.join(d, 'store.db')))
+  || path.join(APPDATA_ROOT, 'sancho');
 const STORE = path.join(USERDATA, 'store.json');
 const DESKTOP = path.join(os.homedir(), 'Desktop');
 
@@ -145,7 +150,7 @@ function writeStore(s) {
   fs.renameSync(tmp, STORE);
 }
 
-// 写操作前的闸门：检测 mini-chat 是否在运行（运行则退出时会 flush 覆盖改动）
+// 写操作前的闸门：检测 Sancho 是否在运行（运行则退出时会 flush 覆盖改动）
 // 判据：任意 exe 路径位于本仓库 node_modules 下的 electron 进程（主/渲染/gpu 同 exe，无法也不必区分——
 // 只要有一个活着，退出时 store.js 的 flush 就会覆盖磁盘改动，一律挡住）
 // note：给不提 store.json 的命令（blobs-gc）补一句「为什么它也要关窗」，别让用户看到不相关的理由
@@ -173,8 +178,8 @@ function ensureClosed(note) {
     else { console.log('[WARN] process probe failed (' + e.message.split('\n')[0] + '); falling back to mtime check.'); }
   }
   if (running) {
-    console.log('[BLOCKED] mini-chat is RUNNING (' + detail + ').');
-    console.log('          Close the mini-chat window completely, then re-run this command.');
+    console.log('[BLOCKED] Sancho is RUNNING (' + detail + ').');
+    console.log('          Close the Sancho window completely, then re-run this command.');
     console.log('          Reason: store.js flushes in-memory state on quit and would overwrite this change.');
     if (note) console.log('          Also: ' + note);
     process.exit(2);
@@ -474,7 +479,7 @@ function cmdBlobsGc(s, doDelete) {
   const victims = orphans.concat(tmp);
   if (!doDelete) {
     console.log('\n[DRY-RUN] nothing deleted. Re-run with --yes to delete ' + orphans.length + ' orphan(s) + ' + tmp.length + ' .tmp.');
-    console.log('          (must fully quit mini-chat first: a running instance may have written a blob');
+    console.log('          (must fully quit Sancho first: a running instance may have written a blob');
     console.log('           whose store reference is not saved yet - deleting it now would break that image.)');
     return;
   }
@@ -517,9 +522,9 @@ function cmdSetWorkspace(s, target) {
   if (!fs.statSync(abs).isDirectory()) die('not a directory: ' + abs);
   const proj = process.cwd().replace(/[\\/]+$/, '').toLowerCase();
   if (abs.replace(/[\\/]+$/, '').toLowerCase() === proj) {
-    die('refusing to point workspace at the mini-chat repo itself (' + abs + ').\n' +
+    die('refusing to point workspace at the sancho repo itself (' + abs + ').\n' +
         '       That is exactly how repo source got re-sent every round (peak 295K tokens).\n' +
-        '       Use a scratch dir, e.g.: node tools/store-doctor.js set-workspace ..\\mini-chat-scratch');
+        '       Use a scratch dir, e.g.: node tools/store-doctor.js set-workspace ..\\sancho-scratch');
   }
   const old = s.settings.workspace || '(empty)';
   s.settings.workspace = abs;

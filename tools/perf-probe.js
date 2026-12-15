@@ -46,7 +46,9 @@ for (const a of process.argv.slice(2)) {
 // 真实会话库只读参照：拿「你实际最长的那条会话有多少轮」去查曲线，否则量出来的数字没有刻度。
 // 只读、只数数（轮数/条数/标题），不打印任何正文。
 function realStoreStats() {
-  const p = path.join(process.env.APPDATA || '', 'mini-chat', 'store.json');
+  // sancho 优先（2026-12-15 目录改名），mini-chat 兜底 = 搬迁回退期/老机器
+  const p = ['sancho', 'mini-chat'].map((n) => path.join(process.env.APPDATA || '', n, 'store.json'))
+    .find((c) => fs.existsSync(c));
   try {
     const j = JSON.parse(fs.readFileSync(p, 'utf8'));
     const sessions = j.sessions || [];

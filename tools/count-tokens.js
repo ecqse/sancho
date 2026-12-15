@@ -1,6 +1,6 @@
 // count-tokens.js —— 统计 store.json 里服务端真实回传的 usage，按会话/按天/按模型汇总 token 与费用
 // 用法：node tools/count-tokens.js [--file 路径] [--chars]
-//   --file  指定 store.json（可多次）；默认读 %APPDATA%\mini-chat\store.json
+//   --file  指定 store.json（可多次）；默认读 %APPDATA%\sancho\store.json（老目录 mini-chat 兜底）
 //   --chars 附带对没有 usage 记录的消息按字符数做 token 粗估（下限补充）
 // 注意：usage 是 P3 用量看板上线后才开始记录的，之前的会话没有该字段，统计只是下限。
 const fs = require('fs');
@@ -12,7 +12,11 @@ for (let i = 0; i < ARGV.length; i++) {
   if (ARGV[i] === '--file') files.push(ARGV[++i]);
 }
 const wantChars = ARGV.includes('--chars');
-if (!files.length) files.push(path.join(process.env.APPDATA, 'mini-chat', 'store.json'));
+if (!files.length) {
+  // 2026-12-15 目录改名 sancho；mini-chat 兜底 = 搬迁失败回退期/老机器还能读
+  const cand = ['sancho', 'mini-chat'].map((n) => path.join(process.env.APPDATA, n, 'store.json'));
+  files.push(cand.find((p) => fs.existsSync(p)) || cand[0]);
+}
 
 // 粗估：中文≈1 token/字，代码英文≈0.3 token/字符 → 混合取 0.4
 const CHARS_PER_TOKEN = 2.5;

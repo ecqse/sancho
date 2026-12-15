@@ -39,7 +39,7 @@
 //   · test/test-tool-audit-tool.js 用**哈希比对**钉住「跑完 store.json 逐字节不变」。
 //
 // 用法（在仓库根目录）：
-//   node tools/tool-audit.js                          # 真 store.json（%APPDATA%\mini-chat\store.json）
+//   node tools/tool-audit.js                          # 真 store.json（%APPDATA%\sancho\store.json，老目录 mini-chat 兜底）
 //   node tools/tool-audit.js --store <store.json>     # 指定库（冒烟测试 / 复制品）
 //   node tools/tool-audit.js --since 7d               # 只看最近 7 天（也接受 --since 2026-09-15）
 //   node tools/tool-audit.js --tool run_command --tool edit_file   # 只看这几个工具（可多次）
@@ -113,7 +113,7 @@ function usage(code) {
     '                              [--session <标题子串>] [--no-risk] [--top <n>] [--json <out.json>] [--quiet]',
     '',
     '  默认          真源自动判定：store.db 里 meta.source=db（阶段②a 切真源）→ 读 db；否则读 store.json',
-    '                （%APPDATA%/mini-chat/）。只读、不联网',
+    '                （%APPDATA%/sancho/，老目录 mini-chat 兜底）。只读、不联网',
     '  --db          显式指定 store.db（跳过自动判定；与 --store 互斥）',
     '  --since       只看该时间之后的调用：7d / 24h / 30m / 2026-09-15（按消息 createdAt = 任务开始时刻）',
     '  --tool        只看这些工具（可多次；名单见 [A1] 表头。[A2] 按反推类型过滤）',
@@ -135,7 +135,11 @@ for (let i = 0; i < argv.length; i++) {
 }
 if (has('help') || has('h')) usage(0);
 
-const STORE_PATH = String(opt('store', path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'mini-chat', 'store.json')));
+// sancho 优先（2026-12-15 目录改名），mini-chat 兜底 = 搬迁回退期/老机器
+const APPDATA_DIR = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+const STORE_DEFAULT = ['sancho', 'mini-chat'].map((n) => path.join(APPDATA_DIR, n, 'store.json'))
+  .find((p) => fs.existsSync(p)) || path.join(APPDATA_DIR, 'sancho', 'store.json');
+const STORE_PATH = String(opt('store', STORE_DEFAULT));
 const DB_OPT = opt('db', ''); // --db：显式指定 store.db（默认自动判定真源，见 resolveSource）
 const SINCE = String(opt('since', '') || '');
 const TOOL_FILTER = optAll('tool');

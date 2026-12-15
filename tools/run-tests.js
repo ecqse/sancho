@@ -58,7 +58,8 @@ const NODE_TESTS = [
   'test-sensitive.js', // 敏感只读真源（src/shared/sensitive.js，批次 31 收口）：逐条钉正例/反例 + 「合并成一条 == 逐条跑 RULES」一致性 + argsPath 取路径口径
   'test-doctype-guard.js', // 「哪些路径一律不读」写死规则（src/shared/doctype-guard.js）：工作文档/软件本体/系统目录该拦、本仓真实文件与 %TEMP% 不许误伤、run_command 启发式只拦点名的、文案说清三件事 + 六个工具真调 executeTool 都被挡住
   'test-doc-extract.js', // 「文档目录」方案 B（写死规则唯一例外通道）：合成 zip 夹具钉 docx/xlsx/pptx 提取正确性（store/deflate 双压缩法）+ 拒绝面（加密 CFB/zip 炸弹/改后缀老格式）+ 截断不静默 + 豁免边界（write/edit 不吃豁免、禁碰名单优先、提取只读）
-  'test-userdata-pin.js', // userData 目录钉死（2026-12-04「开发版接口全缺失/打包版打不开」事故）：开发期与打包版共用 mini-chat 一个库（钉死不分 isPackaged）+ --user-data-dir 豁免（e2e profile）+ 复制迁移不许回来（两个活库的根因）
+  'test-userdata-pin.js', // userData 目录钉死（2026-12-04「开发版接口全缺失/打包版打不开」事故）：开发期与打包版共用 sancho 一个库（钉死不分 isPackaged）+ --user-data-dir 豁免（e2e profile）+ 复制迁移不许回来（两个活库的根因）
+  'test-userdata-migrate.js', // userData 改名搬迁（2026-12-15 四修，三修「残留空壳骗过不存在判定」事故）：真文件+真 SQLite 造 8 场景 —— 无残留/空壳残留/目标有真数据/加密态/JSON 有会话/源不存在/被占用回退/陌生库保守停手
 
 
   'test-blob-url.js', // 渲染层取址 displaySrcOfPart 双读 + 主进程反解

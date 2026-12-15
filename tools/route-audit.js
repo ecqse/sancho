@@ -85,7 +85,7 @@ function usage(code) {
     '用法：node tools/route-audit.js [--store <store.json>] [--models <models.json>] [--provider <id|名字|序号>]',
     '                                   [--cal <数字|auto>] [--offline] [--live] [--top <n>] [--json <out.json>] [--quiet]',
     '',
-    '  默认          真 store.json（%APPDATA%/mini-chat/store.json）+ 联网拉 /models',
+    '  默认          真 store.json（%APPDATA%/sancho/store.json，老目录 mini-chat 兜底）+ 联网拉 /models',
     '  --offline     完全不联网：候选池 = 价目表里列过的模型（2026-09-15/16 标定表用的就是这个池子）',
     '  --models f    /models 原始响应或 ["id",…]',
     '  --cal auto    用历史真实 usage.prompt_tokens 反推建议校准系数（默认 1，与老标定同口径）',
@@ -107,7 +107,11 @@ for (let i = 0; i < argv.length; i++) {
 }
 if (has('help') || has('h')) usage(0);
 
-const STORE_PATH = String(opt('store', path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'mini-chat', 'store.json')));
+// sancho 优先（2026-12-15 目录改名），mini-chat 兜底 = 搬迁回退期/老机器
+const APPDATA_DIR = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+const STORE_DEFAULT = ['sancho', 'mini-chat'].map((n) => path.join(APPDATA_DIR, n, 'store.json'))
+  .find((p) => fs.existsSync(p)) || path.join(APPDATA_DIR, 'sancho', 'store.json');
+const STORE_PATH = String(opt('store', STORE_DEFAULT));
 const MODELS_FILE = opt('models', '');
 const PROV_FILTER = opt('provider', '');
 const CAL_OPT = String(opt('cal', '1'));

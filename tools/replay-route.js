@@ -1,7 +1,7 @@
 // tools/replay-route.js — 离线回放对账：拿主进程写的 debug JSON，重跑一遍选型，把「谁被卡掉、差多少」摊开
 //
 //   node tools/replay-route.js <debug.json>       指定一份
-//   node tools/replay-route.js --last [dir]       目录里最新的一份（默认 %APPDATA%/mini-chat/debug）
+//   node tools/replay-route.js --last [dir]       目录里最新的一份（默认 %APPDATA%/sancho/debug，老目录 mini-chat 兜底）
 //   node tools/replay-route.js --scan [dir]       批量：只打「决策 ≠ 实际发出」或「回放 ≠ 决策」的可疑文件
 //
 // 为什么需要它（而不是把记录写进文件就够了）：门槛（balanced 0.15 / 置信度 0.6）定得对不对，
@@ -22,7 +22,12 @@ const arg = mode === 'file' ? argv[0] : argv[1];
 
 function defaultDir() {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-  return path.join(appData, 'mini-chat', 'debug'); // 与 main.js 的 app.setPath('userData', .../mini-chat) 对齐
+  // 与 main.js 钉死的 userData（sancho）对齐；mini-chat 兜底 = 搬迁回退期/老机器
+  for (const n of ['sancho', 'mini-chat']) {
+    const d = path.join(appData, n, 'debug');
+    if (fs.existsSync(d)) return d;
+  }
+  return path.join(appData, 'sancho', 'debug');
 }
 function debugDir() {
   const d = arg || defaultDir();

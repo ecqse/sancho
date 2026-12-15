@@ -81,24 +81,21 @@ function electronProcCount() {
 }
 
 // 打包版与开发期必须共用同一个库：Electron 的 userData 默认取 app.getName()，
-// 而打包配置里 productName=Sancho → 打包版会落到 %APPDATA%\Sancho，
-// 于是同一个人的同一份 store.json / blobs 被拆成两个库（开发期存的会话在打包版里「不见了」）。
-// 这里在**没人显式指定 --user-data-dir 时一律钉住**（2026-12-04 二修：开发期也钉）：
-//   · 数据目录名 `mini-chat` 是历史遗留（真库在里面），**刻意不改名** —— 改它 = 全部会话「消失」；
-//   · 第一版只钉打包版、让开发期跟 package.json name 走 sancho + 一次性**复制**迁移 —— 实测翻车
-//     （用户报「开发版接口全缺失」）：复制后开发期写 sancho、打包版写 mini-chat，**两个活库**，
-//     打包版还持着 mini-chat 的 lockfile（单实例锁）→ 开发版起不来，用户只能二选一；
-//     且复制那一刻老库若正被另一实例写着，WAL 里的新数据不在主文件里，搬过去的 settings 是旧的。
-//     治本 = 两边共用同一个库（这正是本段最初的目的），迁移整段删除；
-//     开发期在 sancho 里短暂写过的数据不自动并库（并库要处理行冲突，是另一件事），目录原样留着。
-//   · 三修尝试（2026-12-15，已回滚）：改成「sancho 不存在就 renameSync 整体改名」——
-//     又翻车：一修在 %APPDATA%\sancho 留下的**残留目录**（含 24KB 空 store.db）让「目标不存在」
-//     判定为假 → 跳过搬迁 → 开发版钉进残留空库，用户看到「什么都没有了」。
-//     教训：任何「目标目录不存在才搬」的判定都挡不住历史残留；真要改名必须显式处理残留
-//     （识别空壳、备份挪走、再搬真库），且搬完要验真库指纹（会话数/字节量级），不能只看目录存在。
+// 而打包配置里 productName=Sancho → 打包版会落到 %APPDATA%\Sancho（大写 S，另一个目录），
+// 于是同一个人的同一份 store.json / blobs 被拆成两个库。
+// 这里在**没人显式指定 --user-data-dir 时一律钉住 %APPDATA%\sancho**（开发期也钉，不分 isPackaged）。
 //   · e2e（--user-data-dir=test\userdata-e2e）必须保留那个 profile，绝不能被这里覆盖回真实库。
+//   · 老库在历史目录 mini-chat 里 → 由 userdata-migrate 做**一次性原子改名搬迁**（四修，2026-12-15）：
+//     残留空壳识别挪走备份 → renameSync → 验指纹，任何失败退回老目录下次再试。
+//     三次翻车案底与全部规则写在 userdata-migrate.js 头部；分支由 test-userdata-migrate.js 用
+//     真文件+真 SQLite 实测（三修就是没测「有残留」翻的车）。
 if (!process.argv.some((a) => a.startsWith('--user-data-dir'))) {
-  app.setPath('userData', path.join(app.getPath('appData'), 'mini-chat'));
+  const { resolveUserData } = require('./userdata-migrate');
+  app.setPath('userData', resolveUserData({
+    appData: app.getPath('appData'),
+    log: (m) => console.log(m),
+    warn: (m) => console.warn(m),
+  }));
 }
 
 const { Readable } = require('stream');
