@@ -86,8 +86,8 @@ const NODE_TESTS = [
   'test-route-audit-tool.js', // tools/route-audit.js 冒烟：标定复算的**只读承诺**（store 逐字节不变）+ 退出码契约 + 四张表真算出来了
   'test-tool-audit-tool.js', // tools/tool-audit.js 冒烟：工具调用审计的只读承诺 + 退出码契约 + 两本账（decision 分格 / 返回结构反推）+ 事实与启发式不串味
   'test-readable-audit-tool.js', // tools/readable-audit.js 冒烟：三条硬约束实测（哨兵串 + 写盘桩 + 变异验桩）+ 判定口径 + 退出码语义
-  'test-fix-codemap-lines-tool.js', // tools/fix-codemap-lines.js 冒烟：索引按「真实定义行」重算、绑定/调用点行绝不按定义行覆盖（标记按词命中：→ 是行文标点、submit 不命中 submitToolDecisions）、文件清单 ~N 按真实行数、--dry 不写盘
-  'test-check-codemap-tool.js', // tools/check-codemap.js 冒烟：A2「定义漂移」抓得到（索引 + 陷阱区两种写法）、A 段被子串蒙过的盲区 A2 独力抓住、调用点锚点不被误报
+  'test-fix-codemap-lines-tool.js', // tools/fix-codemap-lines.js 冒烟（2026-12 行号退役后）：--strip 删三种行号形状 + 区间/内联引用、styles 散文数字一个字不动（白名单纪律）、版本号/陷阱引用不碰、幂等、--dry 不写盘、默认/--sizes 只重算清单 ~N
+  'test-check-codemap-tool.js', // tools/check-codemap.js 冒烟（2026-12 行号退役后）：I 防回流各形状抓得到、符号名绿、styles 散文不误报、G 通道漏记/改名、H 清单漏行、E4 陷阱编号缺号
   'test-check-e2e-tool.js', // tools/check-e2e.js 冒烟：**判官自己**没被测过 —— 绿要真绿（白名单 0/false 不算红）、红要真红（新假值 / ERR 前缀串 / __e2eFail / 默认报告的键数基线）、别冤枉（传参校验 blobs 24 键不许套 468 基线）、缺文件 exit 2、txt 兜底读法自己承认会少算键
   'test-dist-check-tool.js', // tools/dist-check.js 冒烟：产物 vs 源码三个方向的红（漂/漏打包/幽灵）都点名到文件 + package.json 不冤红 + 真 asar 那条只在构建过时跑
   'test-dist-precache-tool.js', // tools/dist-precache.js 冒烟：缓存键算法**拿 @electron/get 本体当判官**逐 URL 对（升级依赖键一变就红）+ 镜像键≠builder键的根因复现 + findLocalZip 三态 + 离线端到端命中（不联网、不碰真缓存）

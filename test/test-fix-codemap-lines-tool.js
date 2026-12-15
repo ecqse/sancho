@@ -1,10 +1,15 @@
 // test/test-fix-codemap-lines-tool.js — tools/fix-codemap-lines.js 的冒烟（纯 node）
 //
-// 为什么值得测：这个工具**会改文档**（唯一一个写 CODEMAP 的工具），而且它的两条纪律全靠判据撑着 ——
-//   ① 只改「能从源码算出来」的数字；② 判据是**名字**不是整行（2026-10-26 改，见工具里的事故记录）：
-//   名字在 app.js 有顶层定义 → 按定义行重算（哪怕它出现在「事件绑定」行里 —— 整行豁免曾让 16 个
-//   定义锚点一漂 33 行无人报）；名字没有顶层定义（click / input / cancel / submit 这类事件名，
-//   以及必须指调用点的行号）→ 正则命不中或 defs 查不到，一个数字都不动。夹具全在临时目录，不碰仓库里的 CODEMAP。
+// 2026-12「行号锚点退役」（CODEMAP 陷阱 100）后重写：这个工具现在只剩两件事 ——
+//   ① --strip：把锚点区的行号**删掉**（符号锚点迁移，幂等）；
+//   ② 默认/--sizes：文件清单 ~N 按真实行数重算。
+// 钉的纪律：
+//   · 三种行号形状（`符号 N` / `` `符号` N `` / `符号（N`）都删，括号里只有行号的连括号摘；
+//   · styles 节散文与锚点混排：「清单第 7 条」「成功 4s」「批次 14」这类散文数字**一个字不许动**，
+//     中文标签只按证据表白名单删（第一版通用正则吞散文数字的事故，见陷阱 100）；
+//   · 版本号（Electron 44.3.0 / Chromium 111+）、「见陷阱 32」、`~2.1KB` 不碰；
+//   · `文件.js:行号` 内联引用全文删；--dry 不写盘；幂等；--sizes 只动清单。
+// 夹具全在临时目录，不碰仓库里的 CODEMAP。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -22,29 +27,6 @@ const W = (rel, text) => { fs.mkdirSync(path.dirname(path.join(tmp, rel)), { rec
 const R = (rel) => fs.readFileSync(path.join(tmp, rel), 'utf8');
 const run = (...args) => spawnSync(process.execPath, [TOOL, '--repo', tmp, ...args], { encoding: 'utf8' });
 
-// 夹具 app.js：让顶层定义落在**算得出来**的行上（前 4 行注释 → function renderMessages 在第 5 行）
-const appLines = [
-  '// 夹具：app.js',
-  'const TOOLS = [];',
-  '',
-  '// 下面几个函数是索引里要重算的定义行',
-  'function renderMessages(keep) { return keep; }',
-  'function renderDataSummary() { return 1; }',
-  'function clearDebugLogs() { return 2; }',
-  'function gcOrphanBlobs() { return 3; }',
-  'function submitForm() { return 4; }',
-  'function onToggle() { return 5; }',
-  'function visionCaps() { return 6; }',
-  'function declaredVision() { return 7; }',
-];
-W('src/renderer/app.js', appLines.join('\n') + '\n'); // 12 行
-W('src/renderer/styles.css', [
-  ':root {}',
-  '/* ---------- 悬浮工具层 ---------- */',
-  '',
-  '/* 夹具：真正的规则在第 5 行 */',
-  '.msg-meta { color: red; }',
-].join('\n') + '\n'); // 5 行
 W('src/main/foo.js', Array.from({ length: 7 }, (_, i) => '// 第 ' + (i + 1) + ' 行').join('\n') + '\n'); // 7 行
 W('src/main/bar.js', '// 1\n// 2\n// 3\n// 4\n// 5\n'); // 5 行
 W('src/main/zerofill.js', '// 只有一行，且没有结尾换行'); // 1 行（没有结尾换行也要算 1，不是 0）
@@ -56,92 +38,93 @@ const codemap = [
   '',
   '| 文件 | 行数级 | 职责 |',
   '|---|---|---|',
-  '| src/renderer/app.js | ~12 | 夹具 |',
   '| src/main/foo.js | ~99 | 会漂的那行 |',
   '| src/main/bar.js | ~5 | 已经对了 |',
   '| src/main/zerofill.js | ~9 | 单行文件也要算对 |',
   '| test/fixtures/x.json | ~2.1KB | 非行数的行不许被当成行数 |',
   '',
-  '## app.js 功能索引（行号为锚点，±20 行内找）',
+  '## app.js 功能索引（符号为锚点）',
   '',
-  '- 消息渲染：renderMessages 662、renderDataSummary 1（不是定义行，但这里是定义行的账）',
-  '- 事件绑定：bind 起；**本地数据动作的绑定 renderDataSummary 3542 / clearDebugLogs 3543 / gcOrphanBlobs 3544**、submit 3552（不是函数，不动）',
-  // 反向夹具（2026-09）：标记必须按**词**命中，不能按子串 —— 这两行原本会被整行豁免，锚点从此不再重算
-  '- 夹具②：onToggle 888（行文里的箭头 → 不该让整行豁免）、submitForm 999（名字里带着英文提交词，也不该让整行豁免）',
-  // 反引号夹具（2026-09）：这个形状 A 段正则一个字符都匹配不到，所以只能靠这个工具重算 ——
-  // 实锤是 `visionCaps` / `declaredVision` 漂了 159 行还无人报
-  '- 夹具③：`visionCaps` 800 / `declaredVision` 801（反引号里的名字也按定义行重算）',
+  '- 消息渲染：renderMessages 662、renderDataSummary 1、`visionCaps` 800 / `declaredVision` 801',
+  '- 事件绑定：bind 4194；submit 3552（事件名也照删 —— 行号退役后没有「调用点行号」要保护了）',
+  '- 夹具②：activeModel()（2209）、syncProviderToFields（4698，provider→表单）、上下文护栏 2728-2800、常量别名 2731（值来自模块）',
+  '- 夹具③：Electron 44.3.0、Chromium 111+、见陷阱 32、`tools.js:195` 的闸门',
   '',
   '## styles.css 分节索引',
   '',
-  '- 设计变量 1',
-  // 样式索引夹具（2026-09）：这一节靠**证据表**重算（tools/codemap-style-evidence.js，与 check 的 A4 共用）；
-  // 带 `~` 的近似值一律不碰
-  '- 夹具④：悬浮工具层 77 / .msg-meta 88；统一按压反馈 ~137（近似值，不许动）',
+  '- 夹具④：.msg-meta 741 / 输入区 1115；提示条（清单第 7 条「提示框统一」）：成功 4s / 失败 8s；批次 14 的进度条；统一按压反馈 ~137',
   '',
   '## IPC 通道速查',
+  '',
+  '## 高频陷阱（改前必读）',
+  '',
+  '1. **夹具**：finalizeStream（300）、advanceStream 4038 里的条件',
   '',
 ].join('\n');
 W('CODEMAP.md', codemap);
 
-// --- dry run：一个字都不许写 ---
+// --- --strip --dry：一个字都不许写 ---
 const before = R('CODEMAP.md');
-const dry = run('--dry');
-check('--dry 退出码 0', dry.status === 0, dry.status);
-check('--dry 不改文件', R('CODEMAP.md') === before);
-check('--dry 打印会改什么', /renderMessages: 662 → 5/.test(dry.stdout) && /foo\.js: 99 → 7/.test(dry.stdout) && /样式索引 悬浮工具层: 77 → 2/.test(dry.stdout), dry.stdout.split('\n').slice(0, 8));
-// --- 真跑 ---
-const r = run();
-check('退出码 0', r.status === 0, r.stderr);
+const dry = run('--strip', '--dry');
+check('--strip --dry 退出码 0', dry.status === 0, dry.status);
+check('--strip --dry 不改文件', R('CODEMAP.md') === before);
+check('--strip --dry 打印会改什么', /删行号/.test(dry.stdout), dry.stdout.split('\n').slice(0, 5));
+
+// --- --strip 真跑 ---
+const r = run('--strip');
+check('--strip 退出码 0', r.status === 0, r.stderr);
 const out = R('CODEMAP.md');
-const idxLine = out.split('\n').find((l) => l.includes('消息渲染'));
-check('索引按真实定义行重算（renderMessages 662 → 5）', idxLine.includes('renderMessages 5'), idxLine);
-check('同一行的 renderDataSummary 也重算（1 → 6）', idxLine.includes('renderDataSummary 6'), idxLine);
-const bindLine = out.split('\n').find((l) => l.includes('事件绑定'));
-// 2026-10-26 语义变更：这一行里的名字**有顶层定义**（夹具第 6/7/8 行）→ 按定义行重算，不再整行豁免。
-// 旧断言「3542/3543/3544 原样」钉的是被废掉的整行豁免规则，正是那次「16 个锚点漂 33 行」事故的病灶。
-check('绑定行里有顶层定义的名字按定义行重算（3542/3543/3544 → 6/7/8）',
-  bindLine.includes('renderDataSummary 6 / clearDebugLogs 7 / gcOrphanBlobs 8')
-  && !/renderDataSummary 3542/.test(bindLine), bindLine);
-check('没有顶层定义的名字照样不动（submit 3552 —— 事件名/调用点行号靠 defs 查不到来保护）', bindLine.includes('submit 3552'), bindLine);
-const fix2Line = out.split('\n').find((l) => l.includes('夹具②'));
-check('行文里的箭头 → 不再让整行豁免（onToggle 888 → 10）', /onToggle 10/.test(fix2Line) && !/onToggle 888/.test(fix2Line), fix2Line);
-check('名字里含 submit 不再让整行豁免（submitForm 999 → 9）', /submitForm 9\b/.test(fix2Line) && !/submitForm 999/.test(fix2Line), fix2Line);
-const fix3Line = out.split('\n').find((l) => l.includes('夹具③'));
-check('反引号里的名字也按定义行重算（`visionCaps` 800 → 11）', /`visionCaps` 11\b/.test(fix3Line) && !/`visionCaps` 800/.test(fix3Line), fix3Line);
-check('反引号夹具的第二个也对（`declaredVision` 801 → 12）', /`declaredVision` 12\b/.test(fix3Line) && !/`declaredVision` 801/.test(fix3Line), fix3Line);
-const rowOf = (f) => out.split('\n').find((l) => l.startsWith('| ' + f + ' |'));
+const lineOf = (tag) => out.split('\n').find((l) => l.includes(tag));
+const idxLine = lineOf('消息渲染');
+check('`符号 N` 删掉（renderMessages 662 → renderMessages）', /renderMessages、/.test(idxLine) && !/renderMessages 662/.test(idxLine), idxLine);
+check('反引号形状也删（`visionCaps` 800 → `visionCaps`）', /`visionCaps` \/ `declaredVision`/.test(idxLine) && !/800/.test(idxLine), idxLine);
+const bindLine = lineOf('事件绑定');
+check('事件名行号也删（submit 3552 → submit）', /submit（/.test(bindLine) && !/3552/.test(bindLine), bindLine);
+const fix2 = lineOf('夹具②');
+check('括号里只有行号 → 连括号摘（activeModel()（2209）→ activeModel()）', /activeModel\(\)、/.test(fix2) && !/2209/.test(fix2), fix2);
+check('括号里有说明 → 只摘数字留说明（（4698，→（）', /syncProviderToFields（provider→表单）/.test(fix2) && !/4698/.test(fix2), fix2);
+check('区间 A-B 删掉（上下文护栏 2728-2800 → 上下文护栏）', /上下文护栏、/.test(fix2) && !/2728/.test(fix2), fix2);
+check('「标签 数字（」形状删掉（常量别名 2731（→ 常量别名（）', /常量别名（值来自模块）/.test(fix2) && !/2731/.test(fix2), fix2);
+const fix3 = lineOf('夹具③');
+check('版本号不碰（Electron 44.3.0 / Chromium 111+）', /Electron 44\.3\.0/.test(fix3) && /Chromium 111\+/.test(fix3), fix3);
+check('「见陷阱 32」不碰', /见陷阱 32/.test(fix3), fix3);
+check('`文件.js:行号` 内联引用删掉（tools.js:195 → tools.js）', /`tools\.js` 的闸门/.test(fix3) && !/tools\.js:195/.test(fix3), fix3);
+const fix4 = lineOf('夹具④');
+check('styles 选择器锚点删掉（.msg-meta 741 → .msg-meta）', /\.msg-meta \/ 输入区/.test(fix4) && !/741/.test(fix4), fix4);
+check('styles 证据表标签删掉（输入区 1115 → 输入区）', !/1115/.test(fix4), fix4);
+check('styles 散文数字一个字不动（清单第 7 条 / 成功 4s / 失败 8s / 批次 14 / ~137）',
+  /清单第 7 条/.test(fix4) && /成功 4s \/ 失败 8s/.test(fix4) && /批次 14 的进度条/.test(fix4) && /统一按压反馈 ~137/.test(fix4), fix4);
+const trapLine = lineOf('**夹具**：finalizeStream');
+check('陷阱区 `符号（N）` 删掉', /finalizeStream、/.test(trapLine) && !/300/.test(trapLine), trapLine);
+check('陷阱区 `符号 N` 散文删掉（advanceStream 4038 → advanceStream）', /advanceStream 里的条件/.test(trapLine) && !/4038/.test(trapLine), trapLine);
+check('--strip 不碰文件清单的 ~N', out.includes('| src/main/foo.js | ~99 |'), lineOf('foo.js'));
+check('~2.1KB 不被碰', out.includes('| test/fixtures/x.json | ~2.1KB |'), lineOf('x.json'));
+
+// --- 幂等 ---
+const second = run('--strip', '--dry');
+check('第二遍没有可改的（幂等）', /无需改动/.test(second.stdout), second.stdout.trim());
+
+// --- 默认 = --sizes：只重算清单 ---
+W('CODEMAP.md', codemap);
+const sizes = run();
+check('默认跑退出码 0', sizes.status === 0, sizes.stderr);
+const afterSizes = R('CODEMAP.md');
+const rowOf = (f) => afterSizes.split('\n').find((l) => l.startsWith('| ' + f + ' |'));
 check('清单 ~99 → 7（真实行数）', rowOf('src/main/foo.js').includes('~7 |'), rowOf('src/main/foo.js'));
 check('清单本来对的就不动（~5）', rowOf('src/main/bar.js').includes('~5 |'), rowOf('src/main/bar.js'));
 check('单行且无结尾换行的文件算成 1（不是 0）', rowOf('src/main/zerofill.js').includes('~1 |'), rowOf('src/main/zerofill.js'));
-check('~2.1KB 这类非行数的行不被碰', out.includes('| test/fixtures/x.json | ~2.1KB |'), rowOf('test/fixtures/x.json'));
-check('本来对的清单行一个字不动（app.js ~12 / bar.js ~5）', rowOf('src/renderer/app.js').includes('~12 |') && rowOf('src/main/bar.js').includes('~5 |'), [rowOf('src/renderer/app.js'), rowOf('src/main/bar.js')]);
-const styleLine = out.split('\n').find((l) => l.includes('夹具④'));
-check('样式索引按证据表重算（悬浮工具层 77 → 2，命中那条分节注释）', /悬浮工具层 2\b/.test(styleLine) && !/悬浮工具层 77/.test(styleLine), styleLine);
-check('样式索引的选择器锚点也重算（.msg-meta 88 → 5）', /\.msg-meta 5\b/.test(styleLine) && !/\.msg-meta 88/.test(styleLine), styleLine);
-check('带 ~ 的近似值一个字不动（统一按压反馈 ~137）', styleLine.includes('统一按压反馈 ~137'), styleLine);
+check('默认跑不删锚点行号（renderMessages 662 原样）', afterSizes.includes('renderMessages 662'), lineOf('消息渲染'));
+const sizesDry = run('--sizes', '--dry');
+check('--sizes --dry 不写盘', R('CODEMAP.md') === afterSizes && /无需改动/.test(sizesDry.stdout), sizesDry.stdout.trim());
 
-// --- 幂等 ---
-const second = run('--dry');
-check('第二遍没有可改的（幂等）', /无需改动/.test(second.stdout), second.stdout.trim());
-
-// --- --index / --sizes / --styles 各自只干自己那一份（互不越界） ---
+// --- 兼容别名：--index / --styles 等价于 --strip ---
 W('CODEMAP.md', codemap);
-const onlyIdx = run('--index');
-const afterIdx = R('CODEMAP.md');
-check('--index 只改索引、不动清单与样式节', afterIdx.includes('renderMessages 5') && afterIdx.includes('| src/main/foo.js | ~99 |') && afterIdx.includes('悬浮工具层 77'), afterIdx.split('\n').find((l) => l.includes('foo.js')));
-W('CODEMAP.md', codemap);
-const onlySizes = run('--sizes');
-const afterSizes = R('CODEMAP.md');
-check('--sizes 只改清单、不动索引与样式节', afterSizes.includes('| src/main/foo.js | ~7 |') && afterSizes.includes('renderMessages 662') && afterSizes.includes('悬浮工具层 77'), afterSizes.split('\n').find((l) => l.includes('消息渲染')));
-W('CODEMAP.md', codemap);
-const onlyStyles = run('--styles');
-const afterStyles = R('CODEMAP.md');
-check('--styles 只改样式节、不动索引与清单', afterStyles.includes('悬浮工具层 2') && afterStyles.includes('renderMessages 662') && afterStyles.includes('| src/main/foo.js | ~99 |'), afterStyles.split('\n').find((l) => l.includes('夹具④')));
+const alias = run('--index');
+check('--index 兼容别名 = --strip（行号被删）', alias.status === 0 && !R('CODEMAP.md').includes('renderMessages 662'), alias.stderr);
 
 // --- 节标题缺失 → 明确报错，不乱改 ---
 W('CODEMAP.md', '# 没有那两节\n');
-const broken = run();
+const broken = run('--strip');
 check('缺索引节 → 非零退出并说明原因', broken.status === 2 && /找不到/.test(broken.stderr), { status: broken.status, err: broken.stderr });
 
 fs.rmSync(tmp, { recursive: true, force: true });

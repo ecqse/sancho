@@ -1,8 +1,10 @@
 // test/test-verify-commits-tool.js — tools/verify-commits.js 的冒烟（纯 node + git）
 //
 // 为什么值得测：这个工具的意义是「中间那些提交也验过」——它自己要是错报 PASS，整套拆批次验收就是假的。
-// 所以夹具里**故意造一个坏提交**：第 1 笔把仓库原样提交（绿），第 2 笔往 app.js 顶部插 30 行
-// （所有索引锚点整体下移 → 超过 ±20 容差 → 必须红）。工具要能分别给出 PASS / FAIL，并以非零退出结尾。
+// 所以夹具里**故意造一个坏提交**：第 1 笔把仓库原样提交（绿），第 2 笔往 CODEMAP 功能索引里
+// 写回一个行号锚点（2026-12 行号退役后，check-codemap 的 I 防回流段必须红；旧夹具「app.js 插 30 行
+// 让行号锚点漂出 ±20」的造坏手法随 A 段一起退役 —— 符号锚点不怕插行，那正是这次迁移买的东西）。
+// 工具要能分别给出 PASS / FAIL，并以非零退出结尾。
 // 夹具是把本仓库**已跟踪文件**复制到一个临时仓库（几秒），不碰本仓库。
 const fs = require('fs');
 const os = require('os');
@@ -81,11 +83,13 @@ git('add', '-f', ...DOC_REL); // 见上面 DOC_REL 注释：ignore 挡着，必�
 git('commit', '-qm', '第一笔：原样的树（应该是绿的）');
 const good = git('rev-parse', 'HEAD');
 
-// 坏提交：往 app.js 顶部插 30 行 —— 索引锚点整体下移 30 行，超出 ±20 容差
-const appPath = path.join(tmp, 'src/renderer/app.js');
-fs.writeFileSync(appPath, '// 位移 30 行\n'.repeat(30) + fs.readFileSync(appPath, 'utf8'), 'utf8');
+// 坏提交：往 CODEMAP 功能索引里写回一个行号锚点 —— I 防回流段必须红（行号已退役，见 CODEMAP 陷阱 100）
+const cmPath = path.join(tmp, 'CODEMAP.md');
+const cmText = fs.readFileSync(cmPath, 'utf8');
+const idxHead = cmText.split(/\r?\n/).find((l) => l.includes('## app.js 功能索引'));
+fs.writeFileSync(cmPath, cmText.replace(idxHead, idxHead + '\n- 夹具坏锚点：advanceStream 100（行号回流，必须红）'), 'utf8');
 git('add', '-A');
-git('commit', '-qm', '第二笔：app.js 顶部插 30 行（索引锚点全漂 → 必须红）');
+git('commit', '-qm', '第二笔：CODEMAP 写回行号锚点（I 防回流 → 必须红）');
 const bad = git('rev-parse', 'HEAD');
 
 const run = (args) => spawnSync(process.execPath, [TOOL, '--repo', tmp, ...args], { encoding: 'utf8', maxBuffer: 1 << 26 });
