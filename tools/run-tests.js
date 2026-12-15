@@ -39,6 +39,7 @@ const NODE_TESTS = [
   'test-tool-confirm.js', // 工具确认条一族（拆 app.js 第十一刀，tool-confirm.js 模块本体直测；此前只有 e2e 覆盖）：stillUndecided 三态（undefined 未决/false 已拒绝）+ 源码树闸门（URL 反推/宁可收紧/资料目录也算）+ 敏感只读三级回落 + 渲染（归一/只读自动/信任/闸门压信任原因上条/敏感降级/三种提示）+ toolRespond 抛错也释放 + keepPending 保待决 + 撤销只回退 byTrustRule + 看门狗孤儿条 + TDZ 兜底三件事 finally 解锁
   'test-tool-human.js',  // 工具操作说人话（2026-12「不是程序员的人读不懂」，tool-human.js 纯函数直测）：六工具动作词 + 路径不猜（两根内说相对位置/外面全路径/相对路径按工作目录/没喂根不瞎说）+ 写文件必须说「同名覆盖」+ 命令不逐字翻只给地点与原文 + 解析失败/未知工具回落不硬翻 + kindLabel 与逐条描述同一张嘴 + Windows 大小写/分隔符归一
   'test-scroll-map.js',  // 滚动控制（拆 app.js 第十二刀，scroll-map.js 模块本体直测；此前只有 e2e/perf 覆盖）：isPinned 80px 开区间 + followBottom 指数趋近/整像素/24px 吸附 + maybeScroll(false) 绝不排 rAF（每帧重启缓动=钉死事故正反两向）+ 动画中 followBottom 交权 + 缓动钳制/打断/<2px 直落（原小地图两组断言随功能 2026-12 删除）
+  'test-send-anchor.js', // 发送接线级（2026-12 四修，用户三报「还是不会到顶」的真根因）：真跑 send()，锚挂上流 + 垫片垫出余量；负例复现旧顺序「锚定时流未出生」现场，证明判据对该病敏感
   'test-sb-sweep.js',    // 自绘滚动条收编扫描（2026-12 gap13~17 探针链：500ms 周期长任务=向上滑卡顿）：候选选择器收编/正文标签零 computed/裸 div 诚实边界/分片跨帧收齐/定向扫子树+根/静态护栏不许写回 querySelectorAll('*')
   'test-cv-exemption.js', // 末轮 cv 豁免选择器（2026-12 白屏回归钉，blank5-probe 实锤）：真 Chromium 加载真 styles.css，[round×3, sb-bar] 事故现场断言豁免只命中末轮 + 旧 :last-child 变异对照必须红 + 额外非 round 兄弟/单轮不回归 + 静态护栏（不许写回 :last-child/:last-of-type）
   'test-msg-search.js', // 会话内检索（2026-12「单个对话很长不好检索」，msg-search.js 模块本体直测）：取词/归一与 shared/session-search 同源（只认 text part 不假命中）+ 思考/工具输出可搜且带 kind + 片段三段 textContent 无注入面 + 封顶 200 计数如实 + 跳转临时展开不写偏好/高亮挂 wrap 定时摘 + Enter/Shift+Enter 循环（输入法回车不算）+ Esc 关闭清高亮 + 换会话列表作废 + Ctrl+F dialog 让路 + html/app.js 接线静态护栏

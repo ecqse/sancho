@@ -5,12 +5,12 @@
  * 垫垫片全部静默空转：补推与垫片两个模块修复在真机上全是死接线。模块单测全绿（手工喂流），
  * 没人测真实发送顺序 —— 本文件补的就是这一层：真跑 send()，断言「锚挂上了 + 垫片垫出来了」。
  *
- * 负例对照：把 beginStream 置空（等价于旧顺序「锚定时流未出生」），断言这两个签名必须消失 ——
+ * 负例对照：复现旧顺序现场（消息已渲染、流还没出生）调 anchorToRound，断言两个签名必须消失 ——
  * 证明判据对这次的病敏感，旧顺序下必红，而不是又一套假绿。
  *
- * 沙箱加载真 provider-util / context-guard / scroll-map + app.js（configure 前两者在 app.js
- * 顶层自动接，ScrollMap 手动 initScrollMap()）；renderMessages 换成最小桩（只建 data-mid 节点，
- * 本测试的靶是接线顺序不是渲染）。
+ * 装载形状照 test-context-guard.js 先例：marked/DOMPurify 桩 + 真 shared 三件 + 真 scroll-map +
+ * app.js；其余渲染层模块不装（app.js 对它们都有 typeof 守卫），renderMessages 换最小桩
+ * （只建 data-mid 节点 —— 本测试的靶是接线顺序，不是渲染）。
  */
 const fs = require('fs');
 const path = require('path');
@@ -32,7 +32,7 @@ function makeCtx() {
       classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
       setAttribute(k, v) {
         this._attrs[k] = v;
-        if (k === 'id') byId[v] = node; // 垫片 createElement+setAttribute('id') 后要能被 querySelector 找到
+        if (k === 'id') node.id = v; // 只记在自己身上：查找走**本文档**的树（跨 ctx 不串味）
         if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = v;
       },
       getAttribute(k) { return this._attrs[k]; },
@@ -55,11 +55,27 @@ function makeCtx() {
   }
   function byIdEl(id) { if (!byId[id]) byId[id] = el('div'); return byId[id]; }
   const messages = byIdEl('messages');
+  const body = el('body');
+  const documentElement = el('html');
+  documentElement.appendChild(body);
+  body.appendChild(messages);
+  // 存在性查找：只走**本文档**的树（byId 预置 + body 子树）。
+  // 教训：第一版 byId 按 id 全局登记，正例造的 #anchor-spacer 被负例的新 document
+  // querySelector 捡走 —— 负例量到的是上一个沙箱的垫片，假红。
+  function findById(id) {
+    if (byId[id]) return byId[id];
+    const walk = (n) => {
+      if (n.id === id) return n;
+      for (const c of n.children) { const r = walk(c); if (r) return r; }
+      return null;
+    };
+    return walk(documentElement);
+  }
   const document = {
-    getElementById: byIdEl,
+    getElementById: findById, // 存在性语义（4655/4675 的「notice 在不在」判据靠它）
     createElement: el,
     querySelector(sel) {
-      if (sel.startsWith('#') && !sel.includes(' ')) return byId[sel.slice(1)] || null;
+      if (sel.startsWith('#') && !sel.includes(' ')) return findById(sel.slice(1));
       const m = sel.match(/^#messages \[data-mid="(.+)"\]$/);
       if (m) return messages.children.find((c) => c.dataset.mid === m[1]) || null;
       const d = sel.match(/^\[data-mid="(.+)"\]$/);
@@ -68,19 +84,33 @@ function makeCtx() {
     },
     querySelectorAll() { return []; },
     addEventListener() {}, removeEventListener() {},
-    body: el('body'), documentElement: el('html'),
+    body, documentElement,
   };
   const chatCalls = [];
   const sandbox = {
     console, setTimeout, clearTimeout, setInterval, clearInterval,
     Math, JSON, Date, Promise, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error,
     parseInt, parseFloat, isNaN,
+    // marked / DOMPurify 替身（同 test-context-guard 先例）：本测试不验渲染
+    marked: { setOptions() {}, parse: (s) => '<p>' + String(s) + '</p>' },
+    DOMPurify: { sanitize: (s) => s, addHook() {} },
     document,
     window: { addEventListener() {}, removeEventListener() {}, devicePixelRatio: 1, innerWidth: 1200, innerHeight: 800 },
     requestAnimationFrame(cb) { return 1; }, cancelAnimationFrame() {}, // 缓动排队但不跑：靶是同步接线签名
     location: { href: '' }, navigator: { userAgent: 'test', platform: 'test' },
-    api: { chatStart(p) { chatCalls.push(p); }, onChatEvent() {}, store: {} },
+    // api 全通道 Proxy 兜底：app.js 顶层注册 onThink/onChunk… 缺一个就 TypeError；
+    // chatStart 真记录（正例要数它），getState 永不 resolve（boot 卡首 await，同 context-guard 先例）
+    api: new Proxy({}, {
+      get(t, p) {
+        if (p === 'chatStart') return (x) => { chatCalls.push(x); };
+        if (p === 'getState') return () => new Promise(() => {});
+        if (typeof p === 'symbol') return undefined;
+        return () => {};
+      },
+    }),
     localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+    // uid() = crypto.randomUUID()：node 的 webcrypto 直接喂（同真浏览器形状）
+    crypto: require('crypto').webcrypto,
     performance: { now: () => 0 },
     alert() {}, confirm() { return true; },
   };
@@ -88,8 +118,43 @@ function makeCtx() {
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
   const root = path.join(__dirname, '..');
-  for (const f of ['src/renderer/provider-util.js', 'src/renderer/context-guard.js', 'src/renderer/scroll-map.js', 'src/renderer/app.js']) {
-    vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), ctx, { filename: f });
+  // 装载顺序逐字照 index.html 的 <script> 序（app.js 顶层对 TextBits/Composer 等**无守卫**，
+  // 缺一个就 ReferenceError —— 第一版只装 shared 三件在这里摔过）。marked/DOMPurify/hljs 用桩。
+  sandbox.hljs = { highlight: () => ({ value: '' }), highlightElement() {} };
+  // sb.js 装载即自启动：观察器/尺寸桩给 noop（本测试不量自绘滚动条）
+  const noopObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
+  sandbox.MutationObserver = noopObserver;
+  sandbox.ResizeObserver = noopObserver;
+  sandbox.window.MutationObserver = noopObserver;
+  sandbox.window.ResizeObserver = noopObserver;
+  sandbox.window.getComputedStyle = () => ({ getPropertyValue: () => '' });
+  sandbox.getComputedStyle = sandbox.window.getComputedStyle;
+  // win 上的定时器/帧回调：sb.js start() 直接 win.setInterval / win.requestAnimationFrame
+  sandbox.window.setTimeout = setTimeout; sandbox.window.clearTimeout = clearTimeout;
+  sandbox.window.setInterval = () => 0; sandbox.window.clearInterval = () => {};
+  sandbox.window.requestAnimationFrame = () => 0; sandbox.window.cancelAnimationFrame = () => {};
+  sandbox.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  sandbox.matchMedia = sandbox.window.matchMedia;
+  for (const f of [
+    'src/shared/pricing.js', 'src/shared/router.js', 'src/shared/sensitive.js',
+    'src/shared/session-search.js', 'src/shared/protocol.js', 'src/shared/doctype-guard.js',
+    'src/renderer/table-repair.js', 'src/renderer/context-guard.js', 'src/renderer/smooth-pace.js',
+    'src/renderer/text-bits.js', 'src/renderer/route-wire.js', 'src/renderer/ctx-menu.js',
+    'src/renderer/feedback.js', 'src/renderer/delete-undo.js', 'src/renderer/sidebar.js',
+    'src/renderer/composer.js', 'src/renderer/tool-human.js', 'src/renderer/tool-confirm.js',
+    'src/renderer/scroll-map.js', 'src/renderer/sb.js', 'src/renderer/msg-search.js',
+    'src/renderer/settings-core.js', 'src/renderer/privacy-usage.js', 'src/renderer/tooltip.js',
+    'src/renderer/app.js',
+  ]) {
+    let src = fs.readFileSync(path.join(root, f), 'utf8');
+    if (f === 'src/renderer/app.js') {
+      // 顶层 bind 摸的静态 id 在真 DOM 里都躺在 index.html 里；沙箱没有 html，
+      // 把 $ 的简单 id 路换成「按需建」（只改喂进沙箱的副本，产品文件一字不动）。
+      // querySelector 保持存在性语义 —— 负例靠它看见「垫片不存在」。
+      src = src.replace('const $ = (sel) => document.querySelector(sel);',
+        'const $ = (sel) => { if (sel.startsWith("#") && !sel.includes(" ")) { const id = sel.slice(1); let n = document.getElementById(id); if (!n) { n = document.createElement("div"); n.setAttribute("id", id); document.body.appendChild(n); } return n; } return document.querySelector(sel); };');
+    }
+    vm.runInContext(src, ctx, { filename: f });
   }
   return { ctx, chatCalls, messages };
 }
@@ -97,8 +162,8 @@ function makeCtx() {
 // 沙箱内公共准备：真接线 + 最小渲染桩 + 一条接口。renderMessages 只建 data-mid 节点
 // （本测试的靶是「锚有没有挂上流、垫片有没有垫出来」，不是渲染）。
 const SETUP = `
-  initScrollMap();
-  state.settings.providers = [{ id: 'p1', baseUrl: 'https://api.test', apiKey: 'k', models: ['m1'] }];
+  state.settings = {}; // boot 卡首 await 没填，手工摆（同 context-guard 先例）
+  state.settings.providers = [{ id: 'p1', baseUrl: 'https://api.test', apiKey: 'k', model: 'm1', models: ['m1'] }];
   state.settings.activeProviderId = 'p1';
   state.settings.model = 'm1';
   const box = document.querySelector('#messages');
@@ -113,7 +178,7 @@ const SETUP = `
       box.appendChild(d);
     }
   };
-  document.querySelector('#input').value = '测试提问';
+  $('#input').value = '测试提问';
 `;
 
 (async () => {
@@ -127,10 +192,9 @@ const SETUP = `
       const st = state.streaming;
       const sp = document.querySelector('#anchor-spacer');
       return {
-        chat: true,
         streaming: !!st,
         anchorMid: st ? st.anchorMid : null,
-        userId: state.sessions[0].messages[0].id,
+        userId: ((state.draft || state.sessions[0]).messages[0]).id,
         spacerH: sp ? sp.style.height : null,
       };
     })()`, ctx);
@@ -141,19 +205,25 @@ const SETUP = `
     check('垫片垫出余量 236px（旧顺序这里必为 null）', r.spacerH === '236px', r.spacerH);
   }
 
-  /* ---- 负例对照：模拟旧顺序「锚定时流未出生」，签名必须消失 ---- */
-  console.log('\n[2] 负例：beginStream 置空 = 旧顺序的病，判据必须敏感');
+  /* ---- 负例对照：旧顺序那一刻「流未出生」，anchorToRound 的两个签名必须消失 ----
+     不真跑 send()（beginStream 置空后 send 尾段会在空流上抛，那是另一回事）：
+     直接复现旧顺序的现场 —— 消息已渲染、流还没出生 —— 调 anchorToRound，量签名。 */
+  console.log('\n[2] 负例：流未出生时调 anchorToRound = 旧顺序现场，判据必须敏感');
   {
     const { ctx } = makeCtx();
-    const r = await vm.runInContext(`(async () => {
+    const r = vm.runInContext(`(() => {
       ${SETUP}
-      beginStream = function () {}; // 流不出生：等价于旧顺序里 anchorToRound 先跑的那一刻
-      await send();
+      newChat();
+      const sess = state.draft;
+      sess.messages.push({ id: 'u-neg', role: 'user', createdAt: Date.now(), content: 'x' },
+                         { id: 'a-neg', role: 'assistant', createdAt: Date.now(), content: '' });
+      renderMessages(true);
+      anchorToRound('u-neg'); // 旧顺序：beginStream 之前调它
       const sp = document.querySelector('#anchor-spacer');
       return { streaming: !!state.streaming, spacerH: sp ? sp.style.height : null };
     })()`, ctx);
-    check('流未出生时锚无处挂（state.streaming 空）', r.streaming === false);
-    check('流未出生时垫片不垫（证明正例断言抓的就是这个病）', r.spacerH === null, r.spacerH);
+    check('流未出生（state.streaming 空）—— 旧顺序现场复现', r.streaming === false);
+    check('流未出生时垫片不垫（证明正例「236px」抓的就是这个病）', r.spacerH === null, r.spacerH);
   }
 
   console.log('\nSEND-ANCHOR-TEST pass=' + pass + ' fail=' + fail);
