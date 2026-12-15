@@ -856,6 +856,11 @@ function buildMessageNode(msg) {
         if (!src) { bubble.appendChild(makeImgMissing(part)); continue; } // 引用畸形：直接占位，不塞进 src
         const img = document.createElement('img');
         img.className = 'thumb';
+        // 宽图自适应（2026-12）：UI 截图这类横条图（宽高比 ≥ 2.5）压进 220px 缩略图后小字全糊。
+        // 尺寸用 blobRef 里现成的 w/h（存图时主进程已解析），不等图片加载、不闪动；
+        // 老内嵌 dataUrl 图没有尺寸信息，维持原缩略图。放大只影响气泡显示，发送/存储字节不变。
+        const br = part.blobRef;
+        if (br && br.w > 0 && br.h > 0 && br.w / br.h >= 2.5) img.classList.add('is-wide');
         img.src = src;
         img.alt = '图片';
         onImgError(img, part);

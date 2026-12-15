@@ -722,6 +722,13 @@ body.no-msgs #nav-bar { display: none; }
   cursor: zoom-in;
   display: block;
 }
+/* 横条截图（宽高比 ≥ 2.5，app.js renderParts 打 is-wide）：220px 会把 UI 小字压糊。
+   放宽到 560px、高度随比例 —— 这类图本来就矮，不撑气泡；普通照片仍走上面的小缩略图。
+   气泡自身 max-width:70%（880 容器下约 616px）兜底，窄窗口自动收缩。 */
+.msg-user img.thumb.is-wide {
+  max-width: 560px;
+  max-height: none;
+}
 /* 图片缺失占位（悬空 blobRef / 文件被删 / 协议 4xx）：虚线框 + 小字，绝不白屏、不重试 */
 .img-missing {
   display: inline-flex;
