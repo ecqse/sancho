@@ -7,6 +7,10 @@
 Windows 桌面 AI 客户端（Electron）。**自带 API Key（BYOK）、数据只存本机、每一步出网都有账可查。**
 支持 **OpenAI 兼容 / Anthropic / Gemini** 三种协议——百炼、DeepSeek、Moonshot、Ollama、Claude、Gemini 等都能接。
 
+![Sancho 主界面：一句话让模型写代码、验语法、运行验证](assets/screenshots/chat.png)
+
+*一句话完成「写文件 → 验语法 → 运行验证」：工具轮摘要、运行输出与要点说明一屏尽览。*
+
 ## 特性
 
 - 💬 **对话**：流式输出、思考过程展示、Markdown / 代码高亮、多会话历史与会话内检索、断点「继续生成」、随时停止并保留已生成内容
@@ -19,6 +23,18 @@ Windows 桌面 AI 客户端（Electron）。**自带 API Key（BYOK）、数据�
   - 临时会话不留痕；敏感路径硬拒；本地数据总览与一键清理
 - 📊 **用量看板**：按天 / 按会话统计 tokens 与估算花费，价目表可编辑、可同步官方价
 - 🎨 深 / 浅主题、问候语池、中文输入法友好的 Enter 发送（Shift+Enter 换行）
+
+### 写类操作，每次都要你点头
+
+![确认条：写文件前展示完整内容与目标路径，批准后才执行](assets/screenshots/confirm.png)
+
+*模型想写文件？先过确认条：目标路径、完整内容摊开给你看，批准才动手，拒绝就作罢。*
+
+### 深浅主题
+
+| 浅色 | 深色 |
+|---|---|
+| ![浅色主题欢迎页](assets/screenshots/main-light.png) | ![深色主题欢迎页](assets/screenshots/main-dark.png) |
 
 ## 安装
 
@@ -39,6 +55,10 @@ Windows 桌面 AI 客户端（Electron）。**自带 API Key（BYOK）、数据�
    | Base URL | 服务地址，多数以 `/v1` 结尾 | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
    | API Key | 服务商密钥 | `sk-...` |
    | 模型 | 模型 ID，可点「获取列表」拉取选择 | `qwen3-max` |
+
+   ![设置面板：三种协议任选，密钥由系统加密后只存本机](assets/screenshots/settings.png)
+
+   *接口配置：OpenAI 兼容 / Anthropic / Gemini 三种协议任选，密钥由系统加密后保存在本机。*
 
 2. 想让模型动本地文件，再设一个**工作目录**（工具的安全边界）。
 3. 回到聊天区直接开聊。Enter 发送、Shift+Enter 换行；生成中「发送」变「停止」。

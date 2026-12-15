@@ -7,6 +7,10 @@
 A Windows desktop AI client (Electron). **Bring your own API key (BYOK), all data stays on your machine, and every outbound network request is logged and inspectable.**
 Speaks three protocols — **OpenAI-compatible / Anthropic / Gemini** — so DashScope (Qwen), DeepSeek, Moonshot, Ollama, Claude, Gemini and more all plug right in.
 
+![Sancho main window: one prompt to write code, check syntax and run verification](assets/screenshots/chat.png)
+
+*One prompt, done: write file → check syntax → run verification. Tool-round summary, run output and key notes — all on one screen. (UI is currently Chinese-only.)*
+
 ## Features
 
 - 💬 **Chat**: streaming output, reasoning/thinking display, Markdown & code highlighting, multi-session history with in-session search, "continue generation" from where it stopped, stop anytime and keep what was generated
@@ -19,6 +23,18 @@ Speaks three protocols — **OpenAI-compatible / Anthropic / Gemini** — so Das
   - Temporary sessions leave no trace; sensitive paths hard-denied; local-data overview with one-click cleanup
 - 📊 **Usage dashboard**: per-day / per-session token counts and estimated cost; editable price table with official-price sync
 - 🎨 Dark / light themes, greeting pool, IME-friendly Enter-to-send (Shift+Enter for newline)
+
+### Every mutating action needs your nod
+
+![Confirmation bar: full content and target path shown before a file write, executed only after approval](assets/screenshots/confirm.png)
+
+*The model wants to write a file? The confirmation bar lays out the target path and full content first — approve to proceed, deny to abort.*
+
+### Light & dark themes
+
+| Light | Dark |
+|---|---|
+| ![Welcome screen in light theme](assets/screenshots/main-light.png) | ![Welcome screen in dark theme](assets/screenshots/main-dark.png) |
 
 ## Install
 
@@ -39,6 +55,10 @@ Download from [Releases](https://github.com/ecqse/sancho/releases):
    | Base URL | Service endpoint, usually ends with `/v1` | `https://api.deepseek.com/v1` |
    | API Key | Your provider's key | `sk-...` |
    | Model | Model ID; click "Fetch list" to pull available models | `deepseek-chat` |
+
+   ![Settings panel: three protocols to choose from, keys encrypted and stored locally](assets/screenshots/settings.png)
+
+   *Endpoint setup: pick OpenAI-compatible / Anthropic / Gemini; your key is encrypted by the OS and stays on your machine. (UI is currently Chinese-only.)*
 
 2. To let the model touch local files, also set a **workspace** (the security boundary for tools).
 3. Back in the chat area, just start talking. Enter sends, Shift+Enter adds a newline; while generating, "Send" becomes "Stop".

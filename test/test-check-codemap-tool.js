@@ -1,14 +1,17 @@
 // test/test-check-codemap-tool.js — tools/check-codemap.js 的冒烟（纯 node）
 //
-// 2026-12「行号锚点退役」（CODEMAP 陷阱 100）后重写：旧的 A2/A3/A4 行号漂移夹具随那些段一起退役。
-// 现在钉的是：
-//   ① I 防回流：锚点区再写行号（`符号 N` / `` `X` N `` / `符号（N` / 区间 / `文件.js:N` /
-//      styles 证据表标签 + 数字）必须红；写符号名（不带数字）必须绿；
-//   ② styles 节的散文数字（「清单第 7 条」「成功 4s」）**不许**被 I 段误报（同形不猜的诚实边界）；
-//   ③ G IPC 通道漏记/改名抓得到；H 文件清单漏行抓得到；E4 陷阱编号缺号抓得到；
-//   ④ 结构守卫（节标题唯一）还在。
-// 夹具 = 一份最小 CODEMAP 写到 test/_tmp-check-codemap.md（`_*` 被 .gitignore 忽略，见陷阱 15），跑完删。
-// **不拿退出码当证据**：最小夹具永远会让 F 段（app.js 顶层函数漏索引）非零退出，只钉消息。
+// 为什么值得测：这个工具是「CODEMAP 这份账没漏、没回流」的唯一守卫。2026-12「行号锚点退役」
+// （CODEMAP 陷阱 100）后 A/A2/A3/A4/B/D 行号检查整体删除，换 **I 防回流**：锚点区再写行号就红 ——
+// 没有这道闸，下个会话顺手写回一个行号，O(全文档) 的对账税就回来了。这里钉：
+//   ① I 防回流各种形状都抓得到（`符号 N` / `` `X` N `` / `符号（N`（含空括号与带说明）/
+//      区间 A-B /「标签 数字（」/「数字 =」/ `文件.js:N` / styles 证据表标签+数字 / 选择器+数字）；
+//   ② **符号名（不带行号）必须绿**；styles 节散文数字不误报（清单第 7 条 / 成功 4s / 批次 14）；
+//      版本号（Electron 44.3.0 / Chromium 111+）与「见陷阱 32」不算回流；
+//   ③ G IPC 通道漏记/改名抓得到、H 文件清单漏行抓得到（登记行从真 git ls-files 现算）、
+//      E4 陷阱编号缺号抓得到、E1 节标题重复粘贴抓得到。
+// **不拿退出码当证据**：最小夹具必然让 F 段报「顶层函数漏索引」（夹具写不全 app.js 的 162 个函数），
+// 那个非零是假证据 —— 只钉消息与概要行。夹具 = 一份最小 CODEMAP 写到 test/_tmp-check-codemap.md
+// （`_*` 被 .gitignore 忽略，见陷阱 15），跑完删。
 const fs = require('fs');
 const path = require('path');
 const { spawnSync, execSync } = require('child_process');
@@ -48,7 +51,7 @@ const mkCodemap = (indexLine, trapLine, styleLine = '', ipcLine = realChannels.j
   '',
   ...listLines,
   '',
-  '## app.js 功能索引（符号为锚点，grep 定位）',
+  '## app.js 功能索引',
   '',
   indexLine,
   '',
@@ -67,40 +70,56 @@ const mkCodemap = (indexLine, trapLine, styleLine = '', ipcLine = realChannels.j
 ].join('\n');
 
 const run = () => spawnSync(process.execPath, [TOOL, REL], { cwd: root, encoding: 'utf8' });
+const reflowLines = (out) => out.split('\n').filter((l) => l.includes('行号锚点回流'));
 
 try {
-  /* --- ① I 防回流：各种行号形状写回锚点区都必须红 --- */
-  fs.writeFileSync(FIX, mkCodemap('- 夹具：advanceStream 100、`visionCaps` 200', '- 夹具：finalizeStream（300）'), 'utf8');
-  const bad = run();
-  check('I 报出功能索引的 `符号 N` 回流', /行号锚点回流：「advanceStream 100」/.test(bad.stdout), bad.stdout.split('\n').filter((l) => /回流/.test(l)));
-  check('I 报出反引号 `` `X` N `` 回流', /行号锚点回流：「`visionCaps` 200」/.test(bad.stdout), bad.stdout.split('\n').filter((l) => /visionCaps/.test(l)));
-  check('I 报出陷阱区 `符号（N）` 回流', /行号锚点回流：「finalizeStream（300」/.test(bad.stdout), bad.stdout.split('\n').filter((l) => /finalizeStream/.test(l)));
-  check('I 自报体检量（不是「一条没查」的假绿）', /I\) 行号锚点防回流 checked=[1-9]/.test(bad.stdout), bad.stdout.split('\n').filter((l) => /^I\)/.test(l)));
+  /* --- ① I 防回流：功能索引的各种形状，一个形状一个夹具（互不遮蔽） --- */
+  const shapes = [
+    ['符号 N', '- 夹具：advanceStream 100', /「advanceStream 100」（符号 行号）/],
+    ['`名字` N', '- 夹具：`visionCaps` 100', /「`visionCaps` 100」（`名字` 行号）/],
+    ['符号（N）空括号', '- 夹具：activeModel()（2209）', /符号（行号）/],
+    ['符号（N，说明）', '- 夹具：finalizeStream（2320，流式主干）', /「finalizeStream（2320」（符号（行号））/],
+    ['区间 A-B', '- 夹具：上下文护栏 1664-1720', /（标签 区间 A-B）/],
+    ['标签 数字（', '- 夹具：常量别名 2731（读写代理）', /（标签 行号（）/],
+    ['数字 = 说明', '- 夹具：toolRunBar 2988 = app.js 指针注释', /（行号 = 说明）/],
+  ];
+  for (const [name, idx, want] of shapes) {
+    fs.writeFileSync(FIX, mkCodemap(idx, '- 夹具：（空）'), 'utf8');
+    const r = run();
+    check(`I 抓「${name}」回流`, want.test(r.stdout) && /I\) 行号锚点防回流 checked=[1-9]/.test(r.stdout), reflowLines(r.stdout));
+  }
+  // 全文规则：`文件.js:N`（放在文件清单里也要抓 —— 那里也只该写路径）
+  fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '- 夹具：（空）', '', realChannels.join(' / '), ['| src/main/foo.js:195 | ~3 | 内联行号 |']), 'utf8');
+  const rFile = run();
+  check('I 抓「文件.js:N」内联引用（含文件清单）', /「foo\.js:195」（文件:行号）/.test(rFile.stdout), reflowLines(rFile.stdout));
 
-  fs.writeFileSync(FIX, mkCodemap('- 夹具：上下文护栏 2728-2800、见 `tools.js:195`', '- 夹具：（空）'), 'utf8');
-  const bad2 = run();
-  check('I 报出区间 A-B 回流', /行号锚点回流：「上下文护栏 2728-2800」/.test(bad2.stdout), bad2.stdout.split('\n').filter((l) => /区间|上下文护栏/.test(l)));
-  check('I 报出 `文件.js:行号` 内联引用回流', /行号锚点回流：「tools\.js:195」/.test(bad2.stdout), bad2.stdout.split('\n').filter((l) => /tools\.js/.test(l)));
+  /* --- ② 陷阱区：括号形状 + 散文里的 `符号 行号` 都要抓 --- */
+  fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '1. **夹具**：syncProviderToFields 4698，以及 finalizeStream（2320）。'), 'utf8');
+  const rTrap = run();
+  check('I 抓陷阱区的「符号 N」与「符号（N」', /syncProviderToFields 4698/.test(rTrap.stdout) && /finalizeStream（2320/.test(rTrap.stdout), reflowLines(rTrap.stdout));
 
-  fs.writeFileSync(FIX, mkCodemap('- 夹具：advanceStream、visionCaps', '- 夹具：finalizeStream 收尾', '- 夹具：.msg-meta / 输入区'), 'utf8');
-  const good = run();
-  check('符号名（不带行号）不报回流（回流 0）', /I\) 行号锚点防回流 checked=0（回流 0/.test(good.stdout) && !/行号锚点回流/.test(good.stdout), good.stdout.split('\n').filter((l) => /^I\)|回流/.test(l)));
+  /* --- ③ styles 分节索引：证据表标签 / 选择器 / 反引号 / 区间要抓；散文不许误报 --- */
+  fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '- 夹具：（空）', '- 夹具：悬浮工具层 77 / .msg-meta 88'), 'utf8');
+  const rStyle = run();
+  check('I 抓 styles 节证据表标签+数字（悬浮工具层 77）', /「悬浮工具层 77」（标签 行号（证据表））/.test(rStyle.stdout), reflowLines(rStyle.stdout));
+  check('I 抓 styles 节选择器+数字（.msg-meta 88）', /「\.msg-meta 88」（选择器 行号）/.test(rStyle.stdout), reflowLines(rStyle.stdout));
+  fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '- 夹具：（空）', '- 夹具：清单第 7 条 / 成功 4s / 批次 14 / 宽 400 / 见陷阱 22 / 统一按压反馈 ~137'), 'utf8');
+  const rProse = run();
+  check('styles 节散文数字不误报（清单第 7 条 / 成功 4s / 批次 14 / 宽 400 / 见陷阱 22 / ~137）',
+    reflowLines(rProse.stdout).length === 0, reflowLines(rProse.stdout));
 
-  /* --- ② styles 节：证据表标签 + 数字要红；散文数字不许误报 --- */
-  fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '- 夹具：（空）', '- 夹具：.msg-meta 741 / 输入区 1115'), 'utf8');
-  const sBad = run();
-  check('I 报出 styles 选择器锚点回流（.msg-meta 741）', /行号锚点回流：「\.msg-meta 741」/.test(sBad.stdout), sBad.stdout.split('\n').filter((l) => /msg-meta/.test(l)));
-  check('I 报出 styles 证据表标签回流（输入区 1115）', /行号锚点回流：「输入区 1115」/.test(sBad.stdout), sBad.stdout.split('\n').filter((l) => /输入区/.test(l)));
-  fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '- 夹具：（空）', '- 夹具：提示条（清单第 7 条「提示框统一」）：成功 4s / 失败 8s；批次 14 的进度条'), 'utf8');
-  const sOk = run();
-  check('styles 节的散文数字（清单第 7 条 / 成功 4s / 批次 14）不误报', !/行号锚点回流/.test(sOk.stdout), sOk.stdout.split('\n').filter((l) => /回流/.test(l)));
+  /* --- ④ 符号名（不带行号）必须绿；版本号 / 编号引用不算回流 --- */
+  fs.writeFileSync(FIX, mkCodemap('- 消息渲染：renderMessages、finalizeStream（流式主干）；Electron 44.3.0 / Chromium 111+；见陷阱 32', '- 夹具：（空）'), 'utf8');
+  const rSym = run();
+  check('纯符号锚点 + 版本号 + 编号引用 → 回流 0',
+    /I\) 行号锚点防回流 checked=\d+（回流 0/.test(rSym.stdout) && reflowLines(rSym.stdout).length === 0, reflowLines(rSym.stdout));
 
-  /* --- ③ 版本号 / 陷阱编号引用不许被当成行号 --- */
-  fs.writeFileSync(FIX, mkCodemap('- 夹具：Electron 44.3.0、Chromium 111+、见陷阱 32', '1. **夹具**：见陷阱 32'), 'utf8');
-  const vOk = run();
-  check('版本号（44.3.0 / 111+）与「见陷阱 32」不算回流', !/行号锚点回流/.test(vOk.stdout), vOk.stdout.split('\n').filter((l) => /回流/.test(l)));
+  /* --- ⑤ E1 节标题重复粘贴（整篇贴两遍的事故形状） --- */
+  fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '- 夹具：（空）') + '\n## 文件清单\n\n又贴了一遍\n', 'utf8');
+  const rDup = run();
+  check('E1 抓节标题重复（「## 文件清单」出现 2 次）', /节标题「## 文件清单」出现 2 次/.test(rDup.stdout), rDup.stdout.split('\n').filter((l) => l.includes('出现 2 次')));
 
-  /* --- ④ IPC 通道速查（G 段）：漏记能抓、写全了不报、改名能抓 --- */
+  /* --- ⑥ IPC 通道速查（G 段）：漏记能抓、写全了不报、改名能抓 --- */
   const chOne = realChannels[0];
   check('夹具前提成立：preload 暴露的通道数 > 1', realChannels.length > 1, realChannels.length);
   const chOthers = realChannels.slice(1).join(' / ');
@@ -115,7 +134,7 @@ try {
   fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '- 夹具：（空）', '', realChannels.join(' / ')), 'utf8');
   const gOk = run();
   check('通道写全了就不报（漏记 0 / 过期 0）',
-    new RegExp('G\\) 逆向守卫 IPC 通道 checked=' + realChannels.length + '（漏记 0；节里过期/拼错 0）').test(gOk.stdout) && !/IPC 通道速查漏|IPC 通道速查里的/.test(gOk.stdout),
+    new RegExp('G\\) 逆向守卫 IPC 通道 checked=' + realChannels.length + '（漏记 0；节里过期/拼错 0）').test(gOk.stdout) && !/IPC 通道速查/.test(gOk.stdout),
     gOk.stdout.split('\n').filter((l) => /^G\)|IPC 通道速查/.test(l)));
   const chRenamed = chOne + '-v9';
   fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '- 夹具：（空）', '', realChannels.map((c) => (c === chOne ? chRenamed : c)).join(' / ')), 'utf8');
@@ -124,9 +143,8 @@ try {
     new RegExp('IPC 通道速查里的 ' + chRenamed + ' 在 preload').test(gStale.stdout),
     gStale.stdout.split('\n').filter((l) => /IPC 通道速查/.test(l)));
 
-  /* --- ⑤ 文件清单（H 段）与陷阱编号（E4） ---
-     夹具里的登记行**从真 git ls-files 现算**（行数也按编辑器口径算，免得顺手踩 E3 的容差）——
-     仓库加文件/改文件时这里自动跟着走，不用回来改期望值。 */
+  /* --- ⑦ 文件清单（H 段）与陷阱编号（E4）：登记行从真 git ls-files 现算，
+     仓库加文件/改文件时这里自动跟着走，不用回来改期望值。 --- */
   const trackedCode = execSync('git ls-files', { cwd: root, encoding: 'utf8' }).split('\n')
     .map((s) => s.trim()).filter((f) => /\.(js|css|html|ps1)$/.test(f));
   const editorLines = (f) => {
@@ -155,11 +173,6 @@ try {
   check('陷阱编号缺号 → E 段报出来（这一区的编号是正文的引用地址，不能有洞）',
     /陷阱编号不连续\/有重复（2 条 1\.\.3；缺 2）/.test(hTrap.stdout),
     hTrap.stdout.split('\n').filter((l) => /陷阱编号/.test(l)));
-
-  /* --- ⑥ 结构守卫还在：节标题重复粘贴必须红 --- */
-  fs.writeFileSync(FIX, mkCodemap('- 夹具：（空）', '- 夹具：（空）') + '\n## 高频陷阱（改前必读）\n', 'utf8');
-  const dup = run();
-  check('E1 节标题唯一性还在（重复粘贴抓得到）', /节标题「## 高频陷阱」出现 2 次/.test(dup.stdout), dup.stdout.split('\n').filter((l) => /出现 2 次/.test(l)));
 } finally {
   try { fs.rmSync(FIX, { force: true }); } catch {}
 }
