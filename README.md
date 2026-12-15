@@ -80,6 +80,18 @@ npm run e2e       # 端到端（自动清 profile、起 mock server、写报告�
 npm run dist      # 打包便携版 + NSIS 安装包 → dist\
 ```
 
+> **打包踩坑备忘（本机代理/自签证书环境）**：`npm run dist` 下载 Electron 二进制时若报
+> `unable to verify the first certificate`，按报错原文的指路让 Node 认系统根证书——
+> **必须直接上 node 命令行**（npm 的 .cmd shim 和 NODE_OPTIONS 环境变量都传不进去）：
+>
+> ```powershell
+> node --use-system-ca node_modules\electron-builder\cli.js --win portable
+> ```
+>
+> 若中途被超时/中断掐掉，`dist\win-unpacked` 已完整产出时可只补最后的打包壳（几秒完成）：
+> 同一条命令追加 `--prepackaged dist\win-unpacked`。打完用 `node tools/dist-check.js`
+> 核对包内 src/ 与工作区逐字节一致（DIST-OK）才算交付。
+
 ## 数据与隐私
 
 - 会话与设置存在 `%APPDATA%\sancho\`（开发版与打包版共用同一个库；老目录 `mini-chat` 首次启动时自动原子改名搬迁，失败则本次沿用老目录下次再试）
