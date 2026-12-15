@@ -80,9 +80,21 @@ npm run e2e       # end-to-end (fresh profile, mock server, report)
 npm run dist      # build portable + NSIS installer → dist\
 ```
 
+> **Build note (proxy / self-signed-cert environments)**: if downloading the Electron binary fails with
+> `unable to verify the first certificate`, let Node trust the OS root store — the flag **must go on the
+> node command line** (npm's .cmd shim and NODE_OPTIONS won't carry it through):
+>
+> ```powershell
+> node --use-system-ca node_modules\electron-builder\cli.js --win portable
+> ```
+>
+> If the build gets interrupted after `dist\win-unpacked` is complete, append
+> `--prepackaged dist\win-unpacked` to finish just the outer shell in seconds. Verify with
+> `node tools/dist-check.js` — only DIST-OK (byte-identical src/) counts as shipped.
+
 ## Data & privacy
 
-- Sessions and settings live in `%APPDATA%\sancho\` (the legacy `%APPDATA%\mini-chat\` directory is migrated automatically on first launch; the old directory is kept as a backup)
+- Sessions and settings live in `%APPDATA%\sancho\` (dev and packaged builds share one store; the legacy `mini-chat` directory is atomically renamed on first launch — if that fails, the old directory is used for this run and migration retries next time)
 - **No server, no accounts, no telemetry**: chats go directly to the model provider you configured; nothing else leaves your machine
 - Images are stored externally by content hash (deduplicated), not stuffed into the session store
 - Keys are encrypted with the OS secure storage; if unavailable, you get an explicit warning — never a silent plaintext fallback
