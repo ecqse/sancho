@@ -165,7 +165,8 @@
     return ev;
   };
 
-  // ① 拖一个 .txt 进来：不收，并说清「目前只收图片」+ 文件该走哪条路
+  // ① 拖一个 .txt 进来：不收（粘贴/拖放的 File 没有真实路径，进不了文件引用通道），
+  //    并说清「不是图片」+ 指路 📎 选择（2026-12「可以传文件」后的新话术）
   document.querySelector('#composer').dispatchEvent(arFileEv('drop', new File(['这不是图片'], 'notes.txt', { type: 'text/plain' })));
   await sleep(80);
   report.attachRejectNonImage = /不是图片/.test(arWarn()) && /read_file/.test(arWarn()) && arThumbs() === 1;

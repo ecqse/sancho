@@ -225,6 +225,28 @@ function isInside(p, ws) {
    为什么资料目录是一个独立字段，而不是「第二个 workspace」：run_command 的当前目录只认 workspace
    （cwd 那一处），两者一合并，`npm test` 就会在讲义目录里跑起来 —— 命令的落点与文件工具的落点不是一件事。
    空数组 = 两个都没设（调用方据此说「未设置工作目录」，与升级前同一句话）。 */
+/* 文件附件登记簿（2026-12「📎 传文件」）：会话级、只存绝对路径字符串。
+   来源只有一条：dialog:pick-file（用户亲手在系统对话框里点的那一下 = 许可）。
+   消费点两处：read_file 的 validatePathIn 落空后查它（登记过的路径视同授权，软链仍复核）；
+   chat-service 把它随 params 带进每一轮（resumeChat 沿用同一份，工具轮天然覆盖）。
+   登记路径 → read_file 可用的 {ok,resolved}：授权按**真身**对账 ——
+   登记的是 A，A 是软链指向 B：读 A 视同读 B，而用户授权的是 A 这个名字背后的内容，
+   所以拿 realpath(A) 与登记簿逐条 realpath 比对；B 又命中禁碰/敏感/写死规则时，
+   下面的既有闸门照拒（授权不豁免任何一道内容闸）。解析失败保守拒。 */
+function attachedFileResolve(p, opts) {
+  const list = opts && Array.isArray(opts.attachedFiles) ? opts.attachedFiles : [];
+  if (!list.length || typeof p !== 'string' || !p.trim()) return null;
+  const resolved = path.resolve(p.trim());
+  const real = realPathOf(resolved);
+  if (!real) return null;
+  const hit = list.some((f) => {
+    if (typeof f !== 'string' || !f) return false;
+    const fr = realPathOf(f);
+    return fr && fr === real;
+  });
+  return hit ? { ok: true, resolved, root: path.dirname(resolved) } : null;
+}
+
 function rootsOf(workspace, materialsDir, docDir) {
   const out = [];
   // 第三根：文档目录（方案 B）。第 3 参可选 —— 旧调用点不传时行为逐字不变。
@@ -901,6 +923,52 @@ function denyGate(p, opts, workspace) {
   };
 }
 
+/* ---------------- 文件附件登记（2026-12「📎 可以传文件」） ----------------
+   产品语义（composer.js 那段「三条路等一个决定」的拍板结果，路 ① 的收窄版）：
+   附件**不复制、不内联**，只把「用户亲手挑的这个文件」登记成一条可读引用 ——
+   消息里留一行「📎 已附加文件：<绝对路径>（体积）」，模型用自己的 read_file 去读，
+   读的那一刻照常过全部闸门（禁碰名单 / 写死规则 / 文档目录提取 / 分页）。
+   零 token 成本、零新增写盘面（不碰 writeFiles 那道闸），文件本体一个字节不动。
+
+   安全边界（刻意收窄，改前必读）：
+   · 登记只来自**系统选择对话框**（dialog:pick-file）—— 用户在对话框里点的那一下就是许可；
+     粘贴 / 拖放来的 File 没有真实路径（Electron 44 起 File.path 已移除），进不了这条路。
+   · 登记时仍过两道硬闸：禁碰名单（用户意志，无豁免）与 sensitive.looksSensitive（钥匙形状，
+     无豁免 —— 与 run_command 第二刀同一口径：这类路径连降级确认都不给）。
+   · 写死规则（doctype）**不在登记时拦**：PDF/docx 正是用户最想传的东西，拦在登记等于功能白做；
+     拦在读的那一刻（read_file 的既有闸门），模型会拿到「该怎么办」的指路文案。
+   · 登记簿是**会话级**的（chat:start 随 params 注入 → toolContexts → executeTool opts），
+     别的会话读不到；validatePathIn 落空后先查登记簿再判越界 —— 登记过的绝对路径视同用户授权。
+   · ⚠ 软链：read_file 对登记路径仍做 realpath 复核（realPathOf），链子指向禁碰/敏感位置照样拒。 */
+/* 预览前的类型判定（file:preview 用，与 read_file 同一套顺序）：
+   文档目录豁免 → {docEx}；写死规则命中 → {blocked}；都不是 → null（可按文本读）。
+   收在 tools.js 是为了「doctype-guard 的消费者只有工具层」那条静态护栏成立 ——
+   ipc 不直接 require 规则表，判定权威与 read_file 同住一处。 */
+function attachPreviewGate(resolved, opts) {
+  const docDir = opts && typeof opts.docDir === 'string' ? opts.docDir : '';
+  const ex = doctypeGuard.docDirExempt(resolved, docDir);
+  if (ex) return { docEx: ex };
+  const blocked = doctypeGuard.checkPath(resolved);
+  if (blocked) return { blocked };
+  return null;
+}
+
+function attachFileProblem(p, workspace, opts) {
+  const s = String(p == null ? '' : p).trim();
+  if (!s || !path.isAbsolute(s)) return '不是绝对路径';
+  const rules = opts && Array.isArray(opts.denyPaths) ? opts.denyPaths : [];
+  const rule = denylist.hitOf(s, rules, workspace);
+  if (rule) return '命中禁碰名单（规则：' + rule + '）—— 用户点名不许碰的位置，附加也不行';
+  if (sensitive.looksSensitive(s)) return '疑似密钥/凭据文件（.env、私钥、credentials 这类）—— 这类文件不进对话，需要时请自己打开后把相关内容贴过来';
+  let st;
+  try { st = fs.statSync(s); } catch { return '读不到这个文件（不存在或无权限）'; }
+  if (!st.isFile()) return '不是文件（目录不能附加）';
+  if (!st.size) return '空文件';
+  if (st.size > ATTACH_FILE_MAX_BYTES) return '超过 ' + Math.round(ATTACH_FILE_MAX_BYTES / 1024 / 1024) + 'MB';
+  return '';
+}
+const ATTACH_FILE_MAX_BYTES = 20 * 1024 * 1024; // 登记上限：read_file 本来就分页，这里只挡「点错成整块磁盘镜像」这类事故
+
 // 命令/脚本文本里的禁碰名单命中（与 sensitiveCommandHits 同款提取、同一诚实边界：
 // 绝对路径明写才抓得到；这里额外把**相对路径 token**也按 cwd=workspace 解析判一遍 ——
 // 命令的 cwd 定死是 workspace，`type private\a.txt` 这种直写形态抓得住；变量/base64 仍抓不到）。
@@ -994,7 +1062,10 @@ async function executeToolInner(name, args, workspace, materialsDir, opts) {
         if (!sr.ok) return { error: sr.error };
         return pageText(sr.raw, args, '外置输出 ' + spillName);
       }
-      const v = validatePathIn(roots, args.path);
+      let v = validatePathIn(roots, args.path);
+      // 文件附件（2026-12）：用户在 📎 对话框里亲手挑的文件，登记簿里有它 —— 视同授权。
+      // 真身对账（软链两侧同一把尺），禁碰/写死规则/文档目录照常走下面的闸门。
+      if (!v.ok) { const av = attachedFileResolve(args.path, opts); if (av) v = av; }
       if (!v.ok) return { error: v.error };
       // 禁碰名单（用户点名，读也拒）：判在越界之后、写死规则之前 —— 用户的意志优先于内置表
       { const gate = denyGate(v.resolved, opts, workspace); if (gate) return gate; }
@@ -1737,4 +1808,4 @@ async function executeToolInner(name, args, workspace, materialsDir, opts) {
   }
 }
 
-module.exports = { TOOLS, executeTool, validatePath, validatePathIn, rootsOf, READONLY_BLOCKED_TOOLS, detectRedirectTargets, validateRedirectTargets, annotateRedirectWarnings, annotateCommandPaths, outsideCommandHits, annotateOutsideCommandWarnings, sensitiveCommandHits, denyGate, denyTextHits, annotateNetWarnings, annotateInstallWarnings, annotateAdhocWarnings, truncateOutput, TOOL_OUTPUT_CAP, childEnv, killProcessTree, CMD_TIMEOUT_MS, CHILD_ENV_KEEP, spillResult, parseSpillRef, readSpillRaw, pageText, SPILL_THRESHOLD, GIT_OPS, gitArgvOf, gitPathArgProblem, gitRefOk, SCRIPT_LANGS, SCRIPT_CODE_CAP, TRUSTED_SCRIPTS_CAP, scriptHashOf, scriptArgsOf, scriptSensitiveHits, annotateScriptApprovals, rememberScript };
+module.exports = { TOOLS, executeTool, validatePath, validatePathIn, rootsOf, READONLY_BLOCKED_TOOLS, detectRedirectTargets, validateRedirectTargets, annotateRedirectWarnings, annotateCommandPaths, outsideCommandHits, annotateOutsideCommandWarnings, sensitiveCommandHits, denyGate, denyTextHits, annotateNetWarnings, annotateInstallWarnings, annotateAdhocWarnings, truncateOutput, TOOL_OUTPUT_CAP, childEnv, killProcessTree, CMD_TIMEOUT_MS, CHILD_ENV_KEEP, spillResult, parseSpillRef, readSpillRaw, pageText, SPILL_THRESHOLD, GIT_OPS, gitArgvOf, gitPathArgProblem, gitRefOk, SCRIPT_LANGS, SCRIPT_CODE_CAP, TRUSTED_SCRIPTS_CAP, scriptHashOf, scriptArgsOf, scriptSensitiveHits, annotateScriptApprovals, rememberScript, attachFileProblem, attachedFileResolve, attachPreviewGate, ATTACH_FILE_MAX_BYTES };

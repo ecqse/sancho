@@ -1186,6 +1186,86 @@ body.is-ephemeral #composer-row { border-style: dashed; }
    写它是因为缩略图看不出体积 —— 「我到底传了几张、一共多大」在发出前就该能看见。 */
 .attach-sum-meta { align-self: flex-end; margin-left: auto; font-size: 12px; color: var(--dim); }
 
+/* ---------- 文件附件（2026-12「📎 可以传文件」） ----------
+   chip 形态：图标 + 文件名 + 体积 + ✕。点名字开内容预览（防误传第一层）。
+   与缩略图同排（#attach-row 是 flex wrap），高度对齐缩略图行不显突兀。 */
+.attach-file {
+  display: flex; align-items: center; gap: 2px;
+  max-width: 320px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  padding: 4px 6px 4px 4px;
+}
+.attach-file-name {
+  display: flex; align-items: center; gap: 8px;
+  min-width: 0; flex: 1;
+  border: none; background: transparent; cursor: pointer;
+  padding: 6px 8px; border-radius: var(--radius-2);
+  color: var(--ink); font-size: 13px; text-align: left;
+}
+.attach-file-name:hover { background: var(--hover); }
+.attach-file-icon { flex: none; font-size: 16px; }
+.attach-file-label {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  /* 文件名中段截断由 ellipsis 保尾（扩展名看得见）——「传错文件」最先要问的就是这是哪个 */
+}
+.attach-file-meta { flex: none; font-size: 12px; color: var(--dim); }
+.attach-file-x {
+  flex: none; width: 22px; height: 22px; border-radius: 50%;
+  border: none; background: transparent; color: var(--dim);
+  cursor: pointer; font-size: 12px; line-height: 1;
+}
+.attach-file-x:hover { background: var(--active); color: var(--ink); }
+
+/* 📎 二选一菜单：贴按钮上方弹出（#composer-row 是定位锚），与模型下拉同族 */
+#attach-menu {
+  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 40;
+  display: flex; flex-direction: column; gap: 2px;
+  min-width: 240px; padding: 6px;
+  background: var(--card); border: 1px solid var(--hairline);
+  border-radius: var(--radius-3); box-shadow: var(--shadow-md);
+}
+#attach-menu button {
+  border: none; background: transparent; cursor: pointer;
+  padding: 8px 10px; border-radius: var(--radius-2);
+  color: var(--ink); font-size: 13px; text-align: left;
+}
+#attach-menu button:hover { background: var(--hover); }
+
+/* 文件预览浮层：与图片查看器同族（遮罩 + 居中盒），但内容是文本 —— 等宽、可滚动、封顶 */
+#file-preview {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgba(15, 18, 22, 0.55);
+  display: flex; align-items: center; justify-content: center;
+}
+#file-preview-box {
+  width: min(720px, 88vw); max-height: 80vh;
+  display: flex; flex-direction: column;
+  background: var(--card); border-radius: var(--radius-4);
+  box-shadow: var(--shadow-lg);
+  padding: 16px 18px;
+}
+#file-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#file-preview-name { font-size: 15px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#file-preview-close {
+  flex: none; width: 28px; height: 28px; border-radius: 50%;
+  border: none; background: var(--hover); color: var(--ink);
+  cursor: pointer; font-size: 13px;
+}
+#file-preview-close:hover { background: var(--active); }
+#file-preview-path { font-size: 12px; color: var(--dim); margin: 4px 0 10px; word-break: break-all; }
+#file-preview-body {
+  flex: 1; min-height: 80px; overflow: auto; margin: 0;
+  padding: 12px; border-radius: var(--radius-2);
+  background: var(--code-bg); color: var(--ink);
+  font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6;
+  white-space: pre-wrap; word-break: break-all;
+}
+#file-preview-body.fp-error { color: var(--danger); background: var(--danger-bg); }
+#file-preview-note { margin-top: 8px; font-size: 12px; color: var(--warn); }
+
 /* 拖放落点提示（批次 22）：只接管文件拖拽（见 app.js bindDropUpload），拖进来时给个「放这儿」的信号 */
 #composer.drop-on { background: var(--accent-soft); }
 #composer-row {
@@ -2331,18 +2411,21 @@ dialog form { padding: 20px 26px 0; display: flex; flex-direction: column; gap: 
   font-size: 12px; line-height: 1.55; color: var(--dim);
   display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
 }
-.set-row:hover .set-desc, .set-row:focus-within .set-desc, .set-desc.open {
-  display: block; -webkit-line-clamp: unset;
-}
-/* 掉帧收口（2026-12）：滚动期间冻结 hover/focus 展开 —— 光标停在正文上滚动时，行接连进出
-   hover 会让 5130px 的列反复整体重排（掉帧主因，内容还在光标下跳）。.scrolling 由
-   settings-core 的 scroll 监听挂/摘（停滚 160ms 解冻）；点击钉住(.open)不受影响。 */
-.settings-body.scrolling .set-row:hover .set-desc,
-.settings-body.scrolling .set-row:focus-within .set-desc {
-  display: -webkit-box; -webkit-line-clamp: 1;
-}
-.settings-body.scrolling .set-desc.open { display: block; -webkit-line-clamp: unset; }
+/* 2026-12「设置还是很卡」根治：hover/focus 展开整族退役（用户拍板可删减）。
+   上一轮 .scrolling 冻结只挡「滚动中」：鼠标静止悬停、停滚 160ms 解冻后的 hover、
+   以及键盘 Tab 的 focus-within 仍会改行高 → 5130px 长列整体重排 + 内容在光标下跳。
+   现在展开只剩一条路：点说明本身钉住（.open，app.js 委托 toggle），行高只随显式点击变。
+   全文一个字没删，随时点开读。 */
+.set-desc.open { display: block; -webkit-line-clamp: unset; }
+/* 掉帧收口（2026-12）：hover/focus 展开退役后，.scrolling 只剩一个职责 —— 滚动期间
+   连「点击钉住」的展开也冻结（行高零变化 = 零重排），停滚 160ms 解冻后 .open 照常展开。
+   .scrolling 由 settings-core 的 scroll 监听挂/摘。 */
+.settings-body.scrolling .set-desc.open { display: -webkit-box; -webkit-line-clamp: 1; }
 .perm-row .set-desc { display: block; -webkit-line-clamp: unset; }
+/* 长分区跳过屏外渲染（2026-12「设置还是很卡」）：高级/隐私两段占正文大头，
+   contain-intrinsic-size 给估值占位（滚动条长度近似稳定），auto 记住上次实测量。
+   导航定位缓存不受影响：offsetTop 链读的是布局盒位置，占位盒照样有 offsetTop。 */
+#settings-advanced, #settings-data { content-visibility: auto; contain-intrinsic-size: auto 900px; }
 /* 余额查询结果挂在名称下方当状态行；空时不占行（2026-12 恢复余额功能时一并恢复） */
 #balance-result:empty { display: none; }
 .set-row > input[type='text'], .set-row > input[type='password'],
@@ -2408,7 +2491,9 @@ textarea.code { font-family: var(--font-mono); font-size: 12px; line-height: 1.6
   flex: 1 1 100%; font-size: 12px; color: var(--dim); opacity: 0.85;
   display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
 }
-.data-row:hover .data-note, .data-row:focus-visible .data-note { display: block; -webkit-line-clamp: unset; }
+/* 「什么时候写 · 怎么清」hover 展开同批退役（同 .set-desc 的理由：数据行十几条，
+   悬停改行高 = 整列重排）。全文收在行里，悬停有 title 气泡（tooltip.js 全站接管）兜底，
+   要看全文点行打开目录 —— 这些行本来的点击语义就是「打开」。 */
 .data-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
 .data-actions .mini-btn.danger { color: var(--danger); border-color: var(--hairline); }
 .data-actions .mini-btn.danger:hover:not(:disabled) { color: #fff; background: #c0392b; border-color: #c0392b; }

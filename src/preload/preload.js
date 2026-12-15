@@ -52,6 +52,10 @@ contextBridge.exposeInMainWorld('api', {
   setPermission: (key, on) => ipcRenderer.invoke('app:set-permission', { key, on }),
   toolRespond: (requestId, approve, results) => ipcRenderer.invoke('chat:tool-respond', { requestId, approve, results }),
   pickImage: (opts) => ipcRenderer.invoke('dialog:pick-image', opts),
+  // 文件附件（2026-12「📎 传文件」）：只回 {name,path,bytes} 引用，内容不经过渲染层；
+  // 预览只认本轮登记簿里的路径（判定与 read_file 同一套闸门，主进程做）。
+  pickFile: () => ipcRenderer.invoke('dialog:pick-file'),
+  filePreview: (payload) => ipcRenderer.invoke('file:preview', payload),
   blobsPut: (payload) => ipcRenderer.invoke('blobs:put', payload),
   blobsAsDataUrl: (payload) => ipcRenderer.invoke('blobs:as-data-url', payload),
   externalizeSessions: (sessions) => ipcRenderer.invoke('sessions:externalize', { sessions }),

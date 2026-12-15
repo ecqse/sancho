@@ -115,6 +115,9 @@
   // 该不该收（纯函数）：只吃普通值（name / size / type），只吐普通值。
   // 没带 type（空串）的**放行** —— 剪贴板里的图有时不带 MIME，真格式由主进程按文件头认
   // （blobs.sniffExt）；在这里按 type 拦掉，反而会把正常的图挡在门外。
+  // ⚠ 这条流水线只管**图片**（粘贴/拖放/选图三条来路）。文件附件走另一条路
+  // （composer.attachFile → dialog:pick-file）：那条路有真实路径、有预览、有主进程闸门；
+  // 粘贴/拖放来的 File 没有路径（Electron 44 起 File.path 已移除），进不了文件通道。
   function planAttach(list, opt) {
     const max = (opt && typeof opt.maxBytes === 'number' && opt.maxBytes > 0) ? opt.maxBytes : 0;
     const ok = [];
@@ -133,7 +136,8 @@
 
   // 不合格的一批 → **一句话**（纯函数）。名字最多点三个，其余只报个数：
   // 那条警告只有一行宽，铺十个文件名等于什么都没说。
-  // 出现「不是图片」时补一句正路 —— 文件不该从这儿进来，但用户需要知道该怎么办。
+  // 出现「不是图片」时补一句正路（2026-12 改）：粘贴/拖放只收图，文件走 📎 选择 ——
+  // 那条路有真实路径与内容预览，模型发送后用 read_file 去读。
   function attachProblemLine(bad) {
     const list = (bad || []).filter(Boolean);
     if (!list.length) return '';
@@ -141,7 +145,7 @@
     const more = list.length > 3 ? ' 等 ' + list.length + ' 个' : '';
     const nonImage = list.some((b) => b.why === '不是图片');
     return '这些没有加进来：' + head + more +
-      (nonImage ? '。目前只收图片 —— 文件可以放进工作目录，我用 read_file 去读' : '');
+      (nonImage ? '。粘贴/拖放只收图片 —— 传文件请点 📎 选择（可预览内容再发送），模型用 read_file 去读' : '');
   }
 
   // 「一共几个 · 多大」（纯函数）。**两个以上才说**：只有一个时 title 里已经写着名字与体积了

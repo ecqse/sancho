@@ -57,6 +57,11 @@
   let attachSummaryText = () => '';
   let blobsPut = () => Promise.resolve({ ok: false, error: 'blobsPut 未接线' });
   let pickImage = () => Promise.resolve({ ok: false, error: 'pickImage 未接线' });
+  // 文件附件（2026-12「📎 传文件」）：三条新依赖 —— 选文件对话框 / 预览通道 / 打开预览的 UI 回调。
+  // 未接线时 attachFile 说话（不静默），previewAttachment 回落「预览不可用」。
+  let pickFile = () => Promise.resolve({ ok: false, error: 'pickFile 未接线' });
+  let filePreview = () => Promise.resolve({ ok: false, error: 'filePreview 未接线' });
+  let openFilePreview = null; // app.js 喂：把 {name,path,text,error} 画进预览浮层
   function configure(deps) {
     if (!deps) return;
     const setters = {
@@ -71,6 +76,8 @@
       planAttach: (v) => (planAttach = v), formatBytes: (v) => (formatBytes = v),
       attachProblemLine: (v) => (attachProblemLine = v), attachSummaryText: (v) => (attachSummaryText = v),
       blobsPut: (v) => (blobsPut = v), pickImage: (v) => (pickImage = v),
+      pickFile: (v) => (pickFile = v), filePreview: (v) => (filePreview = v),
+      openFilePreview: (v) => (openFilePreview = v),
     };
     for (const k of Object.keys(deps)) if (setters[k]) setters[k](deps[k]);
   }
@@ -110,6 +117,44 @@
     row.hidden = !list.length;
     updateSendBtn();
     list.forEach((a) => {
+      // 文件附件（2026-12）：chip 形态 —— 图标 + 文件名 + 体积，点名字开预览（防误传第一层：
+      // 文件名会骗人「合同_最终版.pdf vs 合同_最终版2.pdf」，内容预览才救得了）。
+      if (a && a.kind === 'file') {
+        const chip = doc.createElement('div');
+        chip.className = 'attach-file';
+        chip.setAttribute('title', (a.name || '文件') + (a.bytes ? ' · ' + formatBytes(a.bytes) : '') + ' · 点击预览');
+        const nameBtn = doc.createElement('button');
+        nameBtn.className = 'attach-file-name';
+        nameBtn.type = 'button';
+        const icon = doc.createElement('span');
+        icon.className = 'attach-file-icon';
+        icon.textContent = '📄';
+        const label = doc.createElement('span');
+        label.className = 'attach-file-label';
+        label.textContent = a.name || '文件';
+        const meta = doc.createElement('span');
+        meta.className = 'attach-file-meta';
+        meta.textContent = a.bytes ? formatBytes(a.bytes) : '';
+        nameBtn.append(icon, label, meta);
+        nameBtn.addEventListener('click', () => previewAttachment(a));
+        chip.appendChild(nameBtn);
+        const fx = doc.createElement('button');
+        fx.className = 'attach-file-x';
+        fx.type = 'button';
+        fx.textContent = '✕';
+        fx.setAttribute('aria-label', '移除 ' + (a.name || '文件'));
+        fx.addEventListener('click', () => {
+          const cur = attachments();
+          const i = cur.indexOf(a); // 按对象删（批次 22 同一条纪律，见下）
+          if (i < 0) return;
+          cur.splice(i, 1);
+          renderAttachRow();
+          if (onWarnChange) onWarnChange();
+        });
+        chip.appendChild(fx);
+        row.appendChild(chip);
+        return;
+      }
       const box = doc.createElement('div');
       box.className = 'attach-thumb';
       // 名字与体积写在 title 上（批次 22）：缩略图看不出「这是哪张、多大」，而传错文件时
@@ -178,6 +223,9 @@
   async function addFiles(files, source) {
     const list = Array.from(files || []);
     if (!list.length) return 0;
+    // 文件附件（2026-12）：planAttach 仍只收图 —— 粘贴/拖放来的 File **没有真实路径**
+    // （Electron 44 起 File.path 已移除），进不了「文件引用」通道。非图片在这里照旧被拒，
+    // 但话术改了指路：用 📎 选文件（那条路有路径、有预览、有闸门）。
     const plan = planAttach(list, { maxBytes: maxImageBytes() });
     const bad = plan.bad.slice();
     let added = 0;
@@ -306,13 +354,48 @@
     });
   }
 
-  /* 这一批**没做**的（清单第 12 条的另一半，等一个决定）：非图片文件进不进来。
-     现在拖 / 选一个 .pdf 或 .md 会得到「不是图片」。要真收文件，得先定它**是什么**：
-       ① 落进工作目录 + 消息里留一行「已上传：xxx（12.3 KB）」，模型用自己的 read_file 去读
-          （零 token 成本，但要动 writeFiles 那道闸：上传 = 写盘，得先想清楚算不算用户的许可）；
-       ② 文本类文件直接内联进这一条消息（省事，但 200KB 文本 ≈ 5 万 token，得配截断与提示）；
-       ③ 只做「拖进来 = 复制到工作目录」，消息里不留痕迹（最省事，但模型不知道有新文件）。
-     三条路的产品语义完全不同（谁能看见、算不算写盘、算谁的权限），所以不在这一批里顺手挑一个。 */
+  /* ---------------- 文件附件（2026-12「📎 可以传文件」，防误传设计） ----------------
+     当年「三条路等一个决定」的拍板结果：路 ① 的收窄版 —— **不复制、不内联、不写盘**，
+     只登记引用。消息里留一行「📎 已附加文件：<绝对路径>（体积）」，模型用 read_file 去读，
+     读的那一刻照常过全部闸门（禁碰/敏感/写死规则/文档目录提取/分页）。
+     防误传分层（方案讨论的落地）：
+       · 选完**不直接发**：进附件区 chip（名字+体积+✕），发送前随时可撤 —— 选文件 ≠ 发文件；
+       · 点 chip 开**内容预览**（file:preview，主进程读前 8KB）：文件名会骗人，内容不会；
+       · 选择时就过滤：dialog:pick-file 在主进程过禁碰名单 + 钥匙形状（点错到 id_rsa 连进都进不来）；
+       · 发出去了也能救：消息本身有「删除一轮（10 秒撤销）」，文件本体一个字节没动过。
+     为什么只认对话框这一条来路：粘贴/拖放的 File 没有真实路径（Electron 44 起 File.path
+     已移除），拿不到路径就没有「登记引用」可言 —— 那条路上的非图片仍走 planAttach 拒收并指路。 */
+
+  async function attachFile() {
+    const r = await pickFile();
+    if (!r || !r.ok) {
+      showComposerWarn('⚠ 选择文件失败：' + ((r && r.error) || '未知原因'));
+      return;
+    }
+    // 去重：同名同体积同路径的已在附件区 → 不重复收（点错双击/重复选择最常见）
+    const cur = attachments();
+    const fresh = (r.files || []).filter((f) => f && f.path &&
+      !cur.some((a) => a && a.kind === 'file' && a.path === f.path));
+    const dup = (r.files || []).length - fresh.length;
+    appendAttachments(fresh.map((f) => ({ kind: 'file', name: f.name, path: f.path, bytes: f.bytes })));
+    const bad = (r.failed || []).map((f) => ({ name: f.name, why: f.error }));
+    if (dup > 0) bad.push({ name: dup + ' 个文件', why: '已在附件区，未重复添加' });
+    reportAttachProblems(bad);
+  }
+
+  // 点 chip → 主进程读前 8KB → 预览浮层。失败也要开浮层把原因说出来（静默 = 用户以为按钮坏了）。
+  async function previewAttachment(a) {
+    if (!a || a.kind !== 'file' || !a.path) return;
+    const paths = attachments().filter((x) => x && x.kind === 'file' && x.path).map((x) => x.path);
+    let r;
+    try { r = await filePreview({ path: a.path, attachedFiles: paths }); }
+    catch (err) { r = { ok: false, error: String((err && err.message) || err) }; }
+    if (typeof openFilePreview === 'function') {
+      openFilePreview({ name: a.name, path: a.path, ok: !!(r && r.ok), text: (r && r.text) || '', note: (r && r.note) || '', error: (r && r.error) || '' });
+    } else if (!(r && r.ok)) {
+      showComposerWarn('⚠ 预览失败：' + ((r && r.error) || '未知原因'));
+    }
+  }
 
   /* ---------------- 问候语：按天轮换 + 指定日 ---------------- */
   // 池行：`brand|正文` 或 `正文`；指定日行前缀 `MM-DD|` 或 `YYYY-MM-DD|`（指定日优先于池）
@@ -351,6 +434,7 @@
     updateSendBtn,
     renderAttachRow, maxImageBytes, appendAttachments, reportAttachProblems,
     addFiles, onPasteImage, htmlPasteImages, attachImage, bindDropUpload,
+    attachFile, previewAttachment,
     DEFAULT_GREETINGS, parseGreetings, pickGreeting,
   };
 });

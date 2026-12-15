@@ -308,9 +308,79 @@
     noteProgScroll(box.scrollTop);
   }
 
+  /* ---------------- [10] 切会话阅读位快照（2026-12 白屏二修） ----------------
+     病根同白屏一族：cv 屏外子树按 420px 估值占位，scrollHeight 是**假总高** ——
+     裸 scrollTop 存/恢复跨会话必漂（缓存 LRU 淘汰后整树重建，估值差逐轮累积），
+     钉到 scrollHeight 则可能落进估值撑出的空白区（= 切回来白屏）。
+     契约：存「视口顶部是哪条消息（data-mid）+ 节点内偏移」，恢复按节点迭代钉靶
+     （与 smoothScrollToNode 同一套：同帧 ≤8 趟 + 跨帧 ≤8 帧复核，逼出途经轮真高）。
+     节点定位不依赖假总高，天然免疫占位漂移。找不到锚（畸形数据）宁回真底不猜。 */
+  function captureAnchor() {
+    const box = $('#messages');
+    if (!box) return null;
+    const wraps = box.querySelectorAll('.msg-wrap');
+    if (!wraps.length) return null;
+    const boxTop = box.getBoundingClientRect().top;
+    let pick = null;
+    // 锚 = 跨顶线的那条（顶 ≤0 且底 >0，正被阅读的消息）；全在顶线之上（贴底）取最后一条。
+    // 不能取「顶线之下第一条」：跨线消息上半截才是用户在读的内容，锚下一条会整条跳丢。
+    for (const w of wraps) {
+      const r = w.getBoundingClientRect();
+      if (r.top - boxTop > 0) break; // 已越过顶线，前面那条就是跨线者
+      if (r.bottom === undefined || r.bottom - boxTop > 0) { pick = w; break; }
+      pick = w; // 有真实底高且整条在顶线上方 → 继续找
+    }
+    const mid = pick && pick.dataset ? pick.dataset.mid : '';
+    if (!mid) return null;
+    const off = pick.getBoundingClientRect().top - boxTop; // 可为负：锚条上半截在视口上方
+    return { mid, off, pinned: isPinned() };
+  }
+
+  function restoreAnchor(snap) {
+    const box = $('#messages');
+    if (!box || !snap) return false;
+    cancelScrollAnim(); // 切会话瞬间旧缓动必须死，否则下一帧按旧落点拽人
+    const node = box.querySelector(`[data-mid="${snap.mid}"]`);
+    if (!node) { // 锚不在了（消息被删/畸形）：回真底，绝不按假 scrollHeight 猜位置
+      box.scrollTop = box.scrollHeight;
+      noteProgScroll(box.scrollTop);
+      return false;
+    }
+    const anchor = () => node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - snap.off;
+    let want = anchor();
+    for (let i = 0; i < 8; i++) {
+      box.scrollTop = want;
+      noteProgScroll(box.scrollTop);
+      void box.offsetHeight; // 强制布局：逼 cv 把途经轮真高算出来再重锚
+      const next = anchor();
+      if (Math.abs(next - box.scrollTop) < 2 || next === want) break;
+      want = next;
+    }
+    // 跨帧复核：同帧收敛可能停在假锚上（cv 可见性要跨渲染帧才更新，见 smoothScrollToNode 头注）
+    let calm = 0, tries = 0;
+    const settle = () => {
+      const a = anchor();
+      if (Math.abs(a - box.scrollTop) >= 2) {
+        box.scrollTop = a;
+        noteProgScroll(box.scrollTop);
+        void box.offsetHeight;
+        calm = 0;
+      } else calm++;
+      if (calm >= 2 || ++tries >= 8) {
+        // 贴底快照收尾吸到真底：锚条真高与离开时可能差几像素，不吸就「差一口气没到底」
+        if (snap.pinned && isPinned()) { box.scrollTop = box.scrollHeight; noteProgScroll(box.scrollTop); }
+        return;
+      }
+      raf(settle);
+    };
+    raf(settle);
+    return true;
+  }
+
   return {
     configure,
     isAnimating, cancelScrollAnim, smoothScrollTo, smoothScrollToNode,
+    captureAnchor, restoreAnchor,
     isPinned, followBottom, maybeScroll, resumeFollow, maintainAnchor,
     reserveAnchorRoom, maintainSpacer, reclaimSpacer, noteProgScroll,
   };

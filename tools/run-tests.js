@@ -35,6 +35,7 @@ const NODE_TESTS = [
   'test-copy-image.js', // 「右键直接复制图片」主进程通道（2026-12 报障「复制图片只会复制我的文字」）：app:copy-image 真 handler（vm 桩装载）——权限闸/blobRef 白名单与悬空引用/JPEG 先 toPNG/内联 dataUrl 同一把尺/解码失败要说话/空载荷不写
   'test-copy-message.js', // 「图文整条复制」主进程通道（2026-12 报障「点问题只能复制文字不能复制图片」）：app:copy-message 真 handler（vm 桩装载）——权限闸/plain+html+首图位图一次原子写入/纯图纯文字都收/缺图 missing 如实上报/html 转义/空载荷不写
   'test-attach.js',      // 附件统一入口（清单第 12 条）：渲染层「该不该收/怎么说话」的纯函数 + 主进程侧 putPaths「一张不合格不牵连整批」（一个文件测规则的两半）
+  'test-attach-file.js', // 文件附件（2026-12「📎 传文件」）：登记闸/真身对账/授权不豁免内容闸/提取防伪造/去重/预览失败说话（主进程判定 + 渲染层纯函数 + composer 编排三层）
   'test-composer.js',    // 输入区一族（拆 app.js 第十刀，composer.js 模块本体直测）：警告条 show/clear + 发送钮三态 + addFiles 逐张收坏图一句话 + ✕ 按对象删（批次 22 缺陷不许搬回去）+ 拖放四事件（两个 preventDefault / 只接管 Files / 计数高亮）+ 问候语按天轮换与指定日优先
   'test-tool-confirm.js', // 工具确认条一族（拆 app.js 第十一刀，tool-confirm.js 模块本体直测；此前只有 e2e 覆盖）：stillUndecided 三态（undefined 未决/false 已拒绝）+ 源码树闸门（URL 反推/宁可收紧/资料目录也算）+ 敏感只读三级回落 + 渲染（归一/只读自动/信任/闸门压信任原因上条/敏感降级/三种提示）+ toolRespond 抛错也释放 + keepPending 保待决 + 撤销只回退 byTrustRule + 看门狗孤儿条 + TDZ 兜底三件事 finally 解锁
   'test-tool-human.js',  // 工具操作说人话（2026-12「不是程序员的人读不懂」，tool-human.js 纯函数直测）：六工具动作词 + 路径不猜（两根内说相对位置/外面全路径/相对路径按工作目录/没喂根不瞎说）+ 写文件必须说「同名覆盖」+ 命令不逐字翻只给地点与原文 + 解析失败/未知工具回落不硬翻 + kindLabel 与逐条描述同一张嘴 + Windows 大小写/分隔符归一

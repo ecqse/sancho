@@ -770,10 +770,42 @@ function attachmentPartsFor(ephemeral) {
 }
 
 // 附件（输入框预览）→ 消息 part：新格式带 ref，老格式带 dataUrl（迁移/导入进来的历史附件）
+// 文件附件（2026-12「📎 传文件」）：kind:'file' → 文本 part「📎 已附加文件：<绝对路径>（体积）」。
+// 刻意用 text part 而不是新 part 类型：全部既有管线（wire/估算/搜索/复制/标题）天然认识它，
+// 内容不内联（零 token 成本），模型按路径用 read_file 去读；主进程按「📎 已附加文件：」前缀
+// 提取登记簿（ipc chat:start），read_file 据此放行登记过的越界路径。
 function attachmentPart(a) {
   if (!a) return null;
+  if (a.kind === 'file') {
+    const size = a.bytes ? '（' + formatBytes(a.bytes) + '）' : '';
+    return { type: 'text', text: '📎 已附加文件：' + a.path + size + '（用 read_file 读取；这是用户亲手选择附加的文件）' };
+  }
   if (a.ref) return { type: 'image_url', blobRef: a.ref, name: a.name };
   return { type: 'image_url', image_url: { url: a.dataUrl }, name: a.name };
+}
+
+/* 文件附件登记簿的提取（2026-12「📎 传文件」）：扫消息里的 text part，
+   认「📎 已附加文件：<路径>（…）」这一行（attachmentPart 写进去的同一份前缀）。
+   只认**行首**前缀 + 到第一个「（」或行尾为止的路径段 —— 用户正文里提到这句话不算。
+   纯函数：history 是本轮真发出去的那份（含续写 prefix），登记簿与它同源。 */
+const ATTACH_FILE_LINE = /^📎 已附加文件：(.+?)(?:（|$)/;
+function attachedFilesOf(messages) {
+  const out = [];
+  const seen = new Set();
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m || m.role !== 'user') continue;
+    const parts = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : (Array.isArray(m.content) ? m.content : []);
+    for (const p of parts) {
+      if (!p || p.type !== 'text' || typeof p.text !== 'string') continue;
+      for (const line of p.text.split('\n')) {
+        const hit = ATTACH_FILE_LINE.exec(line.trim());
+        if (!hit) continue;
+        const fp = hit[1].trim();
+        if (fp && !seen.has(fp)) { seen.add(fp); out.push(fp); }
+      }
+    }
+  }
+  return out;
 }
 
 // 缺失占位：虚线框 + 「图片缺失」，title 带引用前 12 位便于对账（老格式无引用则不带）
@@ -1366,6 +1398,19 @@ function syncRoundChildren(rd, userNode, aiNode) {
    视图态，不进 store（同 composerOpen 先例）。 */
 let lastPaint = { sid: null, kind: 'empty' };
 
+/* 切会话阅读位快照（2026-12 白屏二修）：sid → {mid, off, pinned}。存节点锚不存裸
+   scrollTop —— cv 假总高下裸值跨会话必漂（论证在 scroll-map.js captureAnchor 头注）。
+   上限与 SESS_CACHE_MAX 同量级即可：快照是几十字节的小对象，32 条足够覆盖侧栏常用切换。 */
+const sessScrollSnaps = new Map();
+function rememberScrollSnap(sid) {
+  if (!sid) return;
+  const snap = captureAnchor();
+  if (!snap) return;
+  sessScrollSnaps.delete(sid);
+  sessScrollSnaps.set(sid, snap);
+  while (sessScrollSnaps.size > 32) sessScrollSnaps.delete(sessScrollSnaps.keys().next().value);
+}
+
 function renderMessages(keepScroll) {
   const box = $('#messages');
   watchInsert(box, 'messages'); // 产房留痕：同一条消息若绕过 round 直接插进来，这里能抓到栈
@@ -1534,7 +1579,12 @@ function renderMessages(keepScroll) {
        lastPaint 记「上一帧画的是谁、什么形态」：同会话 full→full 才保位；空态/占位→真身仍落底。 */
     const jump = !cur.length || lastPaint.sid !== sess.id || lastPaint.kind !== 'full';
     lastPaint = { sid: sess.id, kind: 'full' };
-    if (jump) { box.scrollTop = box.scrollHeight; noteProgScrollTop(box.scrollTop); }
+    /* 切会话优先按阅读位快照恢复（白屏二修）：有锚 → 节点迭代钉靶，免疫 cv 假总高；
+       无锚（首次打开/启动加载/占位→真身）才落底 —— 落底前最后一轮已被 CSS 豁免 cv
+       （styles.css `.round:nth-last-child(1 of .round) .msg-wrap` visible），真底可信。 */
+    const snap = jump ? sessScrollSnaps.get(sess.id) : null;
+    if (snap && restoreAnchor(snap)) { /* 落点已由锚恢复接管（含跨帧复核） */ }
+    else if (jump) { box.scrollTop = box.scrollHeight; noteProgScrollTop(box.scrollTop); }
     else { box.scrollTop = prevTop; noteProgScrollTop(box.scrollTop); }
   }
 }
@@ -1568,6 +1618,8 @@ function retainSessionCache(sessId, msg, round, div) {
    requestAnimationFrame / cancelAnimationFrame / performance 喂引用（陷阱 95）；
    bind() 的 scroll 监听经 isAnimating() 读动画态（不直接摸 scrollAnimId）。 */
 Object.assign(globalThis, {
+  captureAnchor: ScrollMap.captureAnchor,
+  restoreAnchor: ScrollMap.restoreAnchor,
   cancelScrollAnim: ScrollMap.cancelScrollAnim,
   smoothScrollTo: ScrollMap.smoothScrollTo,
   smoothScrollToNode: ScrollMap.smoothScrollToNode,
@@ -2039,6 +2091,8 @@ function switchSession(id) {
     return;
   }
   // 并行改造：切走不再打断生成——原会话在后台继续跑，跑完侧栏指示熄灭并闪任务栏
+  // 切走前存阅读位（节点锚，非裸 scrollTop）：切回来按锚恢复，不落底、不钉假总高
+  if (cur && cur.loaded !== false) rememberScrollSnap(cur.id);
   clearToolConfirmUI(true); // 只摘掉确认条 DOM，不动后台流自己的待决项
   if (state.draft && state.draft.messages.length === 0) state.draft = null; // 空草稿丢弃
   state.draft = null;
@@ -2885,6 +2939,10 @@ function beginStream(sess, aiMsgId, prefix, opts) {
     presencePenalty: typeof s.presencePenalty === 'number' ? s.presencePenalty : undefined,
     systemPrompt: effectiveSystemPrompt(sess),
     messages: history,
+    // 文件附件登记簿（2026-12「📎 传文件」）：从**本轮真发出去的那份消息**里提取
+    // 「📎 已附加文件：<路径>」行（与 attachmentPart 写进去的前缀同一份口径）。
+    // 主进程 read_file 据此放行登记过的越界路径；内容闸门一道不少。
+    attachedFiles: attachedFilesOf(history),
     tools: TOOLS,
     tool_choice: 'auto',
     // 工具轮次上限：设置里填了就用，没填走主进程默认（chat-service.roundLimit 内兜底并封顶）
@@ -4055,6 +4113,9 @@ SettingsCore.configure({
   renderSessionEncNote: () => PrivacyUsage.renderSessionEncNote(),
   setDataStatus: (m, e) => PrivacyUsage.setDataStatus(m, e),
   renderDataSummary: () => PrivacyUsage.renderDataSummary(),
+  // 第四刀（2026-12「设置还是很卡」）：总览改分区懒加载 —— 开设置只重置，进「隐私与数据」才清点
+  resetDataSummary: () => PrivacyUsage.resetDataSummary(),
+  ensureDataSummary: () => PrivacyUsage.ensureDataSummary(),
   router: () => (typeof window !== 'undefined' ? window.SanchoRouter : null), // getter：热加载途中可能换
 });
 
@@ -4097,6 +4158,8 @@ Object.assign(globalThis, {
   addFiles: Composer.addFiles,
   onPasteImage: Composer.onPasteImage,
   attachImage: Composer.attachImage,
+  attachFile: Composer.attachFile,
+  previewAttachment: Composer.previewAttachment,
   bindDropUpload: Composer.bindDropUpload,
   parseGreetings: Composer.parseGreetings,
   pickGreeting: Composer.pickGreeting,
@@ -4121,6 +4184,9 @@ Composer.configure({
   attachSummaryText: (list) => attachSummaryText(list),
   blobsPut: (payload) => window.api.blobsPut(payload),
   pickImage: (opt) => window.api.pickImage(opt),
+  pickFile: () => window.api.pickFile(),
+  filePreview: (payload) => window.api.filePreview(payload),
+  openFilePreview: (info) => openFilePreview(info),
 });
 
 /* ---------------- 事件绑定与启动 ---------------- */
@@ -4351,7 +4417,19 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
   $('#messages').addEventListener('copy', onMessagesCopy);
   bindDropUpload(); // 拖放上传（批次 22）：document 级 dragenter/over/leave/drop
   initToast(); // 提示面（批次 23）：点掉 / Esc / 鼠标停上去先别消失
-  $('#attach-btn').addEventListener('click', attachImage);
+  // 📎（2026-12「可以传文件」）：弹小菜单二选一 —— 图片走老路（缩略图），文件走新路（引用+预览）。
+  // 不直接把按钮改成选文件：老用户肌肉记忆是「📎=贴截图」，静默换语义比多一次点击更糟。
+  $('#attach-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleAttachMenu();
+  });
+  $('#attach-menu-image').addEventListener('click', () => { closeAttachMenu(); attachImage(); });
+  $('#attach-menu-file').addEventListener('click', () => { closeAttachMenu(); attachFile(); });
+  document.addEventListener('click', (e) => {
+    const menu = $('#attach-menu');
+    if (menu && !menu.hidden && !(e.target instanceof Element && e.target.closest('#attach-menu'))) closeAttachMenu();
+  });
+  initFilePreview();
   $('#send-btn').addEventListener('click', () => (state.streaming ? stopSend() : send()));
   $('#input').addEventListener('input', () => {
     // 2026-12「bug还在」：收起态打字（IME 候选/程序化 input/焦点漏到隐藏框）必须**当场展开**。
@@ -4645,6 +4723,49 @@ function quoteImagePart(part) {
   appendAttachments([a]);
   setComposerOpen(true); // 线态下收进来的图必须看得见（与编辑重发同一条纪律）
   return true;
+}
+
+/* ---------------- 📎 菜单 + 文件预览浮层（2026-12「可以传文件」） ---------------- */
+function toggleAttachMenu() {
+  const menu = $('#attach-menu');
+  if (!menu) return;
+  menu.hidden = !menu.hidden;
+}
+function closeAttachMenu() {
+  const menu = $('#attach-menu');
+  if (menu) menu.hidden = true;
+}
+
+/* 文件预览：点附件 chip 开浮层，主进程读前 8KB（file:preview，判定与 read_file 同一套闸门）。
+   防误传的核心一环 —— 文件名会骗人（合同_最终版.pdf vs 合同_最终版2.pdf），内容不会。
+   失败也开浮层把原因说出来（静默 = 用户以为按钮坏了）；Esc / ✕ / 点遮罩空白关闭。 */
+function openFilePreview(info) {
+  const ov = $('#file-preview');
+  if (!ov) return;
+  $('#file-preview-name').textContent = info.name || '文件';
+  $('#file-preview-path').textContent = info.path || '';
+  const body = $('#file-preview-body');
+  body.textContent = info.ok ? (info.text || '（空文件）') : ('⚠ 无法预览：' + (info.error || '未知原因'));
+  body.classList.toggle('fp-error', !info.ok);
+  const note = $('#file-preview-note');
+  note.textContent = info.ok && info.note ? info.note : '';
+  note.hidden = !(info.ok && info.note);
+  ov.hidden = false;
+}
+function closeFilePreview() {
+  const ov = $('#file-preview');
+  if (ov) ov.hidden = true;
+}
+function initFilePreview() {
+  const ov = $('#file-preview');
+  if (!ov) return;
+  ov.addEventListener('click', () => closeFilePreview()); // 遮罩空白 = 关
+  $('#file-preview-box').addEventListener('click', (e) => e.stopPropagation());
+  $('#file-preview-close').addEventListener('click', (e) => { e.stopPropagation(); closeFilePreview(); });
+  document.addEventListener('keydown', (e) => {
+    if (ov.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFilePreview(); }
+  }, true); // capture：抢在输入框的 Esc 之前（与图片查看器同款）
 }
 
 /* 会话历史锁定态（隐私批次 6）：磁盘上的历史是密文，这台机器/这个用户解不开（换机/换用户/钥匙串被重置）。

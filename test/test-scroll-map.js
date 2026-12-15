@@ -570,5 +570,75 @@ console.log('\n[11] reclaimSpacer 收尾回收');
   check('无垫片回收不抛', true);
 }
 
+/* ---------------- [10] 切会话阅读位快照：captureAnchor / restoreAnchor ----------------
+   钉的语义（白屏二修）：存节点锚不存裸 scrollTop；恢复迭代钉靶免疫 cv 假总高；
+   锚丢了宁回真底不猜；贴底快照收尾吸真底。 */
+console.log('\n[10] captureAnchor / restoreAnchor');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  wire(dom, clock, { sess: null, stream: null });
+  const m = dom.messages;
+  m._baseH = 3000; m.clientHeight = 400; m._rectTop = 0;
+  // 三条 wrap，绝对位置 0/900/1800，各高 900；rect 随 scrollTop 动（桩要模拟真几何）
+  const wraps = [0, 900, 1800].map((abs, i) => {
+    const w = el('div'); w.className = 'msg-wrap'; w.dataset.mid = 'm' + i;
+    w.getBoundingClientRect = () => ({ top: abs - m.scrollTop, bottom: abs + 900 - m.scrollTop });
+    m.appendChild(w);
+    return w;
+  });
+  const noted = [];
+  SM.configure({ onProgScroll: (top) => noted.push(top) });
+
+  // 空容器 → null（没锚可存，调用方走落底）
+  const domE = makeDom(); wire(domE, makeRaf(), { sess: null, stream: null });
+  check('空容器 capture → null', SM.captureAnchor() === null);
+  wire(dom, clock, { sess: null, stream: null });
+  SM.configure({ onProgScroll: (top) => noted.push(top) });
+
+  // 视口顶线在第二条中段（top=1000 → m1 顶在 -100）：锚=m1、off=-100、非贴底
+  m.scrollTop = 1000;
+  const snap = SM.captureAnchor();
+  check('锚=顶线之下第一条（m1）', snap && snap.mid === 'm1', snap);
+  check('off 记锚内偏移（-100）', snap && snap.off === -100, snap);
+  check('非贴底 pinned=false', snap && snap.pinned === false, snap);
+
+  // 恢复：scrollTop 被切会话弄丢（=0），按锚应回到 1000
+  m.scrollTop = 0;
+  check('restore 返回 true（找到锚）', SM.restoreAnchor(snap) === true);
+  check('按节点锚恢复阅读位（0→1000）', m.scrollTop === 1000, m.scrollTop);
+  check('程序落点已登记', noted.includes(1000), noted);
+  clock.flush(); clock.flush(); clock.flush(); // 跨帧复核：稳态不再改 scrollTop
+  check('跨帧复核稳态不拽（仍 1000）', m.scrollTop === 1000, m.scrollTop);
+
+  // cv 漂靶：恢复途中锚的真位置变了（估值→真值），迭代必须追到新锚而不是停在第一趟落点
+  const snap2 = { mid: 'm2', off: 50, pinned: false };
+  let m2abs = 1800;
+  wraps[2].getBoundingClientRect = () => ({ top: m2abs - m.scrollTop });
+  m.scrollTop = 0;
+  const origFlush = null;
+  // 第一趟钉到 1750 后，布局逼出真高：m2 实际在 2600（估值差 800）
+  const rect0 = wraps[2].getBoundingClientRect;
+  wraps[2].getBoundingClientRect = () => { if (m.scrollTop > 100) m2abs = 2600; return rect0(); };
+  SM.restoreAnchor(snap2);
+  check('迭代钉靶追到真锚（2600-50=2550，不停在假值 1750）', m.scrollTop === 2550, m.scrollTop);
+
+  // 锚丢了（消息被删）：回真底，返回 false，不按假 scrollHeight 猜
+  m.scrollTop = 0;
+  check('锚缺失 restore → false', SM.restoreAnchor({ mid: 'ghost', off: 0, pinned: false }) === false);
+  check('锚缺失回真底（scrollHeight-clientHeight 由浏览器钳制，写入=scrollHeight）', m.scrollTop > 0, m.scrollTop);
+
+  // 贴底快照：恢复后收尾吸到真底（差几像素也不留缝）
+  m.scrollTop = 2600; // max=2600，贴底
+  const snapB = SM.captureAnchor();
+  check('贴底 capture pinned=true', snapB && snapB.pinned === true, snapB);
+  m.scrollTop = 0;
+  SM.restoreAnchor(snapB);
+  clock.flush(); clock.flush(); clock.flush();
+  check('贴底快照收尾吸真底（max=2600）', m.scrollTop === m.scrollHeight - m.clientHeight, m.scrollTop);
+
+  // null 快照 / 空容器 restore 不抛
+  check('null 快照 restore → false 不抛', SM.restoreAnchor(null) === false);
+}
+
 console.log('\nSCROLL-MAP-TEST pass=' + pass + ' fail=' + fail);
 process.exitCode = fail ? 1 : 0;

@@ -189,10 +189,29 @@
     el.textContent = msg || '';
   }
 
-  // 总览：只读，打开设置就刷一次；所有数字都来自主进程（它才知道 userData 在哪）
+  // 总览：只读；所有数字都来自主进程（它才知道 userData 在哪）。
+  // 2026-12「设置还是很卡」第四刀：**不再随 openSettings 自动清点**（每次开设置一趟
+  // data:summary IPC + 主进程目录枚举，加密/锁定库还会回落 sessionsFull 整库读）——
+  // 改为进入「隐私与数据」分区时懒加载（settings-core 导航经 ensureDataSummary 调），
+  // 「刷新」按钮与清理动作后的重刷照旧。每次开设置重置 loaded（openSettings 调
+  // resetDataSummary）：上次开窗的旧数字不该冒充本次的。
+  let dataSummaryLoaded = false;
+  function resetDataSummary() {
+    dataSummaryLoaded = false;
+    const el = $('#data-summary');
+    if (el) { el.innerHTML = ''; el.textContent = '进入本分区自动清点，或点右上「刷新」。'; }
+    const d = $('#data-describe');
+    if (d) d.innerHTML = '';
+  }
+  function ensureDataSummary() {
+    if (dataSummaryLoaded) return;
+    dataSummaryLoaded = true; // 先置位：清点失败也算「已尝试」，失败原因摆在行里，重试走「刷新」
+    renderDataSummary();
+  }
   async function renderDataSummary() {
     const el = $('#data-summary');
     if (!el) return;
+    dataSummaryLoaded = true; // 显式刷新/清理后重刷也算已加载（分区懒加载不再重复清点）
     el.textContent = '正在清点…';
     let r = null;
     try { r = await api.dataSummary(); } catch (e) { r = { ok: false, error: String(e && e.message ? e.message : e) }; }
@@ -755,6 +774,7 @@
     bindDataActions, armGuard, disarm,
     intOr, fmtBytes, fmtWhen,
     renderSessionEncNote, setDataStatus, renderDataSummary, renderDataDescribe, openDataDir,
+    resetDataSummary, ensureDataSummary,
     clearDebugLogs, clearToolOutputs, gcOrphanBlobs, clearDataBackups, clearRunLogs, clearSavedKeys,
     clearEverythingAndQuit, clearAllSessions,
     openUsageDialog, formatTokens, bindPricingRow, pricingRow, renderPricingEditor, savePricing, syncOfficialPricing,

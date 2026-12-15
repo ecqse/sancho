@@ -69,6 +69,10 @@
   let renderSessionEncNote = () => {};
   let setDataStatus = () => {};
   let renderDataSummary = () => {};
+  // 「隐私与数据」总览懒加载（2026-12「设置还是很卡」第四刀）：开设置只重置（不 IPC），
+  // 进入该分区才真清点。真源在 privacy-usage（经 configure 喂别名，缺席回落 noop 不炸）。
+  let resetDataSummary = () => {};
+  let ensureDataSummary = () => {};
   let router = () => null;
   let con = typeof console !== 'undefined' ? console : { error() {} };
   function configure(deps) {
@@ -86,6 +90,8 @@
       fmtWhen: (v) => (fmtWhen = v), fmtBytes: (v) => (fmtBytes = v), intOr: (v) => (intOr = v),
       renderSessionEncNote: (v) => (renderSessionEncNote = v), setDataStatus: (v) => (setDataStatus = v),
       renderDataSummary: (v) => (renderDataSummary = v),
+      resetDataSummary: (v) => (resetDataSummary = v),
+      ensureDataSummary: (v) => (ensureDataSummary = v),
       router: (v) => (router = typeof v === 'function' ? v : () => v),
       console: (v) => (con = v),
     };
@@ -331,11 +337,18 @@
   /* 权限清单（清单第 11 条）：行由主进程下发的清单渲染，开关状态读 state.settings.permissions。
      为什么文案不写在 index.html 里：主进程拒绝时说的一句话与界面上写的一句话必须是同一件事
      （「界面写着关掉了、实际还通着」正是两处各写一遍的产物，见陷阱 55）。 */
+  let permSig = null; // 上次渲染的「能力清单+开关态」签名（第四刀：没变就不重画）
   function renderPermissionList() {
     const host = $('#perm-list');
     if (!host) return;
     const caps = Array.isArray(state.permissionCaps) ? state.permissionCaps : [];
     const perms = (state.settings && state.settings.permissions) || {};
+    // 开设置每次重画整段 innerHTML = 六行节点全换（焦点/委托风险见 paintPermRow 注释）。
+    // 权限只在开关拨动时变，而那条路走 paintPermRow 单行重画 —— 签名没变就整段跳过。
+    // 签名按 caps 的 key 序取开关态（不用 JSON.stringify(perms)：键序不稳会假 miss）。
+    const sig = caps.map((c) => c.key + ':' + (perms[c.key] === false ? 0 : 1)).join('|');
+    if (sig === permSig && host.children.length) return;
+    permSig = sig;
     host.innerHTML = caps.map((c) => {
       const off = perms[c.key] === false;
       return '<label class="set-row perm-row' + (off ? ' off' : '') + '">'
@@ -357,6 +370,7 @@
   //      外面按旧节点去拨第二次时，什么都不会发生（e2e 实测抓到的就是这一条：第二次拨不动）。
   // 一行之内要改三样：整行红字（.off）、名字后缀、开关自身的勾选态。
   function paintPermRow(key, off) {
+    permSig = null; // 单行重画后旧签名作废：下次开设置整段重画一遍，保证与 state 一致
     const el = permRowOf(key);
     if (!el) return;
     const row = el.closest('.perm-row');
@@ -432,6 +446,8 @@
         // 2026-12 设置重设计：高级/隐私已是常开 section（不再是 details），没有「先展开」这道闸；
         // 留着这行守卫是给未来若再出现折叠区时兜底（section 上没有 open 属性，赋值无副作用）。
         if (t.tagName === 'DETAILS') t.open = true;
+        // 总览懒加载：点导航进「隐私与数据」这一刻才清点（含 e2e/键盘路径；滚轮进入走 paintNav）
+        if (btn.dataset.goto === 'settings-data') ensureDataSummary();
         raf(() => {
           body.scrollTo({ top: Math.max(0, relTop(t, body.getBoundingClientRect()) - 14), behavior: 'smooth' });
         });
@@ -494,6 +510,8 @@
       let cur = btns[0];
       for (const x of tops) if (x.top <= y) cur = x.btn;
       btns.forEach((b) => b.classList.toggle('active', b === cur));
+      // 滚进「隐私与数据」同样触发懒加载（ensureDataSummary 自带 loaded 闸，重复调零开销）
+      if (cur && cur.dataset.goto === 'settings-data') ensureDataSummary();
     };
     let settleTm = null;
     body.addEventListener('scroll', () => {
@@ -559,7 +577,9 @@
     $('#set-debug-resp').value = Number.isFinite(s.debugResponseLimit) ? s.debugResponseLimit : 8000;
 
     setDataStatus('');
-    renderDataSummary(); // 只读清点：打开设置就摊出来（不点任何按钮也会自己刷新）
+    // 第四刀（2026-12「设置还是很卡」）：开设置不再自动清点（一趟 IPC + 主进程目录枚举，
+    // 加密/锁定库还回落整库读）——只重置为待清点占位，进入「隐私与数据」分区才懒加载。
+    resetDataSummary();
     $('#debug-panel').hidden = !s.debugMode;
     $('#set-flash').checked = s.attentionFlash !== false; // 未设置过的新老库都按「开」
     $('#set-maxrounds').value = s.maxToolRounds || 48;

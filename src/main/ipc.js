@@ -353,6 +353,12 @@ function register(getWin) {
     chat().startChat(getWin(), Object.assign({}, cred, params, {
       workspace: st.workspace,
       readOnly,
+      // 文件附件登记簿（2026-12「📎 传文件」）：渲染层把本轮消息里 file part 的绝对路径
+      // 汇总带来（只认字符串数组、去重、上限 64 条）。它是「用户亲手在对话框里点过」的清单，
+      // read_file 据此放行登记过的越界路径；内容闸门（禁碰/敏感/写死规则）一道不少。
+      attachedFiles: Array.isArray(params.attachedFiles)
+        ? Array.from(new Set(params.attachedFiles.filter((x) => typeof x === 'string' && x.trim()))).slice(0, 64)
+        : [],
       // run_script 会话记忆（批③）：批准过的脚本哈希列表，主进程从会话记录读（同 readOnly 兜底先例：
       // 渲染层的 save-one 可能还没跟上）。chat-service 随 chat:tool-call 下发 scriptApprovals，
       // 确认条据此对「逐字节相同的已批准脚本」免问；判定权威在主进程，渲染层只认下发的那一位。
@@ -709,7 +715,10 @@ function register(getWin) {
           win.webContents.send('chat:tool-progress', { requestId, index: runIdx, elapsedMs: info.elapsedMs, outBytes: info.outBytes, errBytes: info.errBytes });
         }
       };
-      const result = await tools().executeTool(r.name, args, st.workspace, st.materialsDir, { readOnly: roNow, denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [], docDir: typeof st.docDir === 'string' ? st.docDir : '', allowNetCommand: permissions.allowed(st, 'commandNetwork'), allowInstallCommand: r.allowInstallCommand === true, allowAdhocCommand: r.allowAdhocCommand === true, allowOutsideRedirect: r.allowOutsideRedirect === true, allowOutsideCommand: r.allowOutsideCommand === true, onProgress: sendProgress });
+      // attachedFiles（2026-12「📎 传文件」）：本轮登记簿从**主进程握着的 params** 取
+      // （chat:start 注入，resumeChat 沿用同一份）—— 不信渲染层现报，与 readOnly 同一条纪律。
+      const attachedNow = (chat().paramsOf(requestId) || {}).attachedFiles;
+      const result = await tools().executeTool(r.name, args, st.workspace, st.materialsDir, { readOnly: roNow, denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [], docDir: typeof st.docDir === 'string' ? st.docDir : '', attachedFiles: Array.isArray(attachedNow) ? attachedNow : [], allowNetCommand: permissions.allowed(st, 'commandNetwork'), allowInstallCommand: r.allowInstallCommand === true, allowAdhocCommand: r.allowAdhocCommand === true, allowOutsideRedirect: r.allowOutsideRedirect === true, allowOutsideCommand: r.allowOutsideCommand === true, onProgress: sendProgress });
       toolResults.push({
         tool_call_id: r.tool_call_id,
         content: JSON.stringify(result)
@@ -839,6 +848,71 @@ function register(getWin) {
     if (r.canceled || !r.filePaths.length) return { ok: true, files: [], failed: [] };
     const out = require('./blobs').putPaths(r.filePaths, { inline });
     return { ok: true, files: out.ok, failed: out.failed };
+  });
+
+  /* 选择文件（2026-12「📎 可以传文件」）：与 pick-image 同一形状（逐张、一张不合格不牵连整批），
+     但**不读内容、不写盘** —— 只回 {name,path,bytes}，消息里留一行引用，模型用 read_file 去读。
+     判定真源在 tools 模块的 attachFileProblem（纯 node 可单测）：禁碰名单与钥匙形状在这里就拒
+     （用户点错到 .ssh/id_rsa 时，连「发出去」这一步都不该发生）；写死规则不在这拦 ——
+     PDF/docx 正是用户要传的，拦在读的那一刻（read_file 的既有闸门会指路）。 */
+  ipcMain.handle('dialog:pick-file', async (_e, _opts) => {
+    const st = store.get().settings;
+    const win = getWin();
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择要附加的文件',
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: true, files: [], failed: [] };
+    const ok = [];
+    const failed = [];
+    for (const p of r.filePaths) {
+      const name = path.basename(String(p));
+      const why = tools().attachFileProblem(p, st.workspace, { denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [] });
+      if (why) { failed.push({ name, error: why }); continue; }
+      let bytes = 0;
+      try { bytes = fs.statSync(p).size; } catch { /* 上面已判过存在性，这里只为体积展示 */ }
+      ok.push({ name, path: p, bytes });
+    }
+    return { ok: true, files: ok, failed };
+  });
+
+  /* 文件预览（2026-12「📎 传文件」防误传第一层：点 chip 看内容再决定发不发）。
+     只认**登记簿里的路径**（渲染层递本轮 attachedFiles + 要看的那条）—— 这不是新的读文件通道：
+     判定与 read_file 完全同一套（登记对账 → 禁碰 → 文档目录提取 → 写死规则），只是读的是
+     前 8KB 而不是分页正文，且**只回给界面、不进模型上下文**。二进制/超限如实说话，不猜内容。 */
+  ipcMain.handle('file:preview', async (_e, payload) => {
+    const p = payload || {};
+    const st = store.get().settings;
+    const target = typeof p.path === 'string' ? p.path : '';
+    const attachedFiles = Array.isArray(p.attachedFiles) ? p.attachedFiles.filter((x) => typeof x === 'string') : [];
+    const av = tools().attachedFileResolve(target, { attachedFiles });
+    if (!av) return { ok: false, error: '这个文件不在本轮附件里（只有 📎 选过的文件能预览）' };
+    const gate = tools().denyGate(av.resolved, { denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [] }, st.workspace);
+    if (gate) return { ok: false, error: gate.error };
+    // 类型判定收在 tools 模块的 attachPreviewGate（与 read_file 同一套顺序：文档目录豁免 → 写死规则）——
+    // ipc 不直接 require 规则表（test-doctype-guard [13a] 的消费者白名单护栏）。
+    const gate2 = tools().attachPreviewGate(av.resolved, { docDir: typeof st.docDir === 'string' ? st.docDir : '' });
+    if (gate2 && gate2.docEx) {
+      const r = require('./doc-extract').extract(av.resolved);
+      if (!r.ok) return { ok: false, error: r.error };
+      const text = r.text.length > 8192 ? r.text.slice(0, 8192) + '\n…（预览截断，完整内容发送后由模型读取）' : r.text;
+      return { ok: true, kind: 'text', text, note: r.note };
+    }
+    if (gate2 && gate2.blocked) return { ok: false, error: gate2.blocked.message };
+    try {
+      const fd = fs.openSync(av.resolved, 'r');
+      const buf = Buffer.alloc(8192);
+      const n = fs.readSync(fd, buf, 0, 8192, 0);
+      fs.closeSync(fd);
+      const head = buf.slice(0, n);
+      // 二进制判定：前 8KB 里有 NUL 字节 → 按二进制说话（utf8 硬读会把乱码当正文骗人）
+      if (head.includes(0)) return { ok: false, error: '这是二进制文件，没有可预览的文本。发送后模型也无法按文本读取它。' };
+      const size = fs.statSync(av.resolved).size;
+      const text = head.toString('utf8');
+      return { ok: true, kind: 'text', text: size > n ? text + '\n…（预览截断，完整内容发送后由模型读取）' : text };
+    } catch (e) {
+      return { ok: false, error: '读取失败：' + ((e && e.message) || '未知原因') };
+    }
   });
 
   // 新图直落 blobs（渲染层粘贴路径）：ArrayBuffer / Uint8Array → userData/blobs/<sha256>.<ext>。
