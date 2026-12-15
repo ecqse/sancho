@@ -144,13 +144,57 @@ function createSb(doc, win) {
        ③ resize 照旧。
      几何/三态/拖动逻辑一字未动。 */
   let sweepTimer = 0;
+  /* 全树扫描的**候选选择器 + 分片**（2026-12 gap13/15/16/17 探针链实锤：80 轮长会话静止时
+     每 500ms 一个 60~140ms 长任务，滚动/静止同形 —— 兜底轮询这一扫。逐层点名：
+     gap15：getComputedStyle 6.5 万次/500ms ≈ 全树节点（hljs span 全带 class）；
+     gap16：标签白名单后 gcs 降到 1385 次/1~3ms，长任务只降到 ~60ms；
+     gap17：querySelectorAll(48 支选择器) 自己 43~47ms/次（6.7 万节点逐支匹配）—— 选择器再窄，
+     **匹配成本与全树节点数成正比**，这是引擎侧的下界。
+     所以兜底轮询改**分片**：选择器按标签拆成 12 条（每条 4 支属性），取列表每帧至多 2 条、
+     逐元素 computed+几何检查每帧 ≤2ms（SWEEP_SLICE_MS），都排进 rAF —— 长任务从
+     「每 500ms 一刀 60~140ms」变成「若干 ≤2ms 小片摊在几帧里」。修后 gap14 复验：
+     滚动/静止各 4s，longtask=0、帧中位 16.7ms、最大 17.2ms（修前同形状 8~16 个长任务/8s）。
+     定向扫（MO addedNodes）与 resize 走同一条分片路：新增子树通常很小，一片就完。
+     漏网诚实边界：无 id/class/style/hidden 的裸容器、或给正文标签加 overflow:auto 会漏收 ——
+     本仓 styles.css 的 12 条 overflow-y:auto 规则逐条核对过全落在候选形状上。加滚动容器时想起这条。 */
+  const SWEEP_TAGS = ['div', 'main', 'section', 'aside', 'nav', 'article', 'form', 'ul', 'ol', 'table', 'dialog', 'textarea'];
+  const SWEEP_ATTRS = ['[id]', '[class]', '[style]', '[hidden]'];
+  // 12 标签 × 4 属性 = 48 支；拆成 12 次查询（每标签 4 支合一条），单次匹配成本 ≈ 全树的 1/12
+  const SWEEP_SELS = SWEEP_TAGS.map((t) => SWEEP_ATTRS.map((a) => t + a).join(','));
+  let sweepQueue = [];      // 待检查元素
+  let sweepCollectAt = 0;   // 取列表分片的游标（下一条选择器）
+  let sweepCollectRoot = null; // 全树兜底时的查询根（doc）；定向扫不入此路
+  let sweepRaf = 0;
+  const SWEEP_SLICE_MS = 2; // 每帧最多花 2ms 在候选检查上
+
+  function sweepCheck(el) {
+    if (recs.has(el) || el.classList.contains('sb-bar') || el.classList.contains('sb-thumb')) return;
+    const oy = win.getComputedStyle(el).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) adopt(el);
+  }
+  function sweepPump() {
+    sweepRaf = 0;
+    const t0 = now();
+    // ① 先把候选列表取齐（每帧至多取 2 条选择器，摊平匹配成本）
+    while (sweepCollectRoot && sweepCollectAt < SWEEP_SELS.length && now() - t0 < SWEEP_SLICE_MS) {
+      const sel = SWEEP_SELS[sweepCollectAt++];
+      for (const el of sweepCollectRoot.querySelectorAll(sel)) sweepQueue.push(el);
+    }
+    if (sweepCollectRoot && sweepCollectAt >= SWEEP_SELS.length) { sweepCollectRoot = null; sweepCollectAt = 0; }
+    // ② 再逐元素检查（每帧 ≤2ms）
+    while (sweepQueue.length && now() - t0 < SWEEP_SLICE_MS) sweepCheck(sweepQueue.shift());
+    if (sweepCollectRoot || sweepQueue.length) sweepRaf = win.requestAnimationFrame(sweepPump);
+  }
   function sweep(root) {
-    const scope = root && root.querySelectorAll ? root : doc;
-    scope.querySelectorAll('*').forEach((el) => {
-      if (recs.has(el) || el.classList.contains('sb-bar') || el.classList.contains('sb-thumb')) return;
-      const oy = win.getComputedStyle(el).overflowY;
-      if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) adopt(el);
-    });
+    if (root && root !== doc && root.querySelectorAll) {
+      // 定向扫：新增子树通常很小，直接查完入队（子树根自己也可能就是容器）
+      for (const sel of SWEEP_SELS) for (const el of root.querySelectorAll(sel)) sweepQueue.push(el);
+      if (root.nodeType === 1 && root.matches) for (const sel of SWEEP_SELS) if (root.matches(sel)) { sweepQueue.push(root); break; }
+    } else {
+      sweepCollectRoot = doc; // 全树兜底：从头分片取
+      sweepCollectAt = 0;
+    }
+    if (!sweepRaf) sweepRaf = win.requestAnimationFrame(sweepPump);
   }
 
   function onMove(e) {

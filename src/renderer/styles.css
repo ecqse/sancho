@@ -987,11 +987,18 @@ body.no-msgs #composer {
 .empty-state h1 .greet-ch:nth-child(6n+5) { color: var(--greet-5); }
 .empty-state h1 .greet-ch:nth-child(6n+6) { color: var(--greet-6); }
 
-/* Markdown 排版尺度：铺满阅读栏（880px），段距 = 1.6× 行高 */
+/* Markdown 排版尺度：铺满阅读栏（880px）。
+   段距 2026-12 收紧（用户报「工具输出框和正文之间有很大的空隙」）：原规格 2.8em（1.6× 行高 ≈ 42px）
+   在正文 ↔ 工具卡片接缝处与 .tool-card 的 margin(6px) 相加 ≈ 52px，读起来像断开。
+   现在段距 0.9em（≈13.5px，与列表段距同档），接缝 ≈ 23px。
+   ⚠ 两条旧规则只清了 .md 首尾孩子的 margin —— 流式渲染把正文切成 .md-block（div 包 p），
+   p 不再是 .md 的直接孩子，**块与块之间**的 margin 从未被清过（42px 叠 42px = 84px 段距，
+   比规格还大一倍）。这里补上相邻块的首 p 上边距清零：块间距 = 单份段距，不再翻倍。 */
 .md { min-width: 0; max-width: 100%; line-height: 1.75; }
 .md > :first-child, .md > .md-block:first-child > :first-child { margin-top: 0; }
 .md > :last-child, .md > .md-block:last-child > :last-child { margin-bottom: 0; }
-.md p { margin: 2.8em 0; } /* 1.6 × 1.75em 行高 */
+.md > .md-block + .md-block > :first-child { margin-top: 0; }
+.md p { margin: 0.9em 0; }
 .md ul, .md ol { margin: 0.9em 0; }
 .md h1, .md h2, .md h3, .md h4 {
   font-size: 17px; /* 正文 +2 */

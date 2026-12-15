@@ -17,6 +17,17 @@
  *   scroll 落点 gap≈0 被当成用户回底，阅读中的 follow=false 被强行抢回（A 场景）；小幅上滚 <80px
  *   仍在吸附区，wheel 刚交出同拍又被重夺（C 场景）。bind() 里的手势监听留在 app.js，经 configure 喂。
  * · 缓动动画与跟随互斥：动画进行中 followBottom 交出控制权，避免两路写 scrollTop 互相拉扯。
+ * · **锚定维持 maintainAnchor**（2026-12 用户截图「还是不会到顶」）：发送那一拍回答是空的，
+ *   anchorToRound 的缓动被 scrollTop 钳制只能把提问带到半屏；流式每帧把提问补钉到 64px 线
+ *   （只向下补、指数趋近、钳到 max），follow=false 且有 st.anchorMid 才动 —— 真手势交权
+ *   （app.js yieldFollow 同时清 anchorMid）/ resumeFollow / 流收尾都退位；与发送缓动接力不互斥。
+ * · **滚动余量垫片 #anchor-spacer**（2026-12 二修，用户再截图「还是不会到顶」）：补推治不了
+ *   「物理上没路」—— 提问下方内容不足一屏时 max < want，钳制下提问永远到不了顶。修法：
+ *   发送锚定时在 #messages 末尾垫一块空白，把「提问能钉到 64px 线」的余量**预留**出来；
+ *   内容每长一寸垫片缩一寸（总高恒定 ⇒ 不跳屏、max 不缩 ⇒ 不钳制拽人）；真手势交权/显式
+ *   回底时垫片逐帧指数缩零（只缩不涨，缩零移除）；finalize 回收（clamp 防拽）。垫片是
+ *   纯空白 div，无 data-mid、不进任何遍历/计数；回收只许发生在「用户已授权离开锚点」或
+ *   「流收尾」—— 锚定活着时垫片只增不减，这是「置顶承诺」的物理基础。
  *
  * 接缝（陷阱 93/94/95 三件套）：
  * · app.js 侧 Object.assign(globalThis, …) 挂函数别名（renderMessages/tick/bind 等调用点不动）；
@@ -186,18 +197,121 @@
     $('#scroll-bottom').hidden = isPinned();
   }
 
+  /* ---------------- 滚动余量垫片（2026-12 二修「还是不会到顶」） ----------------
+     病根：锚定补推被 scrollTop 钳制 —— 提问下方内容不足一屏时，max < want，物理上没路。
+     垫片把余量预留出来：height = max(0, want - (scrollHeight - 现有垫片 - 64))，即
+     「提问钉到 64px 线还差多少路」就垫多少。内容生长时同量缩减，总高恒定不跳屏。
+     三条纪律：① 锚定活着**总高恒定**（内容长一寸垫片缩一寸、内容缩一寸垫片补一寸 ——
+     置顶承诺的物理基础，max 不缩就不钳制拽人）；② 交权/回底只缩不涨（用户已授权离开
+     锚点，空白该退场），逐帧指数缩零防硬跳；③ finalize 回收 + clamp 防拽。 */
+  function getSpacer(create) {
+    const box = $('#messages');
+    if (!box) return null;
+    let sp = doc && doc.querySelector('#anchor-spacer');
+    if (!sp && create && doc) {
+      sp = doc.createElement('div');
+      sp.setAttribute('id', 'anchor-spacer');
+      sp.style.height = '0px';
+      sp.style.flexShrink = '0';
+      box.appendChild(sp);
+    }
+    return sp;
+  }
+  function spacerH(sp) { return sp ? (parseFloat(sp.style.height) || 0) : 0; }
+  function setSpacerH(sp, h) { sp.style.height = Math.max(0, Math.round(h)) + 'px'; }
+
+  // 发送锚定时调（app.js anchorToRound）：先量「还差多少路」再垫，垫完 total 恰好够 want。
+  // 放在 smoothScrollToNode 之前 —— 缓动那一拍就有路可走，不用等下一帧补推。
+  function reserveAnchorRoom() {
+    const st = streaming();
+    if (!st || !st.anchorMid) return;
+    const box = $('#messages');
+    const node = doc && doc.querySelector(`#messages [data-mid="${st.anchorMid}"]`);
+    if (!node || !box) return;
+    const want = node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 64;
+    // 目标总高 = want + clientHeight（提问钉 64px 线时 scrollTop=want 所需的 max）
+    const deficit = want + box.clientHeight - box.scrollHeight;
+    if (deficit <= 0) return; // 路已够宽：不垫（连 0px 空壳都不留，「不垫」要能被看见）
+    const sp = getSpacer(true);
+    setSpacerH(sp, spacerH(sp) + deficit);
+  }
+
+  // 流式每帧（advanceStream isActive）：锚定活着 → 总高恒定（内容长垫片缩、内容缩垫片补，
+  // 缩到 0 移除、再缺再垫）；锚已退位但垫片还在 → 逐帧指数缩零（≤24px 吸附），缩完移除。
+  function maintainSpacer() {
+    const st = streaming();
+    const box = $('#messages');
+    if (!box) return;
+    const node = st && st.anchorMid && st.follow === false
+      ? doc.querySelector(`#messages [data-mid="${st.anchorMid}"]`) : null;
+    let sp = getSpacer(false);
+    if (node) {
+      const want = node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 64;
+      const deficit = want + box.clientHeight - box.scrollHeight; // 含现有垫片 ⇒ h+deficit 即目标垫片高
+      const nh = Math.max(0, spacerH(sp) + deficit);
+      if (nh > 0) { if (!sp) sp = getSpacer(true); setSpacerH(sp, nh); }
+      else if (sp) sp.remove(); // 内容已够一屏：空白退场，承诺由真内容兑现
+      return;
+    }
+    if (!sp) return;
+    const h = spacerH(sp);
+    if (h <= 0) { sp.remove(); return; }
+    setSpacerH(sp, h <= 24 ? 0 : h * 0.7);
+    if (spacerH(sp) <= 0) sp.remove();
+  }
+
+  // finalize 回收（app.js）：垫片是流式期间的临时物，收尾必须退场。
+  // 移除会缩 max → 浏览器钳制 scrollTop 可能拽人：先记 top，移除后钳回 min(top, max) 并登记。
+  function reclaimSpacer() {
+    const sp = getSpacer(false);
+    if (!sp) return;
+    const box = $('#messages');
+    const top = box.scrollTop;
+    sp.remove();
+    const max = box.scrollHeight - box.clientHeight;
+    if (top > max) { box.scrollTop = max; noteProgScroll(box.scrollTop); }
+  }
+
   // 显式恢复跟随权（2026-12）：用户点「↓ 回到底部」这类**主动手势**专用 ——
   // maybeScroll(true) 现在尊重阅读意图（见上），主动回底必须先经这里把 st.follow 置回，
   // 否则「点了回到底部却只到一次底、下一帧又不跟」或「根本不动」。
+  // 回底 = 用户授权离开锚点：清锚，垫片交给 maintainSpacer 逐帧缩零。
   function resumeFollow() {
     const st = streaming();
-    if (st) st.follow = true;
+    if (st) { st.follow = true; st.anchorMid = ''; }
     maybeScroll(true);
+  }
+
+  // 锚定维持（2026-12 用户截图「还是不会到顶」）：anchorToRound 只在发送那一拍跑一次，
+  // 而那一刻回答还是空的 —— scrollTop 被浏览器钳制在当时的 max（提问只能升到半屏）；
+  // 内容随后在下方长出来、路变宽了，却没人再把提问补推到顶，观感就是「没锚」。
+  // 修法：流式每帧（advanceStream，isActive 才调）把提问钉在 64px 线上 —— 只向下补
+  // （gap>0 才写，绝不把用户往上拽），指数趋近与 followBottom 同一手感；钳到 max 天然
+  // 处理「路还不够宽」的帧。交权与 follow 同一套纪律：任何真手势（app.js bind 里统一
+  // 置 follow=false）或 resumeFollow（置 true）都让这里退位；缓动动画进行中也交权。
+  // 收尾即停（流没了自然不再调）——「收尾不拽」契约不受影响。
+  // ⚠ 不与缓动互斥（2026-12 二修）：发送缓动与补推是**接力**不是竞争 —— 缓动被钳制停在
+  // 半屏时，补推同帧接着往 64px 线趋近（缓动下一帧从 from+dist*ease 继续，两路同向不拉扯）；
+  // 若互斥，提问会在钳制位干等缓动 320ms 跑完才动，观感就是「卡一下」。
+  function maintainAnchor() {
+    const st = streaming();
+    if (!st || !st.anchorMid || st.follow !== false) return;
+    const box = $('#messages');
+    const node = doc && doc.querySelector(`#messages [data-mid="${st.anchorMid}"]`);
+    if (!node) return;
+    const want = node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 64;
+    const max = box.scrollHeight - box.clientHeight;
+    const target = Math.min(want, max);
+    const gap = target - box.scrollTop;
+    if (gap <= 1) return; // 已钉住 / 路还没长够 / 用户在更下方 —— 都不动
+    box.scrollTop = gap <= 24 ? target : Math.round(box.scrollTop + gap * 0.3);
+    noteProgScroll(box.scrollTop);
   }
 
   return {
     configure,
     isAnimating, cancelScrollAnim, smoothScrollTo, smoothScrollToNode,
-    isPinned, followBottom, maybeScroll, resumeFollow, noteProgScroll,
+    isPinned, followBottom, maybeScroll, resumeFollow, maintainAnchor,
+    reserveAnchorRoom, maintainSpacer, reclaimSpacer, noteProgScroll,
   };
 });

@@ -1575,6 +1575,10 @@ Object.assign(globalThis, {
   followBottom: ScrollMap.followBottom,
   maybeScroll: ScrollMap.maybeScroll,
   resumeFollow: ScrollMap.resumeFollow,
+  maintainAnchor: ScrollMap.maintainAnchor,
+  reserveAnchorRoom: ScrollMap.reserveAnchorRoom,
+  maintainSpacer: ScrollMap.maintainSpacer,
+  reclaimSpacer: ScrollMap.reclaimSpacer,
 });
 ScrollMap.configure({
   document: typeof document !== 'undefined' ? document : null, // 陷阱 95
@@ -2636,11 +2640,17 @@ async function send() {
 
   renderSidebar();
   renderMessages(true); // 发送不跳底（阅读优先三修）：先保位，下一句把本轮提问钉到视口上部
-  anchorToRound(userMsg.id); // 用户拍板「输出时界面留在对话的开始」：锚在**我这句话**上，答案在下方生长
-  scheduleSave(sess); // 新建/续写都只动这一条：save-one 对不存在的 id 会追加行（store.upsertSession），不必整库
 
   // model 显式带上闸门算过的那一个（同一把尺：闸门 / 截断 / 请求 / 记账都用 useModel）
   beginStream(sess, aiMsg.id, undefined, Object.assign(routeOpts(pick), { model: useModel }));
+  // ⚠ 必须在 beginStream **之后**（2026-12 四修，用户三报「还是不会到顶」的真根因）：
+  //   锚挂在流上（st.anchorMid）、垫片也读 streaming() —— beginStream 之前 state.streaming
+  //   是 null，anchorToRound 的挂锚/垫垫片全部静默空转，前两轮修复在真机上全是死接线
+  //   （模块测试全绿但没人测发送顺序，教训见 test-send-anchor.js 的接线级断言）。
+  //   beginStream 里 addStream 同步入册，getter 立刻取得到；且上下文提示条也已插好，
+  //   锚测量把它算进去，靶更准。
+  anchorToRound(userMsg.id); // 用户拍板「输出时界面留在对话的开始」：锚在**我这句话**上，答案在下方生长
+  scheduleSave(sess); // 新建/续写都只动这一条：save-one 对不存在的 id 会追加行（store.upsertSession），不必整库
 }
 
 /* 发送后的锚定（2026-12 阅读优先三修，用户拍板「输出时界面留在对话的开始，不用每次输出完还要
@@ -2648,6 +2658,14 @@ async function send() {
    走 smoothScrollToNode 的迭代钉靶（cv 占位高会漂靶，见 scroll-map.js 头注）——不许自己写
    scrollTop = scrollHeight 那套（假底 = 白屏根因）。找不到节点（畸形数据）就保持原位，不猜。 */
 function anchorToRound(userMsgId) {
+  // 锚定维持（2026-12「还是不会到顶」）：发送那一拍回答还是空的，scrollTop 被钳在当时的
+  // max —— 缓动最多把提问带到半屏。把锚挂到流上，advanceStream 每帧 maintainAnchor
+  // 随内容生长把提问补钉到 64px 线（只向下补；任何真手势交权即停，见 scroll-map.js）。
+  const st = state.streaming;
+  if (st) st.anchorMid = userMsgId;
+  // 二修（再截图「还是不会到顶」）：补推治不了「物理没路」—— 提问下方不足一屏时 max < want。
+  // 先垫底部垫片预留余量，缓动那一拍就有路直达 64px 线，不用等内容长够（见 scroll-map.js）。
+  reserveAnchorRoom();
   const node = document.querySelector(`#messages [data-mid="${userMsgId}"]`);
   if (node) smoothScrollToNode(node);
 }
@@ -2957,7 +2975,7 @@ function finalizeStream(payload, isError) {
   const st = state.streamsById.get(payload.requestId);
   if (!st) return;
   const wasActive = st.sessionId === activeSessionId();
-  if (wasActive) clearToolConfirmUI(); // 流一旦结束（含异常），确认态必须释放
+  if (wasActive) { clearToolConfirmUI(); reclaimSpacer(); } // 流一旦结束（含异常），确认态必须释放；余量垫片同刻回收（clamp 防拽）
   clearToolRunUI(); // 执行进度条同理：流结束（含异常/停止）就不该再挂着
   const sess = state.sessions.find((x) => x.id === st.sessionId);
   const msg = sess && sess.messages.find((m) => m.id === st.messageId);
@@ -3414,6 +3432,8 @@ function advanceStream(st, ts, isActive) {
     }
     if (isActive) {
       updateStreamingNode(st);
+      maintainSpacer(); // 垫片：锚活着总高恒定（长缩缩补）；锚退位后逐帧缩零退场
+      maintainAnchor(); // 锚定维持：把本轮提问补钉到顶（follow=false 且有锚才动）
       maybeScroll(false); // 流式跟随：指数趋近底部，不走缓动动画
       /* 渲染侧饥饿（2026-09-24）：**有积压、但已经 ≥2s 一个字都没吐出去** —— 这就是「数据在到、
          画面没跟上」的形状（rAF 被限流/停帧；光标是 CSS 动画，照旧在闪，所以它最容易被误读成
@@ -4383,20 +4403,23 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
     requestAnimationFrame(drainProgScroll);
   })();
   // 用户主动滚轮/触摸 = 打断缓动动画；向上滚 = 交出跟随权；向下滚且已贴底 = 重夺（真手势才配重夺）
+  // 交权统一走 yieldFollow：follow=false **和锚定维持退位**是同一件事的两半 ——
+  // 只置 follow 不清 anchorMid 的话，用户向下阅读会被 maintainAnchor 每帧拽回提问处。
+  const yieldFollow = () => { const st = state.streaming; if (st) { st.follow = false; st.anchorMid = ''; } };
   $('#messages').addEventListener('wheel', (e) => {
     cancelScrollAnim();
     if (!state.streaming) return;
-    if (e.deltaY < 0) state.streaming.follow = false;
+    if (e.deltaY < 0) yieldFollow();
     else if (e.deltaY > 0 && isPinned()) state.streaming.follow = true;
   }, { passive: true });
   $('#messages').addEventListener('touchstart', () => {
     cancelScrollAnim();
-    if (state.streaming) state.streaming.follow = false;
+    yieldFollow();
   }, { passive: true });
   // 拖滚动条/点滚动槽 = 阅读手势：先交出（scroll 事件不再重夺，拖回底部想恢复跟随走 wheel 向下或「回到底部」）
   $('#messages').addEventListener('pointerdown', () => {
     cancelScrollAnim();
-    if (state.streaming) state.streaming.follow = false;
+    yieldFollow();
   });
   /* 滚动条淡出（2026-12 细线式重设计的第②态）：滚轮/触摸阅读时 body.is-scrolling → thumb 更淡。
      只认 wheel/touchmove 这两个**用户手势**，不挂 scroll 事件 —— 流式自动滚底每帧都派发 scroll，
@@ -4419,7 +4442,7 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
     if (!state.streaming) return;
     const inMsgs = $('#messages').contains(document.activeElement) || document.activeElement === document.body;
     if (!inMsgs) return;
-    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') state.streaming.follow = false;
+    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') yieldFollow();
   });
   $('#scroll-bottom').addEventListener('click', () => resumeFollow()); // 主动回底 = 显式恢复跟随权（maybeScroll(true) 现在尊重阅读意图，见 scroll-map.js）
 
@@ -4484,12 +4507,15 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
     if (thumb) openImageViewer(thumb);
   });
 
-  // 消息容器底部避让 = 输入框实际高度 + 24，末行永不被压住。
+  // 消息容器底部避让 = 输入框实际高度 + 8，末行永不被压住。
   // 2026-12 二修：只量**流内几何**（offsetHeight 会把悬浮的工具进度条/回到底部排除在外吗？
   // 不会 —— absolute 子元素本就不进 offsetHeight；但确认条/警告条/附件行是流内的，必须进）。
+  // 2026-12 四修（用户「输出框和输出内容有很大缝隙空白」，gap9/10 探针逐段归因）：余量 24→8。
+  // 落底时可见空白 = 本余量 + .msg-ai 轮间呼吸 28px（margin 不计入 rect，旧探针看不见它），
+  // 24+28=52px 读起来像断开；8+28=36px 与轮间节奏同档。避让语义不变：末行仍在输入条上方 8px。
   // 挂到 globalThis：tool-confirm.js 挂确认条后要当场对账一次（不等 ResizeObserver 下一帧）。
   const fitMessagesPadding = () => {
-    $('#messages').style.paddingBottom = $('#composer').offsetHeight + 24 + 'px';
+    $('#messages').style.paddingBottom = $('#composer').offsetHeight + 8 + 'px';
   };
   globalThis.fitMessagesPadding = fitMessagesPadding;
   new ResizeObserver(fitMessagesPadding).observe($('#composer'));

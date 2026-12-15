@@ -64,10 +64,18 @@ function el(tag) {
     addEventListener(type, fn) { (node._handlers[type] = node._handlers[type] || []).push(fn); },
     fire(type, ev) { (node._handlers[type] || []).forEach((fn) => fn.call(node, ev || {})); },
     getBoundingClientRect() { return { top: node._rectTop }; },
+    // scrollHeight 可写成定值（老测试用）；没写时 = 自然高 _baseH + 垫片高（[9]+ 组用：
+    // 垫片必须真的撑高 max，否则「预留余量」测的是假绿）。
+    get scrollHeight() {
+      if (node._sh !== undefined) return node._sh;
+      const sp = node.children.find((c) => c._attrs.id === 'anchor-spacer');
+      return (node._baseH || 0) + (sp ? parseFloat(sp.style.height) || 0 : 0);
+    },
+    set scrollHeight(v) { node._sh = v; },
     querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
     querySelectorAll(sel) {
       const out = [];
-      const walk = (n) => { for (const c of n.children) { if (match(c, sel)) out.push(c); walk(c); } };
+      const walk = (n) => { for (const c of n.children) { if (matchSel(c, sel)) out.push(c); walk(c); } };
       walk(node);
       return out;
     },
@@ -82,13 +90,31 @@ function match(n, sel) {
   if (sel.startsWith('#')) return n._attrs.id === sel.slice(1);
   return n.tagName === sel;
 }
+// 复合选择器（[8] 锚定维持的 `#messages [data-mid="…"]`）：祖先链 + 末段，够桩用即可。
+// 带值的属性段按**精确值**匹配（'ghost' 找不到就是找不到，不许「有 data-mid 就算命中」假绿）。
+function matchSel(n, sel) {
+  const parts = sel.trim().split(/\s+/);
+  if (!match(n, parts[parts.length - 1])) return false;
+  const am = parts[parts.length - 1].match(/^\[data-mid="(.+)"\]$/);
+  if (am && n.dataset.mid !== am[1]) return false;
+  let cur = n.parentNode;
+  for (let i = parts.length - 2; i >= 0; i--) {
+    while (cur && !match(cur, parts[i])) cur = cur.parentNode;
+    if (!cur) return false;
+    cur = cur.parentNode;
+  }
+  return true;
+}
 function makeDom() {
   const messages = el('div'); messages.setAttribute('id', 'messages');
   const scrollBottom = el('button'); scrollBottom.setAttribute('id', 'scroll-bottom');
   const byId = { messages, 'scroll-bottom': scrollBottom };
   const doc = {
     createElement: (t) => el(t),
-    querySelector(sel) { return byId[sel.slice(1)] || messages.querySelectorAll(sel)[0] || null; },
+    querySelector(sel) {
+      if (sel.indexOf(' ') < 0 && byId[sel.slice(1)]) return byId[sel.slice(1)];
+      return messages.querySelectorAll(sel)[0] || null;
+    },
   };
   return { doc, messages, scrollBottom, byId };
 }
@@ -350,6 +376,198 @@ console.log('\n[7] smoothScrollToNode 两段式（cv 容器化防漂靶）');
   clock2.setNow(0);
   for (let i = 0; i < 30 && clock2.pending(); i++) clock2.flush(i * 40);
   check('近跳终点与旧版一致（236）', m2.scrollTop === 236, m2.scrollTop);
+}
+
+/* ---------------- [8] 锚定维持 maintainAnchor（2026-12 用户截图「还是不会到顶」） ----------------
+   病根：anchorToRound 只在发送那一拍跑，那一刻回答是空的 —— scrollTop 钳制在当时的 max，
+   提问只能升到半屏；内容长出来后没人补推。新契约：流式每帧把提问钉到 64px 线，
+   只向下补（绝不把用户往上拽）、指数趋近、钳到 max；follow!==false / 无锚 / 无流都不动；
+   与发送缓动**接力不互斥**（二修：互斥会让提问在钳制位干等 320ms）。 */
+console.log('\n[8] maintainAnchor 锚定维持');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  const stream = { follow: false, anchorMid: 'u1' };
+  const st = { sess: null, stream };
+  wire(dom, clock, st);
+  const m = dom.messages;
+  m.scrollHeight = 1000; m.clientHeight = 400; m.scrollTop = 0; m._rectTop = 0;
+  // 提问节点：文档位置 500（rect 随 scrollTop 反向移动，同 [4] 的动态桩纪律）
+  const node = el('div'); node.dataset.mid = 'u1';
+  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop });
+  m.appendChild(node);
+  // 8a. 路已够宽（max 600 ≥ want 436）：指数趋近 436*0.3=131
+  SM.maintainAnchor();
+  check('内容长出余量后把提问往 64px 线补推（0→131，趋近 30%）', m.scrollTop === 131, m.scrollTop);
+  check('…不排任何 rAF（每帧直写，钉死事故不许换个函数复发）', clock.pending() === 0 && SM.isAnimating() === false);
+  // 8b. 连续推进收敛到 want=436（500-64），24px 内吸附
+  for (let i = 0; i < 40; i++) SM.maintainAnchor();
+  check('逐帧收敛钉在提问-64（436）', m.scrollTop === 436, m.scrollTop);
+  const n0 = m.scrollTop;
+  SM.maintainAnchor();
+  check('钉住后一像素不动（gap≤1 早退）', m.scrollTop === n0);
+  // 8c. 路还不够宽：钳到 max，等下一帧内容再长
+  m.scrollTop = 0; m.scrollHeight = 500; // max=100 < want 436
+  SM.maintainAnchor();
+  check('滚动余量不足时钳到 max（100），不滚出内容', m.scrollTop === 30, m.scrollTop); // min(436,100)=100, 100*0.3=30
+  for (let i = 0; i < 40; i++) SM.maintainAnchor();
+  check('…收敛停在 max（100），内容再长再继续补', m.scrollTop === 100, m.scrollTop);
+  // 8d. 用户在更下方（gap<0）：绝不往上拽
+  m.scrollHeight = 1000; m.scrollTop = 550; // want 436 < 550
+  SM.maintainAnchor();
+  check('用户在锚点下方时不动（只向下补，不往上拽）', m.scrollTop === 550);
+  // 8e. 交权/显式跟随/动画中/无流/无锚：全部退位
+  m.scrollTop = 0;
+  stream.follow = true; // resumeFollow / wheel 向下贴底
+  SM.maintainAnchor();
+  check('follow=true（显式跟随）→ 锚定退位', m.scrollTop === 0);
+  stream.follow = false; stream.anchorMid = ''; // yieldFollow：真手势交权同时清锚
+  SM.maintainAnchor();
+  check('anchorMid 已清（真手势交权）→ 不动', m.scrollTop === 0);
+  stream.anchorMid = 'u1';
+  SM.smoothScrollTo(300, 320); // 开一个缓动动画（target 300 < want 436，两路同向）
+  SM.maintainAnchor();
+  check('缓动进行中补推接力不互斥（0→131，同向不拉扯）', m.scrollTop === 131, m.scrollTop);
+  SM.cancelScrollAnim();
+  st.stream = null;
+  m.scrollTop = 0;
+  SM.maintainAnchor();
+  check('无流（收尾后）不抛不动 —— 「收尾不拽」契约不变', m.scrollTop === 0);
+  // 8f. 锚节点找不到（畸形数据/换会话）：不抛不动，不猜
+  st.stream = stream; stream.anchorMid = 'ghost';
+  SM.maintainAnchor();
+  check('锚节点不在 DOM 时静默跳过（不猜位置）', m.scrollTop === 0);
+  // 8g. 程序性落点登记（否则补推会被 scroll 对账当成外因）
+  const noted = [];
+  SM.configure({ onProgScroll: (top) => noted.push(top) });
+  stream.anchorMid = 'u1'; m.scrollTop = 0;
+  SM.maintainAnchor();
+  check('每次补推都登记程序性落点（131）', noted.length === 1 && noted[0] === 131, noted);
+}
+
+/* ---------------- [9] 滚动余量垫片 reserveAnchorRoom（2026-12 二修「还是不会到顶」） ----------------
+   病根：补推治不了「物理没路」—— 提问下方不足一屏时 max < want，钳制下永远到不了顶。
+   契约：发送锚定即垫空白预留余量（总高 = want + clientHeight），缓动那一拍就有路；
+   路已够宽不垫；无锚/无节点不垫。 */
+console.log('\n[9] reserveAnchorRoom 预留余量');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  const stream = { follow: false, anchorMid: 'u1' };
+  const st = { sess: null, stream };
+  wire(dom, clock, st);
+  const m = dom.messages;
+  m._baseH = 600; m.clientHeight = 400; m.scrollTop = 0; m._rectTop = 0;
+  const node = el('div'); node.dataset.mid = 'u1';
+  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop });
+  m.appendChild(node);
+  // want=436，自然总高 600 → 缺 236
+  SM.reserveAnchorRoom();
+  const sp = dom.doc.querySelector('#anchor-spacer');
+  check('缺路时垫空白（600→836 = want436+client400）', !!sp && sp.style.height === '236px', sp && sp.style.height);
+  check('垫片挂在 #messages 末尾（不插进消息中间）', m.lastChild === sp);
+  check('垫完 max=436 ≥ want —— 缓动那一拍就有路', m.scrollHeight - m.clientHeight === 436, m.scrollHeight);
+  // 垫完立刻补推：不再被钳在半屏
+  SM.maintainAnchor();
+  check('有余量后补推直达趋近（0→131，不再钳旧 max=200 半屏路）', m.scrollTop === 131, m.scrollTop);
+  for (let i = 0; i < 40; i++) SM.maintainAnchor();
+  check('…收敛钉在 64px 线（436）—— 发送即置顶的承诺', m.scrollTop === 436, m.scrollTop);
+  // 路已够宽：不垫
+  const dom2 = makeDom(); const clock2 = makeRaf();
+  wire(dom2, clock2, st);
+  const m2 = dom2.messages;
+  m2._baseH = 2000; m2.clientHeight = 400; m2.scrollTop = 0; m2._rectTop = 0;
+  const n2 = el('div'); n2.dataset.mid = 'u1';
+  n2.getBoundingClientRect = () => ({ top: 500 - m2.scrollTop });
+  m2.appendChild(n2);
+  SM.reserveAnchorRoom();
+  check('路已够宽（max1600 ≥ want436）不垫', dom2.doc.querySelector('#anchor-spacer') === null);
+  // 无锚 / 无节点：不垫不抛
+  stream.anchorMid = '';
+  SM.reserveAnchorRoom();
+  check('无锚不垫', dom2.doc.querySelector('#anchor-spacer') === null);
+  stream.anchorMid = 'ghost';
+  SM.reserveAnchorRoom();
+  check('锚节点不在 DOM 不垫不抛', dom2.doc.querySelector('#anchor-spacer') === null);
+}
+
+/* ---------------- [10] maintainSpacer 每帧对账 ----------------
+   锚活着：内容长了垫片同量缩（总高恒定不跳屏）、内容缩了补回（承诺不破）、只增不减；
+   锚退位：逐帧指数缩零（≤24 吸附）缩完移除；无垫片 O(1) 早退。 */
+console.log('\n[10] maintainSpacer 每帧对账');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  const stream = { follow: false, anchorMid: 'u1' };
+  const st = { sess: null, stream };
+  wire(dom, clock, st);
+  const m = dom.messages;
+  m._baseH = 600; m.clientHeight = 400; m.scrollTop = 0; m._rectTop = 0;
+  const node = el('div'); node.dataset.mid = 'u1';
+  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop });
+  m.appendChild(node);
+  SM.reserveAnchorRoom(); // sp=236, total=836
+  const sp = dom.doc.querySelector('#anchor-spacer');
+  // 内容长 100：垫片同量缩，总高恒定
+  m._baseH = 700;
+  SM.maintainSpacer();
+  check('内容长 100 垫片缩 100（236→136，总高恒定不跳屏）', sp.style.height === '136px', sp.style.height);
+  check('…总高仍 836（max 不缩 ⇒ 不钳制拽人）', m.scrollHeight === 836, m.scrollHeight);
+  // 内容缩 50（思考折叠等）：补回，承诺不破
+  m._baseH = 650;
+  SM.maintainSpacer();
+  check('内容缩 50 垫片补回（136→186）', sp.style.height === '186px', sp.style.height);
+  // 锚退位（真手势交权清锚）：逐帧缩零
+  stream.anchorMid = '';
+  SM.maintainSpacer();
+  check('锚退位后垫片指数缩（186→130，×0.7 四舍五入）', sp.style.height === '130px', sp.style.height);
+  for (let i = 0; i < 20; i++) SM.maintainSpacer();
+  check('缩零即移除（空白不该留在收尾后的会话里）', dom.doc.querySelector('#anchor-spacer') === null);
+  check('移除后总高回到自然高（650）', m.scrollHeight === 650, m.scrollHeight);
+  SM.maintainSpacer();
+  check('无垫片时 O(1) 早退不抛', true);
+  // follow=true（显式回底）也算退位：垫片缩
+  stream.anchorMid = 'u1'; stream.follow = true;
+  SM.reserveAnchorRoom(); // follow=true 时 reserve 仍垫？reserve 只看 anchorMid —— 垫了就该缩
+  const sp2 = dom.doc.querySelector('#anchor-spacer');
+  const h0 = parseFloat(sp2.style.height);
+  SM.maintainSpacer();
+  check('follow=true 时垫片退位缩零（回底=授权离开锚点）', parseFloat(sp2.style.height) < h0 || sp2.parentNode === null);
+}
+
+/* ---------------- [11] reclaimSpacer 收尾回收 ----------------
+   finalize 回收垫片；移除缩 max 时钳回 min(top,max) 并登记（防拽）；不碰阅读位。 */
+console.log('\n[11] reclaimSpacer 收尾回收');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  const stream = { follow: false, anchorMid: 'u1' };
+  const st = { sess: null, stream };
+  wire(dom, clock, st);
+  const m = dom.messages;
+  m._baseH = 600; m.clientHeight = 400; m.scrollTop = 436; m._rectTop = 0;
+  const node = el('div'); node.dataset.mid = 'u1';
+  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop });
+  m.appendChild(node);
+  SM.reserveAnchorRoom(); // sp=236, total=836, max=436
+  const noted = [];
+  SM.configure({ onProgScroll: (top) => noted.push(top) });
+  // 用户正钉在锚点（top=436=max）：回收后 max=200，钳回 200 并登记
+  SM.reclaimSpacer();
+  check('收尾垫片移除', dom.doc.querySelector('#anchor-spacer') === null);
+  check('移除缩 max 时钳回 min(top,max)（436→200，不滚出内容）', m.scrollTop === 200, m.scrollTop);
+  check('钳制落点登记（不被 scroll 对账当外因）', noted.length === 1 && noted[0] === 200, noted);
+  // 用户在自然 max 内阅读：回收不碰 scrollTop
+  const dom2 = makeDom(); const clock2 = makeRaf();
+  wire(dom2, clock2, st);
+  const m2 = dom2.messages;
+  m2._baseH = 2000; m2.clientHeight = 400; m2.scrollTop = 1000; m2._rectTop = 0;
+  const n2 = el('div'); n2.dataset.mid = 'u1';
+  n2.getBoundingClientRect = () => ({ top: 500 - m2.scrollTop });
+  m2.appendChild(n2);
+  // 手工塞垫片模拟「流式期间垫过、收尾时用户已滚回自然区」
+  const sp2 = dom2.doc.createElement('div'); sp2.setAttribute('id', 'anchor-spacer'); sp2.style.height = '300px';
+  m2.appendChild(sp2);
+  SM.reclaimSpacer();
+  check('阅读位在自然 max 内时回收不拽（1000 不动）', m2.scrollTop === 1000, m2.scrollTop);
+  SM.reclaimSpacer();
+  check('无垫片回收不抛', true);
 }
 
 console.log('\nSCROLL-MAP-TEST pass=' + pass + ' fail=' + fail);
