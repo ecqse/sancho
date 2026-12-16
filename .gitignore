@@ -54,7 +54,19 @@ docs/business-model-analysis.md
 /CHANGELOG-batches.md
 /docs/
 
-# 探针归档批次：历史临时产物统一挪进 _scratch/（root/ = 原仓库根那批，test/ = 原 test/ 那批）。
+# 探针归档批次：历史临时产物统一挪进 _scratch/
+
+# 个人文件防线（2026-12 公开后加）：误存进仓库目录的私人文档/压缩包也不进 git。
+# 仓库现有跟踪文件不含这些扩展名（212 文件全清单核过），纯预防、零副作用。
+*.docx
+*.xlsx
+*.pptx
+*.pdf
+*.zip
+*.7z
+# 私人物品抽屉：个人文件只往这两个目录放，整目录忽略。
+personal/
+private/（root/ = 原仓库根那批，test/ = 原 test/ 那批）。
 # 只挪不删（观察期后可清）；留在原位的五个是有主文件，勿挪：
 #   _deletion-log.js + _deletion-log.jsonl + _pre_hash.json（哈希链三件套，路径写死在脚本里）
 #   _old_table_repair.js（回滚参考）、test/_sim26.js（smooth-pace.js:61 注释引用）
