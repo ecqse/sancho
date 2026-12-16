@@ -24,7 +24,7 @@ for (const stream of [process.stdout, process.stderr]) {
 
 // 宿主环境可能残留 ELECTRON_RUN_AS_NODE=1（会让 electron 以纯 Node 模式运行、app 为 undefined），启动即自检
 if (!process.versions.electron) {
-  console.error('MiniChat 必须以 Electron 启动：请在项目目录运行 npm start（若终端设置了 ELECTRON_RUN_AS_NODE，请先清除）');
+  console.error('Sancho 必须以 Electron 启动：请在项目目录运行 npm start（若终端设置了 ELECTRON_RUN_AS_NODE，请先清除）');
   process.exit(1);
 }
 
@@ -85,17 +85,10 @@ function electronProcCount() {
 // 于是同一个人的同一份 store.json / blobs 被拆成两个库。
 // 这里在**没人显式指定 --user-data-dir 时一律钉住 %APPDATA%\sancho**（开发期也钉，不分 isPackaged）。
 //   · e2e（--user-data-dir=test\userdata-e2e）必须保留那个 profile，绝不能被这里覆盖回真实库。
-//   · 老库在历史目录 mini-chat 里 → 由 userdata-migrate 做**一次性原子改名搬迁**（四修，2026-12-15）：
-//     残留空壳识别挪走备份 → renameSync → 验指纹，任何失败退回老目录下次再试。
-//     三次翻车案底与全部规则写在 userdata-migrate.js 头部；分支由 test-userdata-migrate.js 用
-//     真文件+真 SQLite 实测（三修就是没测「有残留」翻的车）。
+// 历史注记：曾有过 mini-chat → sancho 的一次性搬迁（userdata-migrate），公开前已完成使命删除 ——
+// 不存在需要搬迁的老用户。教训留在 test-userdata-pin.js：绝不复制迁移（两个活库），钉死不分叉。
 if (!process.argv.some((a) => a.startsWith('--user-data-dir'))) {
-  const { resolveUserData } = require('./userdata-migrate');
-  app.setPath('userData', resolveUserData({
-    appData: app.getPath('appData'),
-    log: (m) => console.log(m),
-    warn: (m) => console.warn(m),
-  }));
+  app.setPath('userData', path.join(app.getPath('appData'), 'sancho'));
 }
 
 const { Readable } = require('stream');
