@@ -1,6 +1,7 @@
 // tools.js — 内置工具定义与路径校验
-// 所有文件操作约束在「工作目录 + 资料目录」两个根内（批次 36），越界直接拒绝
-// run_command 的命令行只认工作目录（cwd 与重定向落点都不看资料目录，见 rootsOf）
+// 所有文件操作约束在「工作目录 + 文档目录」两个根内，越界直接拒绝
+// （第二根 批次 36 曾是「资料目录」，2026-12 取消 —— 与文档目录能力完全重叠）
+// run_command 的命令行只认工作目录（cwd 与重定向落点都不看文档目录，见 rootsOf）
 
 const path = require('path');
 const fs = require('fs');
@@ -38,7 +39,7 @@ const TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' },
+          path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' },
           start_line: { type: 'number', description: '起始行号（1 开始，默认 1）。配合返回的 next_start_line 翻页读完大文件' },
           max_lines: { type: 'number', description: '本页最多读取的行数（默认 400，上限 2000）' }
         },
@@ -54,7 +55,7 @@ const TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: '目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' }
+          path: { type: 'string', description: '目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' }
         },
         required: ['path']
       }
@@ -69,7 +70,7 @@ const TOOLS = [
         type: 'object',
         properties: {
           pattern: { type: 'string', description: '要搜索的文本（按字面量匹配，非正则）' },
-          path: { type: 'string', description: '文件或目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' }
+          path: { type: 'string', description: '文件或目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' }
         },
         required: ['pattern', 'path']
       }
@@ -83,7 +84,7 @@ const TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' },
+          path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' },
           content: { type: 'string', description: '文件内容' }
         },
         required: ['path', 'content']
@@ -98,7 +99,7 @@ const TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' },
+          path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' },
           old_string: { type: 'string', description: '要替换的文本' },
           new_string: { type: 'string', description: '新文本' }
         },
@@ -186,7 +187,7 @@ const TOOLS = [
   }
 ];
 
-// 路径校验：确保解析后的路径落在**可访问的根**内（批次 36 起有两个根：工作目录 + 资料目录）
+// 路径校验：确保解析后的路径落在**可访问的根**内（有两个根：工作目录 + 文档目录）
 //
 // 两层校验：
 //   ① 字符串层：path.resolve + 前缀比较（挡住 ../../ 与绝对路径这类纯文本越界，不碰磁盘）
@@ -221,9 +222,9 @@ function isInside(p, ws) {
   return p === ws || p.startsWith(ws + path.sep);
 }
 
-/* 允许工具碰的根（批次 36「资料目录」）：工作目录 + 资料目录，**顺序即优先级**（相对路径落在第一个根里）。
-   为什么资料目录是一个独立字段，而不是「第二个 workspace」：run_command 的当前目录只认 workspace
-   （cwd 那一处），两者一合并，`npm test` 就会在讲义目录里跑起来 —— 命令的落点与文件工具的落点不是一件事。
+/* 允许工具碰的根：工作目录 + 文档目录，**顺序即优先级**（相对路径落在第一个根里）。
+   为什么文档目录是一个独立字段，而不是「第二个 workspace」：run_command 的当前目录只认 workspace
+   （cwd 那一处），两者一合并，`npm test` 就会在文档目录里跑起来 —— 命令的落点与文件工具的落点不是一件事。
    空数组 = 两个都没设（调用方据此说「未设置工作目录」，与升级前同一句话）。 */
 /* 文件附件登记簿（2026-12「📎 传文件」）：会话级、只存绝对路径字符串。
    来源只有一条：dialog:pick-file（用户亲手在系统对话框里点的那一下 = 许可）。
@@ -247,13 +248,13 @@ function attachedFileResolve(p, opts) {
   return hit ? { ok: true, resolved, root: path.dirname(resolved) } : null;
 }
 
-function rootsOf(workspace, materialsDir, docDir) {
+function rootsOf(workspace, docDir) {
   const out = [];
-  // 第三根：文档目录（方案 B）。第 3 参可选 —— 旧调用点不传时行为逐字不变。
-  for (const r of [workspace, materialsDir, docDir]) {
+  // 第二根：文档目录。第 2 参可选 —— 旧调用点不传时行为逐字不变。
+  for (const r of [workspace, docDir]) {
     // 两边都**裁空白**再收：设置页保存时已经 trim 过，但盘上的旧值 / 手改过的 store.json 可能带着
     // 空格，而 `path.resolve('C:\\ws ')` 与用户心里的那个目录不是同一个 —— 那样的症状是
-    // 「资料目录明明设了，工具却说越界」，看起来像这个功能坏了。
+    // 「目录明明设了，工具却说越界」，看起来像这个功能坏了。
     if (typeof r === 'string' && r.trim()) out.push(r.trim());
   }
   return out;
@@ -458,7 +459,7 @@ function rememberScript(sess, args) {
 }
 
 /* 单个根的完整校验（就是上面那两层）。返回里多带一个 root = 命中哪个根：
-   **search_text 需要它** —— 命中的文件可能落在资料目录里，拿工作目录去算 path.relative
+   **search_text 需要它** —— 命中的文件可能落在文档目录里，拿工作目录去算 path.relative
    会得到一串 `..\..\`，模型据此拼不出能用的路径（那是「报了个位置、但位置没用」的静默劣化）。
    label 只用于错误文案：单根时必须逐字保持「工作目录」那句老话 ——
    tools/tool-audit.js 的 RE_BLOCKED、readable-audit 的分档、以及历史上落盘的工具结果都按它读。 */
@@ -482,8 +483,8 @@ function checkInsideRoot(root, relativePath, label) {
 
 /* 单根校验（工作目录）——**签名与文案一个字未改**，因为还有一批老调用点在按它读：
    run_command 的重定向落点（tools.js 内）、tools/tool-audit.js 与 tools/readable-audit.js 的重放/分档、
-   以及 store.json 里已经落盘的那些工具结果。资料目录**不参与**「命令的输出落到哪儿算越界」这一判：
-   命令比文件工具宽（能读、能改、能发出去），落到资料目录同样值得多问一句。 */
+   以及 store.json 里已经落盘的那些工具结果。文档目录**不参与**「命令的输出落到哪儿算越界」这一判：
+   命令比文件工具宽（能读、能改、能发出去），落到文档目录同样值得多问一句。 */
 function validatePath(workspace, relativePath) {
   if (!workspace) {
     return { ok: false, error: '未设置工作目录' };
@@ -493,7 +494,7 @@ function validatePath(workspace, relativePath) {
 
 /* 多根校验：文件工具用（read_file / list_dir / search_text / write_file / edit_file）。
    相对路径按**第一个根（工作目录）**解析 —— 工具表里那句「相对路径按工作目录解析」就是这一行；
-   要用资料目录就给绝对路径（path.resolve 遇到绝对路径直接返回它本身）。
+   要用文档目录就给绝对路径（path.resolve 遇到绝对路径直接返回它本身）。
    全落空时的文案把根**摊出来**：模型只有知道能写到哪儿，才会去纠正自己那条路径；
    否则它只会换个写法重试同一个越界位置（「拒绝要说清三件事」，见 permissions.js 的 denyReason）。 */
 function validatePathIn(roots, relativePath) {
@@ -1021,8 +1022,18 @@ function placeholderGate(text) {
    所有 return 路径（含各闸门的拒绝）都经过它，单条结果超阈值就整份落盘、只回预览+引用。
    拒绝文案都很短，天然不会触发外置；真触发了也无害（read_file 读回即可）。
    学习会话同样外置：spill 读回走 read_file 的专用分支（白名单哈希，不碰讲义根）。 */
-async function executeTool(name, args, workspace, materialsDir, opts) {
-  const result = await executeToolInner(name, args, workspace, materialsDir, opts);
+/* 第 4 参曾经是「资料目录」字符串（批次 36 → 2026-12 取消），现在只收 opts 对象。
+   传字符串 = 旧调用点没跟着改：症状是 opts **悄悄失效**（docDir / readOnly / 各种豁免全丢），
+   在单测里看着像「某个功能坏了」、在真机上就是权限判据悄悄变了。显式抛，不静默降级。 */
+function assertOptsArg(opts) {
+  if (typeof opts === 'string') {
+    throw new Error('executeTool 第 4 参是 opts 对象（旧的「资料目录」位置参数 2026-12 已删），收到字符串：' + opts);
+  }
+}
+
+async function executeTool(name, args, workspace, opts) {
+  assertOptsArg(opts);
+  const result = await executeToolInner(name, args, workspace, opts);
   // read_file 的结果**不外置**：它本来就是分页读取器（单页 ≤32KB 且带 next_start_line），
   // 再外置就是「读回一页 → 又变成引用 → 再读回」的套娃，模型永远拿不到内容。
   // spill 读回分支同样走 read_file，天然被这条豁免盖住。
@@ -1031,10 +1042,10 @@ async function executeTool(name, args, workspace, materialsDir, opts) {
   return spilled || result;
 }
 
-async function executeToolInner(name, args, workspace, materialsDir, opts) {
-  // 允许碰的根（批次 36）：工作目录 + 资料目录。run_command 的 cwd **只取 workspace**（见下面那处）
-  /* 只读会话（第 5 参上的开关；学习功能 2026-12 整体砍掉后它是这张禁止表唯一的服务对象）。
-     第 5 参是**可选**的：旧调用点 / 旧测试不传 opts 时行为与升级前逐字一致（这条必须成立 ——
+async function executeToolInner(name, args, workspace, opts) {
+  // 允许碰的根：工作目录 + 文档目录。run_command 的 cwd **只取 workspace**（见下面那处）
+  /* 只读会话（第 4 参 opts 上的开关；学习功能 2026-12 整体砍掉后它是这张禁止表唯一的服务对象）。
+     opts 是**可选**的：旧调用点 / 旧测试不传 opts 时行为与升级前逐字一致（这条必须成立 ——
      tools 是被 replay / audit 重放的最热一层，改签名不许改变默认行为）。状态来自主进程自己
      握着的 params（chat-service 的 toolContexts），不是每次都信渲染层现报一个。
      它挡的不是「模型坏」，而是**注入**：注入的链路永远是「读到一段你看不见的文字 → 提议改名/
@@ -1050,7 +1061,7 @@ async function executeToolInner(name, args, workspace, materialsDir, opts) {
         + '不要换个工具名或换个写法重试同一个动作，结果一样。',
     };
   }
-  const roots = rootsOf(workspace, materialsDir, opts && opts.docDir);
+  const roots = rootsOf(workspace, opts && opts.docDir);
   switch (name) {
     case 'read_file': {
       // 外置输出读回（安全批次第 4 步）：path 是 spill_ref（64 位哈希.json）时走专用分支 ——
@@ -1368,7 +1379,7 @@ async function executeToolInner(name, args, workspace, materialsDir, opts) {
       const beforeSizes = redirectTargets.map(p => safeSize(p));
       // 重定向落点越界：第三刀起**默认拒**（见下方 outsideWaived 闸门）；豁免放行时结果里仍显式留痕，
       // 让模型与用户都知道输出被写到了工作目录之外。（无 workspace 走不到这里：入口已硬拒。）
-      // ⚠ 这里**故意**用单根 validatePath（不看资料目录）：命令能读能改能发出去，提到资料目录
+      // ⚠ 这里**故意**用单根 validatePath（不看文档目录）：命令能读能改能发出去，提到文档目录
       //   也得让人看见（批次 36 的取舍：宽的那条路多问一句、不少问）。
       const outsideTargets = workspace
         ? redirectTargets.filter(p => !validatePath(workspace, p).ok)
@@ -1595,7 +1606,7 @@ async function executeToolInner(name, args, workspace, materialsDir, opts) {
     }
     /* git（安全批次批②·参数化工具族）：status/diff/log/show/add/commit 白名单。
        执行走 execFile（不经 shell —— message/路径里的引号与元字符只是字面量）；
-       cwd 只认 workspace（同 run_command 的取舍：git 仓库跟着工作目录走，不跟资料目录）。
+       cwd 只认 workspace（同 run_command 的取舍：git 仓库跟着工作目录走，不跟文档目录）。
        超时沿用 run_command 的 60s + 杀整棵树；输出走同一套 16KB 截断。
        确认条：add/commit 每次确认（写 .git），status/diff/log/show 只读免确认 —— 分表在 tool-confirm.js。 */
     case 'git': {

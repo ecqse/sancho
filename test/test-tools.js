@@ -252,7 +252,7 @@ console.log('\n[15] annotateCommandPaths：命令里提到的越界绝对路径�
   check('坏 JSON 不炸、不提示', Object.keys(r7).length === 0, r7);
 }
 
-console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个根，相对路径仍只按工作目录');
+console.log('\n[14] 双根（第二根 2026-12 起 = 文档目录 docDir）：文件工具认两个根，相对路径仍只按工作目录');
 /* 这一组钉的是「第二个根是**受控的第二个根**」，不是「越界变宽了」：
    ① 相对路径的语义一动不动（工具表那句话还是「按工作目录解析」）—— 一变就会让老会话里
       所有历史 tool_calls 的含义悄悄换掉；
@@ -275,16 +275,16 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
   check('[14] 相对路径仍按**工作目录**解析（老会话里那些相对路径含义不变）',
     rel.ok === true && rel.resolved === path.resolve(WS, 'a.txt') && rel.root === path.resolve(WS), rel);
   const absIn = vpi([WS, MAT], path.join(MAT, '第3章.md'));
-  check('[14] 绝对路径落在资料目录里 → 放行，并报出命中哪个根（search_text 靠它算相对路径）',
+  check('[14] 绝对路径落在第二根（文档目录）里 → 放行，并报出命中哪个根（search_text 靠它算相对路径）',
     absIn.ok === true && absIn.root === path.resolve(MAT), absIn);
-  check('[14] 只有资料目录一个根时，相对路径按它解析', vpi([MAT], 'x.md').ok === true, vpi([MAT], 'x.md'));
+  check('[14] 只有第二根（文档目录）一个根时，相对路径按它解析', vpi([MAT], 'x.md').ok === true, vpi([MAT], 'x.md'));
   const out = vpi([WS, MAT], ABS_OUTSIDE);
   check('[14] 两个根之外 → 拒绝', out.ok === false, out);
   check('[14] 越界文案以「路径越界：」开头（两本审计账按这个前缀读）', /^路径越界：/.test(out.error || ''), out.error);
   check('[14] 越界文案把**两个根都摊出来**（模型据此才知道能写到哪儿）',
     (out.error || '').indexOf(path.resolve(WS)) >= 0 && (out.error || '').indexOf(path.resolve(MAT)) >= 0, out.error);
   const up = vpi([WS, MAT], path.join('..', '..', 'secret.txt'));
-  check('[14] `../` 上跳照样拦（资料目录不是后门）', up.ok === false, up);
+  check('[14] `../` 上跳照样拦（文档目录不是后门）', up.ok === false, up);
   check('[14] 兄弟目录前缀陷阱在**第二个根**上同样成立', vpi([MAT], MAT + '2' + path.sep + 'x.txt').ok === false, vpi([MAT], MAT + '2' + path.sep + 'x.txt'));
   check('[14] 两个根都空 → 「未设置工作目录」（与升级前同一句话）',
     vpi([], 'a.txt').ok === false && /未设置工作目录/.test(vpi([], 'a.txt').error || ''), vpi([], 'a.txt'));
@@ -405,21 +405,21 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
     check('truncateOutput：截断后总长 < 原长', rBig.text.length < s.length, rBig.text.length);
 
     // ── 集成：20KB 输出（原 bug 的现场：>8KB 即报 maxBuffer 失败、拿不到输出）──
-    const r20 = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'x\'.repeat(20000))"' }, ws, '', { allowAdhocCommand: true });
+    const r20 = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'x\'.repeat(20000))"' }, ws, { allowAdhocCommand: true });
     check('20KB 输出：不是 error（回归原 bug）', !r20.error, r20);
     check('20KB 输出：stdout 非空', typeof r20.stdout === 'string' && r20.stdout.length > 0, (r20.stdout || '').length);
     check('20KB 输出：truncated 为真（>16KB 返回上限）', r20.truncated === true, r20.truncated);
     check('20KB 输出：note 存在', typeof r20.note === 'string' && r20.note.length > 0, r20.note);
     check('20KB 输出：返回量 < 原始 20000', (r20.stdout || '').length < 20000, (r20.stdout || '').length);
 
-    const rSmall = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'hello\')"' }, ws, '', { allowAdhocCommand: true });
+    const rSmall = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'hello\')"' }, ws, { allowAdhocCommand: true });
     check('小输出：不置 truncated', !rSmall.truncated, rSmall.truncated);
     check('小输出：内容完整返回', (rSmall.stdout || '').includes('hello'), rSmall.stdout);
 
     // ── 回归：落盘护栏必须原样保留，且与 truncated/note 并存不互相覆盖 ──
     const leak = path.join(tmp, 'leak.txt'); // tmp 在 ws 之外
     // ⚠ 第四刀（2026-12）：os.tmpdir() 在 Windows 上位于 AppData（红档），越界落点同时是「命令点名私人位置」→ 需同时豁免 allowOutsideCommand（两闸各管各的：落点 vs 点名路径）。
-    const rOut = await tools.executeTool('run_command', { cmd: 'echo hi > "' + leak + '"' }, ws, '', { allowOutsideRedirect: true, allowOutsideCommand: true });
+    const rOut = await tools.executeTool('run_command', { cmd: 'echo hi > "' + leak + '"' }, ws, { allowOutsideRedirect: true, allowOutsideCommand: true });
     check('越界重定向（豁免放行）：redirectOutside 有值（回归）', Array.isArray(rOut.redirectOutside) && rOut.redirectOutside.length === 1, rOut.redirectOutside);
     check('越界重定向（豁免放行）：diskNote 带越界留痕（回归）', /工作目录之外/.test(rOut.diskNote || ''), rOut.diskNote);
     check('越界重定向（豁免放行）：落盘护栏与输出截断字段并存', /落盘护栏/.test(rOut.diskNote || '') && 'truncated' in rOut, Object.keys(rOut));
@@ -553,7 +553,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
     check('[12]-7 读不存在的文件 → error', !!r9.error && /读取失败/.test(r9.error), r9);
   }
 
-  // ── [14-async] 资料目录：软链穿透照样拦 + executeTool 真认第 4 参 ──
+  // ── [14-async] 第二根（文档目录）：软链穿透照样拦 + executeTool 真认第 4 参 opts.docDir ──
   // 为什么必须真跑 executeTool：validatePathIn 单测绿 **不代表**接线对 —— 五个工具调用点里
   // 漏掉一个（比如 search_text 忘了换），单测全绿而那条路仍然只认工作目录。
   {
@@ -565,29 +565,29 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       fs.symlinkSync(outsideDir, linkM, process.platform === 'win32' ? 'junction' : 'dir');
     } catch (e) { errM = e; }
     if (errM) {
-      skips.push('资料目录软链用例未跑（' + (errM.code || errM.message) + '）');
-      console.log('  SKIP  [14] 资料目录建链失败：' + (errM.code || errM.message));
+      skips.push('第二根软链用例未跑（' + (errM.code || errM.message) + '）');
+      console.log('  SKIP  [14] 第二根建链失败：' + (errM.code || errM.message));
     } else {
       const vLink = tools.validatePathIn([ws, mt], path.join(linkM, 'secret.txt'));
-      check('[14] 资料目录里的软链指向根之外 → 拦（realpath 层对第二根同样生效）', vLink.ok === false, vLink);
+      check('[14] 第二根里的软链指向根之外 → 拦（realpath 层对第二根同样生效）', vLink.ok === false, vLink);
     }
     const vOk = tools.validatePathIn([ws, mt], path.join(mt, 'ok.txt'));
-    check('[14] 资料目录内的普通路径 → 放行', vOk.ok === true, vOk);
-    const rWrite = await tools.executeTool('write_file', { path: path.join(mt, 'w.txt'), content: 'hi' }, ws, mt);
-    check('[14] executeTool 第 4 参 = 资料目录：真能写进去', rWrite.success === true, rWrite);
+    check('[14] 第二根内的普通路径 → 放行', vOk.ok === true, vOk);
+    const rWrite = await tools.executeTool('write_file', { path: path.join(mt, 'w.txt'), content: 'hi' }, ws, { docDir: mt });
+    check('[14] executeTool 第 4 参 opts.docDir = 第二根：真能写进去', rWrite.success === true, rWrite);
     check('[14] 写进去的确实是那份内容', fs.readFileSync(path.join(mt, 'w.txt'), 'utf8') === 'hi');
     const rNo4 = await tools.executeTool('write_file', { path: path.join(mt, 'w2.txt'), content: 'x' }, ws);
-    check('[14] 不传第 4 参时同一路径被拒（= 升级前的行为，老调用点不会因此放宽）', !!rNo4.error, rNo4);
+    check('[14] 不传 opts 时同一路径被拒（= 升级前的行为，老调用点不会因此放宽）', !!rNo4.error, rNo4);
     check('[14] 被拒时一个字节都没落盘', !fs.existsSync(path.join(mt, 'w2.txt')));
-    const rRead = await tools.executeTool('read_file', { path: path.join(mt, 'w.txt') }, ws, mt);
-    check('[14] read_file 同样认第 4 参', rRead.content === 'hi', rRead);
-    const rSearch = await tools.executeTool('search_text', { pattern: 'hi', path: mt }, ws, mt);
-    check('[14] search_text 认第 4 参，且命中行的 file 是**相对资料目录**的短路径（不是一串 ..\\）',
+    const rRead = await tools.executeTool('read_file', { path: path.join(mt, 'w.txt') }, ws, { docDir: mt });
+    check('[14] read_file 同样认 opts.docDir', rRead.content === 'hi', rRead);
+    const rSearch = await tools.executeTool('search_text', { pattern: 'hi', path: mt }, ws, { docDir: mt });
+    check('[14] search_text 认 opts.docDir，且命中行的 file 是**相对第二根**的短路径（不是一串 ..\\）',
       Array.isArray(rSearch.matches) && rSearch.matches.length === 1 && rSearch.matches[0].file === 'w.txt', rSearch);
-    const rList = await tools.executeTool('list_dir', { path: mt }, ws, mt);
-    check('[14] list_dir 认第 4 参', Array.isArray(rList.items) && rList.items.some((x) => x.name === 'w.txt'), rList);
-    const rEdit = await tools.executeTool('edit_file', { path: path.join(mt, 'w.txt'), old_string: 'hi', new_string: 'ho' }, ws, mt);
-    check('[14] edit_file 认第 4 参', rEdit.success === true, rEdit);
+    const rList = await tools.executeTool('list_dir', { path: mt }, ws, { docDir: mt });
+    check('[14] list_dir 认 opts.docDir', Array.isArray(rList.items) && rList.items.some((x) => x.name === 'w.txt'), rList);
+    const rEdit = await tools.executeTool('edit_file', { path: path.join(mt, 'w.txt'), old_string: 'hi', new_string: 'ho' }, ws, { docDir: mt });
+    check('[14] edit_file 认 opts.docDir', rEdit.success === true, rEdit);
   }
 
   // ── [13] 占位符闸门（隐私批次 11）：不许把被掩码的内容写回工作区 ──
@@ -642,7 +642,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
   // 这一组钉住：
   //   ① 写与命令**直接**拒（不能只靠根目录碰巧挡住：run_command 一个 copy 就绕出去了）；
   //   ② 读不受影响（只读挡的是「动东西」，不是「看东西」）；
-  //   ③ 不传第 5 参时行为与升级前逐字一致（tools 是被 replay / audit 重放的最热一层）。
+  //   ③ 不传第 4 参 opts 时行为与升级前逐字一致（tools 是被 replay / audit 重放的最热一层）。
   console.log('\n[10] 只读会话：写与命令直接拒、读照常、默认行为不变');
   const tmpS = fs.mkdtempSync(path.join(os.tmpdir(), 'tools-readonly-'));
   try {
@@ -658,31 +658,31 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       !!BLOCKED && BLOCKED.has('write_file') && BLOCKED.has('edit_file') && BLOCKED.has('run_command') && !BLOCKED.has('read_file'));
 
     // ① 读：只读会话照常能读（两个根都在）
-    const rdLib = await tools.executeTool('read_file', { path: 'notes.md' }, wsS, mdS, { readOnly: true });
+    const rdLib = await tools.executeTool('read_file', { path: 'notes.md' }, wsS, { docDir: mdS, readOnly: true });
     check('[10.5] 只读会话读得工作目录文件（读不受影响）',
       typeof rdLib.content === 'string' && rdLib.content.indexOf('会计') >= 0, rdLib);
-    const rdRaw = await tools.executeTool('read_file', { path: path.join(mdS, 'raw.txt') }, wsS, mdS, { readOnly: true });
-    check('[10.7] 资料目录仍可读', typeof rdRaw.content === 'string', rdRaw);
+    const rdRaw = await tools.executeTool('read_file', { path: path.join(mdS, 'raw.txt') }, wsS, { docDir: mdS, readOnly: true });
+    check('[10.7] 第二根（文档目录）仍可读', typeof rdRaw.content === 'string', rdRaw);
 
     // ② 写与命令：直接拒，而且**真的没落盘**
-    const wr = await tools.executeTool('write_file', { path: path.join(wsS, 'x.md'), content: 'hi' }, wsS, mdS, { readOnly: true });
+    const wr = await tools.executeTool('write_file', { path: path.join(wsS, 'x.md'), content: 'hi' }, wsS, { docDir: mdS, readOnly: true });
     check('[10.8] 只读会话 write_file 被拒（说清是「只读」而不是路径错）',
       !!wr.error && /只读/.test(wr.error), wr);
     check('[10.9] 而且真的没写出文件（拒在执行前，不是执行后报错）',
       !fs.existsSync(path.join(wsS, 'x.md')));
-    const ed = await tools.executeTool('edit_file', { path: path.join(wsS, 'notes.md'), old_string: '会计', new_string: '审计' }, wsS, mdS, { readOnly: true });
+    const ed = await tools.executeTool('edit_file', { path: path.join(wsS, 'notes.md'), old_string: '会计', new_string: '审计' }, wsS, { docDir: mdS, readOnly: true });
     check('[10.10] 只读会话 edit_file 被拒', !!ed.error && /只读/.test(ed.error), ed);
-    const rc = await tools.executeTool('run_command', { command: 'echo hi' }, wsS, mdS, { readOnly: true });
+    const rc = await tools.executeTool('run_command', { command: 'echo hi' }, wsS, { docDir: mdS, readOnly: true });
     check('[10.11] 只读会话 run_command 被拒（它比文件工具宽：一个 copy 就能绕出去）',
       !!rc.error && /只读/.test(rc.error), rc);
     check('[10.12] 拒绝文案给出出路（关掉「只读」），否则模型只会换个写法重试',
       /只读」关掉/.test(String(wr.error)), wr.error);
 
-    // ③ 默认行为不变：不传第 5 参时，读得到、写得了
-    const rdSrc2 = await tools.executeTool('read_file', { path: path.join(wsS, 'app.js') }, wsS, mdS);
+    // ③ 默认行为不变：不传 opts 时，读得到、写得了
+    const rdSrc2 = await tools.executeTool('read_file', { path: path.join(wsS, 'app.js') }, wsS, { docDir: mdS });
     check('[10.13] 不传 opts → 与升级前一致：读得到',
       typeof rdSrc2.content === 'string', rdSrc2);
-    const wr2 = await tools.executeTool('write_file', { path: path.join(wsS, 'n.txt'), content: 'ok' }, wsS, mdS);
+    const wr2 = await tools.executeTool('write_file', { path: path.join(wsS, 'n.txt'), content: 'ok' }, wsS, { docDir: mdS });
     check('[10.14] 不传 opts → 写得了（默认全权限没被顺手收窄）',
       wr2.success === true && fs.existsSync(path.join(wsS, 'n.txt')), wr2);
 
@@ -695,7 +695,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
     // 真源改为主进程从会话记录兜底（ipc.js「取两处、显式优先」注释）——这里钉兜底那一半。
     check('[10.15] 只读态真源在主进程：渲染层没给布尔时回落会话记录',
       /roFromUi === null \? !!\(roSess && roSess\.readOnly\) : roFromUi/.test(ipcSrc));
-    check('[10.16] 主进程工具执行处把它传进 executeTool（第 5 参）',
+    check('[10.16] 主进程工具执行处把它传进 executeTool（第 4 参 opts）',
       /* 按**前缀**匹配，不写死整个对象字面量（批次 54 修的教训）：ipc.js 那行还挂着
          allowNetCommand 等参数 —— 断言写死整个字面量就会永远 indexOf=-1，
          红着一条跟它无关的线，真出问题时反而没人看（同族陷阱 86：量具自己过期）。 */
@@ -731,7 +731,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
     const wsEnv = fs.mkdtempSync(path.join(os.tmpdir(), 'env-'));
     try {
       const rEnv = await tools.executeTool('run_command',
-        { cmd: 'node -e "process.stdout.write(String(process.env.MINICHAT_TEST_SENTINEL_KEY||\'ABSENT\'))"' }, wsEnv, '', { allowAdhocCommand: true });
+        { cmd: 'node -e "process.stdout.write(String(process.env.MINICHAT_TEST_SENTINEL_KEY||\'ABSENT\'))"' }, wsEnv, { allowAdhocCommand: true });
       check('[11d] 集成：子进程读不到哨兵变量', (rEnv.stdout || '').indexOf('ABSENT') >= 0, rEnv);
     } finally {
       delete process.env.MINICHAT_TEST_SENTINEL_KEY;
@@ -762,9 +762,9 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
     try {
       const rBlocked = await tools.executeTool('run_command', { cmd: 'pip install definitely-not-a-real-pkg-xyz' }, wsInst);
       check('[11g½] executeTool 默认拒安装', !!rBlocked.error && rBlocked.error.indexOf('安装') >= 0, rBlocked);
-      const rWaived = await tools.executeTool('run_command', { cmd: 'pip --version' }, wsInst, undefined, { allowInstallCommand: true });
+      const rWaived = await tools.executeTool('run_command', { cmd: 'pip --version' }, wsInst, { allowInstallCommand: true });
       check('[11h½] 豁免通路不炸（pip --version 本就不是安装，照跑）', !rWaived.error || rWaived.error.indexOf('安装') < 0, rWaived);
-      const rNetOnly = await tools.executeTool('run_command', { cmd: 'pip install definitely-not-a-real-pkg-xyz' }, wsInst, undefined, { allowNetCommand: true });
+      const rNetOnly = await tools.executeTool('run_command', { cmd: 'pip install definitely-not-a-real-pkg-xyz' }, wsInst, { allowNetCommand: true });
       check('[11i½] allowNetCommand 不豁免安装闸（两个开关各管各的）', !!rNetOnly.error && rNetOnly.error.indexOf('安装') >= 0, rNetOnly);
     } finally {
       fs.rmSync(wsInst, { recursive: true, force: true });
@@ -783,9 +783,9 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
     try {
       const rBlocked = await tools.executeTool('run_command', { cmd: 'node -e "console.log(1)"' }, wsAdhoc);
       check('[11g¾] executeTool 默认拒即席脚本（一个字节不跑）', !!rBlocked.error && rBlocked.error.indexOf('即席脚本') >= 0 && rBlocked.stdout === undefined, rBlocked);
-      const rWaived = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'ok\')"' }, wsAdhoc, '', { allowAdhocCommand: true });
+      const rWaived = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'ok\')"' }, wsAdhoc, { allowAdhocCommand: true });
       check('[11h¾] 一次性豁免放行这一条', (rWaived.stdout || '').indexOf('ok') >= 0, rWaived);
-      const rInstOnly = await tools.executeTool('run_command', { cmd: 'node -e "console.log(1)"' }, wsAdhoc, '', { allowInstallCommand: true });
+      const rInstOnly = await tools.executeTool('run_command', { cmd: 'node -e "console.log(1)"' }, wsAdhoc, { allowInstallCommand: true });
       check('[11i¾] allowInstallCommand 不豁免即席脚本闸（各闸各管各的）', !!rInstOnly.error && rInstOnly.error.indexOf('即席脚本') >= 0, rInstOnly);
     } finally {
       fs.rmSync(wsAdhoc, { recursive: true, force: true });
@@ -902,7 +902,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       // 逐次豁免：只对这一条放行，且结果里留痕。
       // ⚠ 第四刀（2026-12）：target 在 os.tmpdir()（Windows 上 = AppData，红档）→ 命令文本同时
       //   点名私人位置，需同时豁免 allowOutsideCommand（两闸各管各的：落点 vs 点名路径）。
-      const r2 = await tools.executeTool('run_command', { cmd }, wsO, '', { allowOutsideRedirect: true, allowOutsideCommand: true });
+      const r2 = await tools.executeTool('run_command', { cmd }, wsO, { allowOutsideRedirect: true, allowOutsideCommand: true });
       check('[17d] 豁免后真执行（落盘痕迹存在）', !r2.error && fs.existsSync(target), r2);
       check('[17e] 豁免不静默：结果里留「已豁免」痕迹 + redirectOutside 照报',
         /豁免/.test(String(r2.diskNote || '')) && Array.isArray(r2.redirectOutside) && r2.redirectOutside.length === 1, r2);
@@ -918,11 +918,11 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       // 命令是最宽的一条路，落在用户没指定的地方 = 边界上最宽的路没有闸。与文件工具同一条纪律。
       const r5 = await tools.executeTool('run_command', { cmd: 'echo nows' }, '');
       check('[17h] 无 workspace 硬拒（不再在应用启动目录里跑）', !!r5.error && /未设置工作目录/.test(r5.error), r5);
-      const r5b = await tools.executeTool('run_command', { cmd: 'echo nows' }, '', '', { allowOutsideRedirect: true, allowAdhocCommand: true, allowInstallCommand: true });
+      const r5b = await tools.executeTool('run_command', { cmd: 'echo nows' }, '', { allowOutsideRedirect: true, allowAdhocCommand: true, allowInstallCommand: true });
       check('[17h2] 豁免救不了无 workspace（那些豁免只放落点/即席/安装，不放「不知道在哪跑」）', !!r5b.error && /未设置工作目录/.test(r5b.error), r5b);
       // 豁免只放落点，不放第二刀：敏感路径照拒
       const keyPath = process.platform === 'win32' ? 'C:\\Users\\x\\.ssh\\id_rsa' : '/home/x/.ssh/id_rsa';
-      const r6 = await tools.executeTool('run_command', { cmd: 'type "' + keyPath + '" > "' + target + '"' }, wsO, '', { allowOutsideRedirect: true });
+      const r6 = await tools.executeTool('run_command', { cmd: 'type "' + keyPath + '" > "' + target + '"' }, wsO, { allowOutsideRedirect: true });
       check('[17i] 豁免只放落点不放敏感路径（第二刀优先级更高）', !!r6.error && /敏感/.test(r6.error), r6);
       // 设备名 / 箭头不算落点（detectRedirectTargets 的既有过滤不许被这一刀绕过）
       const r7 = await tools.executeTool('run_command', { cmd: 'echo devnul > nul' }, wsO);
@@ -955,14 +955,14 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       check('[17b-c] 拒绝文案说清两条出路（改命令 / 请用户勾选豁免）',
         !!r1.error && /工作目录内/.test(r1.error) && /豁免/.test(r1.error), r1);
       // 豁免后真执行：type 一个不存在的文件 → cmd 报「找不到」，证明命令真跑了（闸已放行）
-      const r2 = await tools.executeTool('run_command', { cmd: cmdP }, wsP, '', { allowOutsideCommand: true });
+      const r2 = await tools.executeTool('run_command', { cmd: cmdP }, wsP, { allowOutsideCommand: true });
       check('[17b-d] 豁免后真执行（不再被闸拦）', !r2.error || !/私人位置/.test(r2.error), r2);
       check('[17b-e] 豁免不静默：结果里留「已豁免」痕迹', /已豁免/.test(String(r2.diskNote || '')), r2.diskNote);
       // 豁免一次性：下一条不带 opts 照样拒
       const r3 = await tools.executeTool('run_command', { cmd: cmdP }, wsP);
       check('[17b-f] 豁免是一次性的：下一条命令不带 opts 照样拒', !!r3.error && /私人位置/.test(r3.error), r3);
       // 第二刀优先级更高：.ssh 连豁免都没有
-      const r4 = await tools.executeTool('run_command', { cmd: 'type C:\\Users\\testuser\\.ssh\\id_rsa' }, wsP, '', { allowOutsideCommand: true });
+      const r4 = await tools.executeTool('run_command', { cmd: 'type C:\\Users\\testuser\\.ssh\\id_rsa' }, wsP, { allowOutsideCommand: true });
       check('[17b-g] 豁免只放第四刀不放第二刀（敏感路径照拒）', !!r4.error && /敏感/.test(r4.error), r4);
       // worth 档不进闸：其它越界路径只提示（第一刀照旧），命令照跑
       const r5 = await tools.executeTool('run_command', { cmd: 'type D:\\elsewhere\\nope.txt' }, wsP);
@@ -1019,7 +1019,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       check('[18g] 超过 50 个拒收（分批提示）', !!r4.error && /50/.test(r4.error), r4);
       const r5 = await tools.executeTool('check_syntax', { files: ['../outside.js'] }, wsT);
       check('[18h] 越界路径逐个拒（不整批炸）', r5.results && r5.results[0].ok === false && r5.failed === 1, r5);
-      const r6 = await tools.executeTool('check_syntax', { files: ['good.js'] }, wsT, '', { readOnly: true });
+      const r6 = await tools.executeTool('check_syntax', { files: ['good.js'] }, wsT, { readOnly: true });
       check('[18i] 只读会话照常能验语法（只解析不执行）', r6.all_ok === true, r6);
       // run_tests：白名单入口 + filter 纪律
       const r7 = await tools.executeTool('run_tests', {}, wsT);
@@ -1028,7 +1028,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       check('[18k] filter 带命令符号 → 拒（参数是子串不是命令）', !!r8.error && /命令符号/.test(r8.error), r8);
       const r9 = await tools.executeTool('run_tests', {}, '');
       check('[18l] 无工作目录 → 明确报错', !!r9.error && /工作目录/.test(r9.error), r9);
-      const r10 = await tools.executeTool('run_tests', {}, wsT, '', { readOnly: true });
+      const r10 = await tools.executeTool('run_tests', {}, wsT, { readOnly: true });
       check('[18m] 只读会话 run_tests 被拒（起子进程=运行命令）', !!r10.error && /只读会话/.test(r10.error), r10);
       // 真跑一次白名单入口（本仓 tools/run-tests.js，filter 只命中一个快入口）
       const repoRoot = path.join(__dirname, '..');
@@ -1042,7 +1042,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       // 心跳固定 2s 一发 → 用 slow-2500.js（e2e 同款慢脚本）保证至少命中一拍；
       // 回调抛错不许把执行带走（UI 通道坏了工具照跑）。
       const beats = [];
-      const r14 = await tools.executeTool('run_command', { cmd: 'node "' + path.join(repoRoot, 'test', 'slow-2500.js') + '"' }, repoRoot, '', {
+      const r14 = await tools.executeTool('run_command', { cmd: 'node "' + path.join(repoRoot, 'test', 'slow-2500.js') + '"' }, repoRoot, {
         onProgress: (info) => { beats.push(info); throw new Error('UI 通道坏了'); },
       });
       check('[18r] 长命令执行期间 onProgress 有心跳（≥1 拍，带秒数）',
@@ -1050,7 +1050,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       check('[18s] 心跳回调抛错不影响执行结果（slow-2500 无输出照常跑完，2.5s 窗口）', !r14.error && !r14.stderr, r14);
       // run_tests 同款心跳：真跑一个快入口时可能不满 2s（0 拍合法），钉的是「传了回调不炸、结果照旧」
       const beatsT = [];
-      const r15 = await tools.executeTool('run_tests', { filter: 'test-roundlimit' }, repoRoot, '', { onProgress: (info) => beatsT.push(info) });
+      const r15 = await tools.executeTool('run_tests', { filter: 'test-roundlimit' }, repoRoot, { onProgress: (info) => beatsT.push(info) });
       check('[18t] run_tests 带 onProgress 照常全绿（心跳有几拍算几拍）', !r15.error && r15.exit_code === 0, r15);
     } finally {
       fs.rmSync(wsT, { recursive: true, force: true });
@@ -1180,7 +1180,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       const logA = tools.gitArgvOf({ op: 'log', n: 9999 }, rootsG);
       check('[20o] log n 封顶 100', !logA.error && logA.argv.includes('100'), logA);
       // 权限/只读接线
-      const rRO = await tools.executeTool('git', { op: 'status' }, wsG, '', { readOnly: true });
+      const rRO = await tools.executeTool('git', { op: 'status' }, wsG, { readOnly: true });
       check('[20q] 只读会话 git 被拒', !!rRO.error && /只读会话/.test(rRO.error), rRO);
       const rNoWs = await tools.executeTool('git', { op: 'status' }, '');
       check('[20r] 无工作目录 → 明确报错', !!rNoWs.error && /工作目录/.test(rNoWs.error), rNoWs);
@@ -1305,7 +1305,7 @@ console.log('\n[14] 双根（批次 36 资料目录）：文件工具认两个�
       check('[21aa] FIFO 上限 64（最旧淘汰）', sess.trustedScripts.length === tools.TRUSTED_SCRIPTS_CAP && tools.TRUSTED_SCRIPTS_CAP === 64, sess.trustedScripts.length);
       check('[21ab] 淘汰的是最旧（a/b 已不在）', !sess.trustedScripts.includes(tools.scriptHashOf({ lang: 'node', code: 'a' })));
       // 权限/只读接线
-      const rRO = await tools.executeTool('run_script', { lang: 'node', code: 'console.log(1)' }, wsS, '', { readOnly: true });
+      const rRO = await tools.executeTool('run_script', { lang: 'node', code: 'console.log(1)' }, wsS, { readOnly: true });
       check('[21ad] 只读会话 run_script 被拒', !!rRO.error && /只读会话/.test(rRO.error), rRO);
       // 敏感硬拒接线：被拒脚本一个字节没跑（落盘痕迹证明）
       const marker = path.join(wsS, 'ran.txt');

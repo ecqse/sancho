@@ -133,9 +133,9 @@ console.log('\n[2] appSourceRoot / rootsInsideAppSource');
   check('test/ 也算（改夹具=改考卷）', T.workspaceInsideAppSource('C:/repo/test') === true);
   check('大小写不敏感（只会多问，方向安全）', T.workspaceInsideAppSource('c:/REPO/src') === true);
   check('树外不算', T.workspaceInsideAppSource('C:/elsewhere') === false);
-  check('资料目录也算（批次 36：任何一个可写根）',
-    T.rootsInsideAppSource({ workspace: 'C:/elsewhere', materialsDir: 'C:/repo/docs' }) === true);
-  check('两根都在树外 → false', T.rootsInsideAppSource({ workspace: 'C:/a', materialsDir: 'C:/b' }) === false);
+  check('文档目录也算（第二根 2026-12 起 = docDir：任何一个可写根）',
+    T.rootsInsideAppSource({ workspace: 'C:/elsewhere', docDir: 'C:/repo/docs' }) === true);
+  check('两根都在树外 → false', T.rootsInsideAppSource({ workspace: 'C:/a', docDir: 'C:/b' }) === false);
   T.configure({ location: { protocol: 'file:', pathname: '/C:/x/y/z/page.html' } });
   check('布局变了 → 宁可收紧退成往上三层（不许闸门静默消失）', T.appSourceRoot() === 'C:/x', T.appSourceRoot());
   T.configure({ location: null });
@@ -559,7 +559,7 @@ console.log('\n[9] 说人话接线');
   let st = null;
   const base = {
     document: doc, location: null,
-    streaming: () => st, sessions: () => [], settings: () => ({ workspace: 'C:/work', materialsDir: 'D:/mat' }),
+    streaming: () => st, sessions: () => [], settings: () => ({ workspace: 'C:/work', docDir: 'D:/mat' }),
     sensitive: () => null, disableInput: () => {}, scheduleSave: () => {}, showToast: () => {}, flashAttention: () => {},
     escapeHtml: (s) => String(s == null ? '' : s), toolRespond: () => {},
   };

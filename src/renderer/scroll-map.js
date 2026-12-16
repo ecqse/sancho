@@ -17,17 +17,22 @@
  *   scroll 落点 gap≈0 被当成用户回底，阅读中的 follow=false 被强行抢回（A 场景）；小幅上滚 <80px
  *   仍在吸附区，wheel 刚交出同拍又被重夺（C 场景）。bind() 里的手势监听留在 app.js，经 configure 喂。
  * · 缓动动画与跟随互斥：动画进行中 followBottom 交出控制权，避免两路写 scrollTop 互相拉扯。
- * · **锚定维持 maintainAnchor**（2026-12 用户截图「还是不会到顶」）：发送那一拍回答是空的，
- *   anchorToRound 的缓动被 scrollTop 钳制只能把提问带到半屏；流式每帧把提问补钉到 64px 线
- *   （只向下补、指数趋近、钳到 max），follow=false 且有 st.anchorMid 才动 —— 真手势交权
- *   （app.js yieldFollow 同时清 anchorMid）/ resumeFollow / 流收尾都退位；与发送缓动接力不互斥。
- * · **滚动余量垫片 #anchor-spacer**（2026-12 二修，用户再截图「还是不会到顶」）：补推治不了
- *   「物理上没路」—— 提问下方内容不足一屏时 max < want，钳制下提问永远到不了顶。修法：
- *   发送锚定时在 #messages 末尾垫一块空白，把「提问能钉到 64px 线」的余量**预留**出来；
- *   内容每长一寸垫片缩一寸（总高恒定 ⇒ 不跳屏、max 不缩 ⇒ 不钳制拽人）；真手势交权/显式
- *   回底时垫片逐帧指数缩零（只缩不涨，缩零移除）；finalize 回收（clamp 防拽）。垫片是
- *   纯空白 div，无 data-mid、不进任何遍历/计数；回收只许发生在「用户已授权离开锚点」或
- *   「流收尾」—— 锚定活着时垫片只增不减，这是「置顶承诺」的物理基础。
+ * · **发送落点 anchorToRound**（2026-12 五修，用户「问题立马就到页面顶部，看着有点突兀」）：
+ *   旧版发送即把提问钉到 64px 线 + 底部垫一大片空白等答案长 —— 一步位移 + 立刻出现的大空白
+ *   就是突兀感的两个来源。新契约：发送那一拍**只做最小滚动**（提问已完整可见就一像素不动），
+ *   答案在下方生长、视口由 followBottom 每帧指数趋近底部（st.follow 默认 true），提问随内容
+ *   **从底部缓缓升到顶部**，空白垫片只在答案还没长够时兜底、长出来同量缩掉。
+ * · **提问吸顶 maintainStickyQuestion**（同批，用户「长答案时提问会不会滚出屏幕上缘」）：
+ *   「跟到答案结尾」与「提问不出上缘」物理上不能同时成立（答案超一屏必推走提问）。解法 =
+ *   提问即将滚出上缘时收成一行吸顶条（#sticky-question，钉在标题带下、单行省略、点击跳回
+ *   原问题）。每帧量提问 rect：top < 56（标题带高）且流在跑 → 挂条；提问回到视口内 / 流收尾 /
+ *   换会话 → 摘条。吸顶条是**视图态**（不进 store、不占 #messages 流内高度，absolute 悬浮），
+ *   文案取提问首段文本（textContent，无注入面）。
+ * · 旧「锚定维持 maintainAnchor / 余量垫片 reserveAnchorRoom / maintainSpacer」三件
+ *   （2026-12 二~四修「还是不会到顶」的产物）**随五修整族退役**：它们服务的是「发送即置顶」
+ *   承诺，新契约不再置顶，垫片/补推失去存在理由。reclaimSpacer 保留为 no-op 兼容壳
+ *   （finalizeStream 仍调它，老调用点不炸）；captureAnchor/restoreAnchor（切会话阅读位快照）
+ *   与置顶无关，原样保留。
  *
  * 接缝（陷阱 93/94/95 三件套）：
  * · app.js 侧 Object.assign(globalThis, …) 挂函数别名（renderMessages/tick/bind 等调用点不动）；
@@ -79,15 +84,18 @@
     }
   }
 
-  // 缓动跳转：easeInOutCubic，用户滚轮/触摸可随时打断
-  function smoothScrollTo(target, dur = 420) {
+  // 缓动跳转：easeInOutCubic，用户滚轮/触摸可随时打断。
+  // reanchor（可选函数，2026-12 e2e 实锤 followOptInWorks gap=249 后加）：**移动靶**专用 ——
+  // 流式期间内容还在长，发起时算好的 to 一拍之后就过期（缓动终点停在旧底部，与新底部差一截）。
+  // 给了 reanchor 就每帧重取目标（如「此刻的 scrollHeight」）；不给 = 固定靶，老调用点逐字不变。
+  // 每帧重算 dist/to 而不是重启动画：t0 不动，ease 曲线照走，只是终点跟着内容挪。
+  function smoothScrollTo(target, dur = 420, reanchor = null) {
     const el = $('#messages');
     cancelScrollAnim();
     const from = el.scrollTop;
-    const max = el.scrollHeight - el.clientHeight;
-    const to = Math.max(0, Math.min(max, target));
-    const dist = to - from;
-    if (Math.abs(dist) < 2) {
+    const clampTo = (t) => Math.max(0, Math.min(el.scrollHeight - el.clientHeight, t));
+    let to = clampTo(target);
+    if (Math.abs(to - from) < 2 && !reanchor) {
       el.scrollTop = to;
       noteProgScroll(el.scrollTop);
       return;
@@ -95,10 +103,48 @@
     const t0 = perf.now();
     const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
     const step = (now) => {
+      if (reanchor) to = clampTo(reanchor());
+      const dist = to - from;
       const p = Math.min(1, (now - t0) / dur);
       el.scrollTop = from + dist * ease(p);
       noteProgScroll(el.scrollTop);
-      scrollAnimId = p < 1 ? raf(step) : 0;
+      /* 移动靶收尾（2026-12 e2e 实锤 followOptInWorks gap=192 后加）：缓动走完那一刻内容可能
+         又长了一截（源比缓动快）——固定 p=1 落点是「最后一帧算的 to」，与新底部还差 gap。
+         有 reanchor 且收尾时仍差 ≥2px → 直接吸到此刻的真底（一次到位，不再排帧：动画已结束，
+         followBottom 下一帧起接管）。无 reanchor 的老调用点不走这支，行为逐字不变。 */
+      if (p >= 1 && reanchor) {
+        /* 收尾再取一次真底（不是复用帧首那份 to）：e2e gap=192 的形状是「最后一帧算完 to 之后、
+           动画结束之前内容又长了」——帧首 reanchor 的值到收尾时已过期。这里现取现吸。 */
+        const finalTo = clampTo(reanchor());
+        if (Math.abs(finalTo - el.scrollTop) >= 2) {
+          el.scrollTop = finalTo;
+          noteProgScroll(el.scrollTop);
+        }
+        scrollAnimId = 0; // 动画本体到此结束（下面的探针/补差链另排，别被尾部的 p<1 分支覆盖）
+        /* 收尾后的「gap 没人补」兜底（2026-12 e2e followOptInWorks follow=ended gap=192 实锤）：
+           finalize 契约是「收尾一像素不动」（app.js），followBottom 又只认活流 —— 缓动结束后
+           若流没了（或下一帧才没），最后一截内容长出来的 gap 就永远没人补。
+           所以**只要收尾时未贴底**就排一帧探针（不区分流态：流活着时探针下一帧验一次，
+           还在就撤 —— advanceStream 管；没了就接管）。贴底则不排（没有 gap 可补）。
+           探针/补差都用 settle 链：一帧 followBottom 只走 30%，链式排帧直到贴底（≤24px 吸附）。 */
+        const settle = () => {
+          scrollAnimId = 0;
+          if (streaming()) return; // 流还活着：advanceStream 每帧驱动 followBottom，这里不抢
+          followBottom();
+          /* 续排判据用 gap>0 不用 isPinned（<80）：followBottom 自带 ≤24px 吸附，gap∈(24,80)
+             时 isPinned 已判真、链会提前撒手留下一截（单测实锤停在 933/1000）。gap>0 才续排，
+             吸附那步把最后 ≤24px 一口吃掉，收敛到真底。 */
+          const box = $('#messages');
+          if (box.scrollHeight - box.scrollTop - box.clientHeight > 0) scrollAnimId = raf(settle);
+        };
+        if (!isPinned()) {
+          scrollAnimId = raf(settle);
+        } else {
+          scrollAnimId = 0;
+        }
+      } else {
+        scrollAnimId = p < 1 ? raf(step) : 0;
+      }
       $('#scroll-bottom').hidden = isPinned();
     };
     scrollAnimId = raf(step);
@@ -190,123 +236,119 @@
         return;
       }
       if (st) st.follow = true;
-      smoothScrollTo(el.scrollHeight, 320);
+      // 流还在跑 = 移动靶：每帧重取「此刻的底部」，否则缓动终点停在发起时的旧底部
+      // （e2e 实锤：resumeFollow 后 gap=249 —— 内容在 320ms 缓动里又长了一截，固定靶追不上）。
+      // 无流（切会话/启动落底）内容不动，固定靶即可，不排多余的每帧重取。
+      smoothScrollTo(el.scrollHeight, 320, st ? () => el.scrollHeight : null);
     } else if (st && st.follow) {
       followBottom();
     }
     $('#scroll-bottom').hidden = isPinned();
   }
 
-  /* ---------------- 滚动余量垫片（2026-12 二修「还是不会到顶」） ----------------
-     病根：锚定补推被 scrollTop 钳制 —— 提问下方内容不足一屏时，max < want，物理上没路。
-     垫片把余量预留出来：height = max(0, want - (scrollHeight - 现有垫片 - 64))，即
-     「提问钉到 64px 线还差多少路」就垫多少。内容生长时同量缩减，总高恒定不跳屏。
-     三条纪律：① 锚定活着**总高恒定**（内容长一寸垫片缩一寸、内容缩一寸垫片补一寸 ——
-     置顶承诺的物理基础，max 不缩就不钳制拽人）；② 交权/回底只缩不涨（用户已授权离开
-     锚点，空白该退场），逐帧指数缩零防硬跳；③ finalize 回收 + clamp 防拽。 */
-  function getSpacer(create) {
-    const box = $('#messages');
-    if (!box) return null;
-    let sp = doc && doc.querySelector('#anchor-spacer');
-    if (!sp && create && doc) {
-      sp = doc.createElement('div');
-      sp.setAttribute('id', 'anchor-spacer');
-      sp.style.height = '0px';
-      sp.style.flexShrink = '0';
-      box.appendChild(sp);
-    }
-    return sp;
-  }
-  function spacerH(sp) { return sp ? (parseFloat(sp.style.height) || 0) : 0; }
-  function setSpacerH(sp, h) { sp.style.height = Math.max(0, Math.round(h)) + 'px'; }
+  /* ---------------- 发送落点：最小滚动（2026-12 五修「问题立马到顶部太突兀」） ----------------
+     旧 reserveAnchorRoom/maintainSpacer 服务「发送即置顶」：垫一大片空白把提问钉到 64px 线。
+     新契约不置顶 —— 提问发送后留在原位（它本来就在底部、完整可见），答案往下长、followBottom
+     带着视口平滑下移，提问自然升上去。所以这里**不垫任何垫片**；唯一要做的兜底是「提问被输入条
+     遮住下半截」时补最小滚动让它完整可见（只向下补、绝不往上拽）。垫片三件退役，reclaimSpacer
+     留 no-op 壳兼容 finalizeStream 的老调用点。 */
+  function reserveAnchorRoom() { /* 五修退役：不再预留置顶余量。保留函数名 = 老调用点不炸 */ }
+  function maintainSpacer() { /* 五修退役：无垫片可对账 */ }
+  function reclaimSpacer() { /* 五修退役：无垫片可回收（no-op 兼容壳） */ }
 
-  // 发送锚定时调（app.js anchorToRound）：先量「还差多少路」再垫，垫完 total 恰好够 want。
-  // 放在 smoothScrollToNode 之前 —— 缓动那一拍就有路可走，不用等下一帧补推。
-  function reserveAnchorRoom() {
-    const st = streaming();
-    if (!st || !st.anchorMid) return;
+  // 发送那一拍的最小滚动：提问底边若被视口下缘（输入条悬浮遮住的那段）盖住，补到完整可见。
+  // 只向下补（gap>0 才写），指数趋近与 followBottom 同一手感；提问已完整可见 → 一像素不动。
+  function ensureQuestionVisible(userMsgId) {
     const box = $('#messages');
-    const node = doc && doc.querySelector(`#messages [data-mid="${st.anchorMid}"]`);
+    const node = doc && doc.querySelector(`#messages [data-mid="${userMsgId}"]`);
     if (!node || !box) return;
-    const want = node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 64;
-    // 目标总高 = want + clientHeight（提问钉 64px 线时 scrollTop=want 所需的 max）
-    const deficit = want + box.clientHeight - box.scrollHeight;
-    if (deficit <= 0) return; // 路已够宽：不垫（连 0px 空壳都不留，「不垫」要能被看见）
-    const sp = getSpacer(true);
-    setSpacerH(sp, spacerH(sp) + deficit);
+    const r = node.getBoundingClientRect();
+    const boxR = box.getBoundingClientRect();
+    // 视口下缘留 96px：输入条（线态 ~51 + 底 padding 32）悬浮在底部，提问贴到它下面会被遮
+    const visibleBottom = boxR.top + box.clientHeight - 96;
+    const gap = r.bottom - visibleBottom;
+    if (gap <= 1) return; // 已完整可见 / 在更上方 —— 不动
+    const max = Math.max(0, box.scrollHeight - box.clientHeight); // 内容不足一屏时 max=0，不许写负值
+    const target = Math.min(box.scrollTop + gap, max);
+    box.scrollTop = target;
+    noteProgScroll(box.scrollTop);
   }
 
-  // 流式每帧（advanceStream isActive）：锚定活着 → 总高恒定（内容长垫片缩、内容缩垫片补，
-  // 缩到 0 移除、再缺再垫）；锚已退位但垫片还在 → 逐帧指数缩零（≤24px 吸附），缩完移除。
-  function maintainSpacer() {
+  /* ---------------- 提问吸顶条（2026-12 五修「长答案时提问别滚出上缘」） ----------------
+     每帧量本轮提问 rect：顶边越过标题带下沿（56px）且流还在跑 → 挂一行吸顶条；提问回到
+     视口内 / 流收尾 / 换会话 → 摘。条是 absolute 悬浮（不占 #messages 流内高度 ⇒ 不影响
+     scrollHeight/跟随判据），文案 = 提问首段文本（textContent 无注入面），点击跳回原问题。
+     视图态不进 store；节点懒建、单例（#sticky-question），摘除即 remove。 */
+  let stickyEl = null;
+  let stickyMid = '';
+  function getStickyEl() {
+    if (stickyEl && stickyEl.parentNode) return stickyEl;
+    if (!doc) return null;
+    stickyEl = doc.createElement('button');
+    stickyEl.setAttribute('id', 'sticky-question');
+    stickyEl.setAttribute('type', 'button');
+    stickyEl.setAttribute('title', '回到这个问题');
+    stickyEl.className = 'sticky-question';
+    const main = doc.querySelector('#main') || doc.body;
+    if (main) main.appendChild(stickyEl);
+    return stickyEl;
+  }
+  function removeSticky() {
+    if (stickyEl && stickyEl.parentNode) stickyEl.parentNode.removeChild(stickyEl);
+    stickyEl = null; stickyMid = '';
+  }
+  // 每帧调（advanceStream isActive）：st.questionMid = 本轮提问 id（send 挂上）。
+  function maintainStickyQuestion() {
     const st = streaming();
     const box = $('#messages');
-    if (!box) return;
-    const node = st && st.anchorMid && st.follow === false
-      ? doc.querySelector(`#messages [data-mid="${st.anchorMid}"]`) : null;
-    let sp = getSpacer(false);
-    if (node) {
-      const want = node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 64;
-      const deficit = want + box.clientHeight - box.scrollHeight; // 含现有垫片 ⇒ h+deficit 即目标垫片高
-      const nh = Math.max(0, spacerH(sp) + deficit);
-      if (nh > 0) { if (!sp) sp = getSpacer(true); setSpacerH(sp, nh); }
-      else if (sp) sp.remove(); // 内容已够一屏：空白退场，承诺由真内容兑现
-      return;
+    if (!st || !st.questionMid || !box) { removeSticky(); return; }
+    const node = doc && doc.querySelector(`#messages [data-mid="${st.questionMid}"]`);
+    if (!node) { removeSticky(); return; }
+    const r = node.getBoundingClientRect();
+    const boxR = box.getBoundingClientRect();
+    const top = r.top - boxR.top;
+    // 提问顶边越过标题带下沿（56）= 即将/已经滚出上缘 → 吸顶；回到 56 以下（含滞后 8px 防抖）→ 摘
+    if (top < 56) {
+      const el = getStickyEl();
+      if (!el) return;
+      if (stickyMid !== st.questionMid || !el.textContent) {
+        stickyMid = st.questionMid;
+        el.textContent = st.questionText || '';
+        el.onclick = () => {
+          // 点条 = 用户主动上滚阅读（与 wheel 向上同一语义）：交出跟随权 + 清 questionMid 让条退位。
+          // 不交权的话（2026-12 e2e stickyClickReturns 实锤）：跳回提问的同一帧 advanceStream 的
+          // followBottom 又把视口拽回底部，提问瞬间再被推出上缘 → 3s 内永远等不到「回到视口内」。
+          // 交权后 resumeFollow（点「回到底部」）经 questionAnchorMid 把吸顶条身份接回，闭环不破。
+          const st = streaming();
+          if (st) { st.follow = false; st.questionMid = ''; }
+          const n = doc && doc.querySelector(`#messages [data-mid="${stickyMid}"]`);
+          if (n) smoothScrollToNode(n);
+        };
+      }
+      el.hidden = false;
+    } else if (top > 64) {
+      removeSticky();
     }
-    if (!sp) return;
-    const h = spacerH(sp);
-    if (h <= 0) { sp.remove(); return; }
-    setSpacerH(sp, h <= 24 ? 0 : h * 0.7);
-    if (spacerH(sp) <= 0) sp.remove();
-  }
-
-  // finalize 回收（app.js）：垫片是流式期间的临时物，收尾必须退场。
-  // 移除会缩 max → 浏览器钳制 scrollTop 可能拽人：先记 top，移除后钳回 min(top, max) 并登记。
-  function reclaimSpacer() {
-    const sp = getSpacer(false);
-    if (!sp) return;
-    const box = $('#messages');
-    const top = box.scrollTop;
-    sp.remove();
-    const max = box.scrollHeight - box.clientHeight;
-    if (top > max) { box.scrollTop = max; noteProgScroll(box.scrollTop); }
   }
 
   // 显式恢复跟随权（2026-12）：用户点「↓ 回到底部」这类**主动手势**专用 ——
   // maybeScroll(true) 现在尊重阅读意图（见上），主动回底必须先经这里把 st.follow 置回，
   // 否则「点了回到底部却只到一次底、下一帧又不跟」或「根本不动」。
-  // 回底 = 用户授权离开锚点：清锚，垫片交给 maintainSpacer 逐帧缩零。
+  // questionMid 一并接回（2026-12 e2e stickyClickReturns 实锤后加）：yieldFollow 交权时清了它
+  // （吸顶条退位），重夺跟随权 = 用户回到「跟着答案走」的状态，提问再被推出上缘时吸顶条必须
+  // 还能挂回来 —— 不接回的话交权一次吸顶条就永久失踪（st.questionText 还在，接回是零成本的）。
   function resumeFollow() {
     const st = streaming();
-    if (st) { st.follow = true; st.anchorMid = ''; }
+    if (st) {
+      st.follow = true;
+      if (!st.questionMid && st.questionText && st.questionAnchorMid) st.questionMid = st.questionAnchorMid;
+    }
     maybeScroll(true);
   }
 
-  // 锚定维持（2026-12 用户截图「还是不会到顶」）：anchorToRound 只在发送那一拍跑一次，
-  // 而那一刻回答还是空的 —— scrollTop 被浏览器钳制在当时的 max（提问只能升到半屏）；
-  // 内容随后在下方长出来、路变宽了，却没人再把提问补推到顶，观感就是「没锚」。
-  // 修法：流式每帧（advanceStream，isActive 才调）把提问钉在 64px 线上 —— 只向下补
-  // （gap>0 才写，绝不把用户往上拽），指数趋近与 followBottom 同一手感；钳到 max 天然
-  // 处理「路还不够宽」的帧。交权与 follow 同一套纪律：任何真手势（app.js bind 里统一
-  // 置 follow=false）或 resumeFollow（置 true）都让这里退位；缓动动画进行中也交权。
-  // 收尾即停（流没了自然不再调）——「收尾不拽」契约不受影响。
-  // ⚠ 不与缓动互斥（2026-12 二修）：发送缓动与补推是**接力**不是竞争 —— 缓动被钳制停在
-  // 半屏时，补推同帧接着往 64px 线趋近（缓动下一帧从 from+dist*ease 继续，两路同向不拉扯）；
-  // 若互斥，提问会在钳制位干等缓动 320ms 跑完才动，观感就是「卡一下」。
-  function maintainAnchor() {
-    const st = streaming();
-    if (!st || !st.anchorMid || st.follow !== false) return;
-    const box = $('#messages');
-    const node = doc && doc.querySelector(`#messages [data-mid="${st.anchorMid}"]`);
-    if (!node) return;
-    const want = node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 64;
-    const max = box.scrollHeight - box.clientHeight;
-    const target = Math.min(want, max);
-    const gap = target - box.scrollTop;
-    if (gap <= 1) return; // 已钉住 / 路还没长够 / 用户在更下方 —— 都不动
-    box.scrollTop = gap <= 24 ? target : Math.round(box.scrollTop + gap * 0.3);
-    noteProgScroll(box.scrollTop);
-  }
+  // 锚定维持（五修退役）：旧版把提问补钉到 64px 线，服务「发送即置顶」承诺。
+  // 新契约不置顶（提问随内容自然升顶 + 吸顶条兜底），此函数留 no-op 壳兼容老调用点。
+  function maintainAnchor() { /* 五修退役：不再补钉置顶 */ }
 
   /* ---------------- [10] 切会话阅读位快照（2026-12 白屏二修） ----------------
      病根同白屏一族：cv 屏外子树按 420px 估值占位，scrollHeight 是**假总高** ——
@@ -383,5 +425,6 @@
     captureAnchor, restoreAnchor,
     isPinned, followBottom, maybeScroll, resumeFollow, maintainAnchor,
     reserveAnchorRoom, maintainSpacer, reclaimSpacer, noteProgScroll,
+    ensureQuestionVisible, maintainStickyQuestion, removeSticky,
   };
 });

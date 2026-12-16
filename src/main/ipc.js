@@ -697,7 +697,8 @@ function register(getWin) {
         toolResults.push({ tool_call_id: r.tool_call_id, content: JSON.stringify({ ok: false, error: permErr(cap) }) });
         continue;
       }
-      // 第 4 参 = 资料目录（批次 36）：文件工具认两个根；run_command 的 cwd 仍只看 st.workspace（tools.js 内部）
+      // 第 4 参 = opts 对象（2026-12 起旧的「资料目录」位置参数已删）：第二根走 opts.docDir；
+      // run_command 的 cwd 仍只看 st.workspace（tools.js 内部）
       // allowOutsideRedirect（第三刀）：确认条上「本次允许写到工作目录外」的勾选，**一次性、绑定这一条**——
       // 只从这一项的载荷里取，不看会话/全局状态；不勾就是 undefined → tools.js 默认拒。
       // allowInstallCommand（安装闸，2026-12 安全批次）：同款一次性豁免，管「引入新代码」——
@@ -718,7 +719,7 @@ function register(getWin) {
       // attachedFiles（2026-12「📎 传文件」）：本轮登记簿从**主进程握着的 params** 取
       // （chat:start 注入，resumeChat 沿用同一份）—— 不信渲染层现报，与 readOnly 同一条纪律。
       const attachedNow = (chat().paramsOf(requestId) || {}).attachedFiles;
-      const result = await tools().executeTool(r.name, args, st.workspace, st.materialsDir, { readOnly: roNow, denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [], docDir: typeof st.docDir === 'string' ? st.docDir : '', attachedFiles: Array.isArray(attachedNow) ? attachedNow : [], allowNetCommand: permissions.allowed(st, 'commandNetwork'), allowInstallCommand: r.allowInstallCommand === true, allowAdhocCommand: r.allowAdhocCommand === true, allowOutsideRedirect: r.allowOutsideRedirect === true, allowOutsideCommand: r.allowOutsideCommand === true, onProgress: sendProgress });
+      const result = await tools().executeTool(r.name, args, st.workspace, { readOnly: roNow, denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [], docDir: typeof st.docDir === 'string' ? st.docDir : '', attachedFiles: Array.isArray(attachedNow) ? attachedNow : [], allowNetCommand: permissions.allowed(st, 'commandNetwork'), allowInstallCommand: r.allowInstallCommand === true, allowAdhocCommand: r.allowAdhocCommand === true, allowOutsideRedirect: r.allowOutsideRedirect === true, allowOutsideCommand: r.allowOutsideCommand === true, onProgress: sendProgress });
       toolResults.push({
         tool_call_id: r.tool_call_id,
         content: JSON.stringify(result)
@@ -955,8 +956,8 @@ function register(getWin) {
   // 导入会话：渲染层不能碰磁盘，内嵌图片的外置只能由主进程做（store.externalizeForImport）
   ipcMain.handle('sessions:externalize', (_e, payload) => store.externalizeForImport(payload && payload.sessions));
 
-  /* 选择工作目录 / 资料目录（批次 36）：同一条通道、同一个契约（只回一个路径字符串）。
-     为什么不为资料目录再开一条通道：多一条就要在 CODEMAP 的 IPC 速查里多记一行，
+  /* 选择工作目录 / 文档目录（第二根批次 36 曾是「资料目录」，2026-12 取消并入文档目录）：同一条通道、同一个契约（只回一个路径字符串）。
+     为什么不为第二根再开一条通道：多一条就要在 CODEMAP 的 IPC 速查里多记一行，
      而这两件事的**后果**完全一样 —— 都只是往表单里填一个路径，真正的判定在 tools 模块里（validatePathIn）。
      ⚠ 块注释的**续行**里别写「模块名紧跟一个点」这种字面量：test-reload 的惰性 getter 护栏
      按字面量扫它，而且只放过以双斜杠开头的行 —— 块注释续行会被当成真的成员访问。本行就是踩过之后改的。

@@ -3,7 +3,7 @@
 //
 // 钉的全是「翻错比不翻更糟」的语义（确认条是安全闸门，翻译是导读）：
 //   · 八种工具各有动作词 + 整句人话（动作 + 哪个文件夹里的哪个文件）；
-//   · 路径不猜：落在工作目录/资料目录里才说「…里的 X」，外面原样给全路径；
+//   · 路径不猜：落在工作目录/文档目录里才说「…里的 X」，外面原样给全路径；
 //     相对路径按工作目录讲（tools.js 真源就是这么解析的）；
 //   · 写文件必须把「同名会被整个覆盖」说出来（那是用户最该知道的那半句）；
 //   · 命令不逐字翻译，只说清在哪跑 + 命令原文照给；
@@ -26,7 +26,7 @@ function check(name, cond, extra) {
 
 const WS = 'C:\\Users\\me\\Desktop\\工作';
 const MAT = 'D:\\资料库';
-const opts = { workspace: WS, materialsDir: MAT };
+const opts = { workspace: WS, docDir: MAT };
 const tc = (name, args) => ({ function: { name, arguments: typeof args === 'string' ? args : JSON.stringify(args) } });
 const say = (name, args, o) => H.describe(tc(name, args), o || opts).text;
 
@@ -47,7 +47,7 @@ console.log('\n[2] 读文件：位置 + 行范围');
   check('工作目录里的文件 → 说相对位置 + 文件名', t.includes('工作目录里的') && t.includes('报告/总结.docx'), t);
   check('…不把整条 C:\\ 长路径糊在人话里', !t.includes('C:'), t);
   const t2 = say('read_file', { path: MAT + '\\笔记.md', start_line: 10, max_lines: 50 });
-  check('资料目录单独点名', t2.includes('资料目录里的') && t2.includes('笔记.md'), t2);
+  check('文档目录单独点名', t2.includes('文档目录里的') && t2.includes('笔记.md'), t2);
   check('行范围说成人话', t2.includes('第 10 行') && t2.includes('50 行'), t2);
   const t3 = say('read_file', { path: 'E:\\别处\\x.txt' });
   check('两个根之外的路径 → 原样全路径（不猜位置）', t3.includes('E:/别处/x.txt'), t3);

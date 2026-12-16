@@ -272,38 +272,37 @@ console.log('\n[组 7] 工具接线（真调 executeTool）');
   fs.writeFileSync(outDoc, makeZip([{ name: 'word/document.xml', data: DOCX_XML }]));
   const opts = { docDir: DD };
 
-  const rd = await tools.executeTool('read_file', { path: inDoc }, WS, '', opts);
+  const rd = await tools.executeTool('read_file', { path: inDoc }, WS, opts);
   check('read_file + docDir → 提取正文（不是乱码）', !rd.error && typeof rd.content === 'string' && rd.content.indexOf('第一段&实体<测试>') >= 0, rd.error || String(rd.content).slice(0, 120));
   check('read_file 提取结果带「有损」note', !rd.error && /有损/.test(rd.note || ''), rd.note);
   // 不传 docDir 时 DD 根本不在可访问根里 → 先被 validatePathIn 的「路径越界」拦下（比 doctype 更靠前，
-  // 这正是「升级不扩权」的证据）；要验 doctype 那道闸本身，把 DD 挂成资料目录（在根里、但没有豁免）。
-  const rdNo = await tools.executeTool('read_file', { path: inDoc }, WS, '', {});
+  // 这正是「升级不扩权」的证据）。2026-12 资料目录取消后 docDir 是第二根唯一入口：
+  // 「在根里但无豁免」这个状态已不可能构造（docDir 非空即带豁免），原来那条对照断言随之删除。
+  const rdNo = await tools.executeTool('read_file', { path: inDoc }, WS, {});
   check('不传 docDir → 目录不在根里，路径越界先拦（升级不扩权）', !!rdNo.error && /路径越界/.test(rdNo.error), rdNo);
-  const rdMat = await tools.executeTool('read_file', { path: inDoc }, WS, DD, {});
-  check('DD 只当资料目录（无 docDir 豁免）→ doctype 照旧硬拦', !!rdMat.error && /禁止/.test(rdMat.error), rdMat);
-  const rdOut = await tools.executeTool('read_file', { path: outDoc }, WS, '', opts);
+  const rdOut = await tools.executeTool('read_file', { path: outDoc }, WS, opts);
   check('docDir 外的 docx（在工作目录里）→ 照旧拦', !!rdOut.error && /禁止/.test(rdOut.error), rdOut);
-  const rdPdf = await tools.executeTool('read_file', { path: path.join(DD, '附件.pdf') }, WS, '', opts);
+  const rdPdf = await tools.executeTool('read_file', { path: path.join(DD, '附件.pdf') }, WS, opts);
   check('docDir 内的坏 pdf → 走提取通道后明确报错（不是 doctype 硬拦，也不再吐乱码）', !!rdPdf.error && /文本层/.test(rdPdf.error) && !/禁止/.test(rdPdf.error), rdPdf);
-  const rdDeny = await tools.executeTool('read_file', { path: inDoc }, WS, '', { docDir: DD, denyPaths: [DD] });
+  const rdDeny = await tools.executeTool('read_file', { path: inDoc }, WS, { docDir: DD, denyPaths: [DD] });
   check('禁碰名单压过文档目录豁免（用户意志优先）', !!rdDeny.error, rdDeny);
 
-  const st = await tools.executeTool('search_text', { pattern: '实体', path: DD }, WS, '', opts);
+  const st = await tools.executeTool('search_text', { pattern: '实体', path: DD }, WS, opts);
   check('search_text 目录递归 → OOXML 提取后命中', !st.error && Array.isArray(st.matches) && st.matches.some((m) => /标书\.docx$/.test(m.file)), st);
   check('同次搜索里坏 pdf 提取失败被跳过（不炸整次搜索；docx 命中照常）', !st.error && st.matches.length >= 1, st.note);
-  const stNo = await tools.executeTool('search_text', { pattern: '实体', path: DD }, WS, DD, {});
-  check('DD 只当资料目录（无 docDir 豁免）搜索 → docx/pdf 都跳过且 note 报 2 个', !stNo.error && stNo.matches.length === 0 && /已跳过 2 个/.test(stNo.note || ''), stNo);
-  const stOne = await tools.executeTool('search_text', { pattern: '实体', path: inDoc }, WS, '', opts);
+  const stNo = await tools.executeTool('search_text', { pattern: '实体', path: DD }, WS, {});
+  check('不传 docDir 搜索 → 路径越界先拦（升级不扩权，与 read_file 同一道）', !!stNo.error && /路径越界/.test(stNo.error), stNo);
+  const stOne = await tools.executeTool('search_text', { pattern: '实体', path: inDoc }, WS, opts);
   check('search_text 直指单个 OOXML → 提取后搜（与 read_file 同一豁免）', !stOne.error && stOne.matches.length >= 1, stOne);
 
-  const wr = await tools.executeTool('write_file', { path: path.join(DD, '新.docx'), content: 'x' }, WS, '', opts);
+  const wr = await tools.executeTool('write_file', { path: path.join(DD, '新.docx'), content: 'x' }, WS, opts);
   check('write_file 不吃豁免（按文本写 docx = 写坏文件）', !!wr.error && /禁止/.test(wr.error), wr);
-  const ed = await tools.executeTool('edit_file', { path: inDoc, old_string: 'a', new_string: 'b' }, WS, '', opts);
+  const ed = await tools.executeTool('edit_file', { path: inDoc, old_string: 'a', new_string: 'b' }, WS, opts);
   check('edit_file 不吃豁免', !!ed.error && /禁止/.test(ed.error), ed);
   // 豁免通道读完后文件必须逐字节没动（提取是只读的）
   const crypto = require('crypto');
   const before = crypto.createHash('sha256').update(fs.readFileSync(inDoc)).digest('hex');
-  await tools.executeTool('read_file', { path: inDoc }, WS, '', opts);
+  await tools.executeTool('read_file', { path: inDoc }, WS, opts);
   const after = crypto.createHash('sha256').update(fs.readFileSync(inDoc)).digest('hex');
   check('提取通道只读：文件逐字节不变', before === after);
 

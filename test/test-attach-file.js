@@ -79,23 +79,23 @@ try {
   console.log('\n[组 A3] read_file 接线：登记放行 + 内容闸门一道不少');
   { // 组 A3 起是异步断言：直接 await（main 本身是 async；别再包 IIFE —— return promise 会让 finally 先删临时目录）
     // 越界但登记过 → 读得到（这是本功能的核心：用户亲手挑的文件视同授权）
-    const r1 = await T.executeTool('read_file', { path: good }, ws, '', { attachedFiles: [good] });
+    const r1 = await T.executeTool('read_file', { path: good }, ws, { attachedFiles: [good] });
     check('越界 + 登记过 → read_file 读得到正文', !r1.error && /报告/.test(r1.content || ''), r1);
     // 越界没登记 → 照旧拒
-    const r2 = await T.executeTool('read_file', { path: good }, ws, '', {});
+    const r2 = await T.executeTool('read_file', { path: good }, ws, {});
     check('越界 + 没登记 → 照旧拒（升级不扩权）', !!r2.error && /越界|只允许/.test(r2.error), r2);
     // 登记过但命中禁碰 → 仍拒（授权不豁免内容闸）
-    const r3 = await T.executeTool('read_file', { path: inPriv }, ws, '', { attachedFiles: [inPriv], denyPaths: [priv] });
+    const r3 = await T.executeTool('read_file', { path: inPriv }, ws, { attachedFiles: [inPriv], denyPaths: [priv] });
     check('登记过 + 禁碰命中 → 仍拒（用户意志优先）', !!r3.error && /禁碰名单/.test(r3.error), r3);
     // 登记过但是写死规则类型（.exe）→ 仍拒
     const exe = path.join(tmp, 'app.exe');
     fs.writeFileSync(exe, 'MZ');
-    const r4 = await T.executeTool('read_file', { path: exe }, ws, '', { attachedFiles: [exe] });
+    const r4 = await T.executeTool('read_file', { path: exe }, ws, { attachedFiles: [exe] });
     check('登记过 + 写死规则（.exe）→ 仍拒（授权不是旁路）', !!r4.error && /禁止/.test(r4.error), r4);
     // 工作目录内的文件：不登记也照旧读得到（老行为零变化）
     const inWs = path.join(ws, 'note.txt');
     fs.writeFileSync(inWs, 'ws note');
-    const r5 = await T.executeTool('read_file', { path: 'note.txt' }, ws, '', {});
+    const r5 = await T.executeTool('read_file', { path: 'note.txt' }, ws, {});
     check('工作目录内 + 不登记 → 老行为不变', !r5.error && /ws note/.test(r5.content || ''), r5);
 
     console.log('\n[组 A4] attachPreviewGate：与 read_file 同一套顺序');

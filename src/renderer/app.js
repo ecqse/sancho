@@ -20,11 +20,11 @@ Object.assign(globalThis, {
 
 // 内置工具定义（与主进程 tools.js 保持一致）
 const TOOLS = [
-  { type: 'function', function: { name: 'read_file', description: '读取文件内容（大文件自动分页：默认从第 1 行起最多 400 行，单页上限 32KB；返回里的 next_start_line 给出下一页起点）。【何时不用】回答不依赖本目录具体文件的问题（概念解释/通用知识/方案讨论）时不要调用，直接回答。【写死规则】Office/WPS/PDF 等工作文档、图片/音视频、可执行程序、系统与程序目录一律不读 —— 会被拒绝，并告诉你该怎么办。唯一例外：用户设置了「文档目录」时，该目录内的 docx/xlsx/pptx（新格式）与 PDF（文本层；扫描件/加密不行）可提取正文读取（有损，仅文本；老格式 doc/xls 仍不支持）。大工具输出会外置：结果里出现 spill_ref 时用本工具传 path=spill_ref 读回完整内容（同样分页）', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' }, start_line: { type: 'number', description: '起始行号（1 开始，默认 1）。配合返回的 next_start_line 翻页读完大文件' }, max_lines: { type: 'number', description: '本页最多读取的行数（默认 400，上限 2000）' } }, required: ['path'] } } },
-  { type: 'function', function: { name: 'list_dir', description: '列出目录内容。【何时不用】仅当任务需要定位/确认本目录中的具体文件时使用；概念解释、通用知识、闲聊等不依赖目录内容的问题一律不要调用，直接回答。【写死规则】系统目录、程序安装目录一律不列', parameters: { type: 'object', properties: { path: { type: 'string', description: '目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' } }, required: ['path'] } } },
-  { type: 'function', function: { name: 'search_text', description: '在文件或目录中按字面量搜索文本（不区分大小写）；目录递归，自动跳过 node_modules/.git 等。【何时不用】仅当需要查找本目录文件里的具体内容时使用；通用知识/概念问题不要靠搜目录来回答。【写死规则】工作文档（Office/WPS/PDF…）、图片/音视频与软件本体一律跳过。唯一例外：用户设置的「文档目录」内的 docx/xlsx/pptx 与 PDF（文本层）会提取正文参与搜索', parameters: { type: 'object', properties: { pattern: { type: 'string', description: '要搜索的文本（按字面量匹配，非正则）' }, path: { type: 'string', description: '文件或目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' } }, required: ['pattern', 'path'] } } },
-  { type: 'function', function: { name: 'write_file', description: '写入文件内容。【写死规则】Office/WPS/PDF 等工作文档与图片拒绝写入（按文本写会把用户的文件写坏）', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' }, content: { type: 'string', description: '文件内容' } }, required: ['path', 'content'] } } },
-  { type: 'function', function: { name: 'edit_file', description: '编辑文件（精确替换）。【写死规则】Office/WPS/PDF 等工作文档与图片拒绝编辑', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或资料目录内' }, old_string: { type: 'string', description: '要替换的文本' }, new_string: { type: 'string', description: '新文本' } }, required: ['path', 'old_string', 'new_string'] } } },
+  { type: 'function', function: { name: 'read_file', description: '读取文件内容（大文件自动分页：默认从第 1 行起最多 400 行，单页上限 32KB；返回里的 next_start_line 给出下一页起点）。【何时不用】回答不依赖本目录具体文件的问题（概念解释/通用知识/方案讨论）时不要调用，直接回答。【写死规则】Office/WPS/PDF 等工作文档、图片/音视频、可执行程序、系统与程序目录一律不读 —— 会被拒绝，并告诉你该怎么办。唯一例外：用户设置了「文档目录」时，该目录内的 docx/xlsx/pptx（新格式）与 PDF（文本层；扫描件/加密不行）可提取正文读取（有损，仅文本；老格式 doc/xls 仍不支持）。大工具输出会外置：结果里出现 spill_ref 时用本工具传 path=spill_ref 读回完整内容（同样分页）', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' }, start_line: { type: 'number', description: '起始行号（1 开始，默认 1）。配合返回的 next_start_line 翻页读完大文件' }, max_lines: { type: 'number', description: '本页最多读取的行数（默认 400，上限 2000）' } }, required: ['path'] } } },
+  { type: 'function', function: { name: 'list_dir', description: '列出目录内容。【何时不用】仅当任务需要定位/确认本目录中的具体文件时使用；概念解释、通用知识、闲聊等不依赖目录内容的问题一律不要调用，直接回答。【写死规则】系统目录、程序安装目录一律不列', parameters: { type: 'object', properties: { path: { type: 'string', description: '目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' } }, required: ['path'] } } },
+  { type: 'function', function: { name: 'search_text', description: '在文件或目录中按字面量搜索文本（不区分大小写）；目录递归，自动跳过 node_modules/.git 等。【何时不用】仅当需要查找本目录文件里的具体内容时使用；通用知识/概念问题不要靠搜目录来回答。【写死规则】工作文档（Office/WPS/PDF…）、图片/音视频与软件本体一律跳过。唯一例外：用户设置的「文档目录」内的 docx/xlsx/pptx 与 PDF（文本层）会提取正文参与搜索', parameters: { type: 'object', properties: { pattern: { type: 'string', description: '要搜索的文本（按字面量匹配，非正则）' }, path: { type: 'string', description: '文件或目录路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' } }, required: ['pattern', 'path'] } } },
+  { type: 'function', function: { name: 'write_file', description: '写入文件内容。【写死规则】Office/WPS/PDF 等工作文档与图片拒绝写入（按文本写会把用户的文件写坏）', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' }, content: { type: 'string', description: '文件内容' } }, required: ['path', 'content'] } } },
+  { type: 'function', function: { name: 'edit_file', description: '编辑文件（精确替换）。【写死规则】Office/WPS/PDF 等工作文档与图片拒绝编辑', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径：相对路径按工作目录解析；绝对路径须落在工作目录或文档目录内' }, old_string: { type: 'string', description: '要替换的文本' }, new_string: { type: 'string', description: '新文本' } }, required: ['path', 'old_string', 'new_string'] } } },
   { type: 'function', function: { name: 'run_command', description: '运行命令。【写死规则】命令里点名工作文档（Office/PDF…）、图片或系统/程序目录时，直接拒绝执行。【默认拒】装包命令（pip/npm install 等）与即席脚本（node -e / python -c 等）默认被拒，需用户在确认条上核对后勾选一次性豁免；别用脚本文件包装来绕。【别绕道】读文件用 read_file、找文本用 search_text、验语法用 check_syntax、跑测试用 run_tests、git 查状态/暂存/提交用 git 工具 —— 不要用脚本代劳：脚本没有分页与写死规则护栏，确认条上也难核对', parameters: { type: 'object', properties: { cmd: { type: 'string', description: '命令' } }, required: ['cmd'] } } },
   { type: 'function', function: { name: 'check_syntax', description: '检查 JS 文件语法（等价 node --check，只解析不执行、只读免确认）。批量传路径，逐个返回 ok/error。改完代码验语法用这个，别用 node -e / run_command 代劳', parameters: { type: 'object', properties: { files: { type: 'array', items: { type: 'string' }, description: '要检查的 .js/.mjs/.cjs 文件路径（相对路径按工作目录解析；一次最多 50 个）' } }, required: ['files'] } } },
   { type: 'function', function: { name: 'run_tests', description: '跑本仓测试（只认白名单入口）：默认全量单测（tools/run-tests.js）；filter 传子串只跑名字匹配的入口（如 "tools" / "doctype"）；e2e=true 改跑 e2e 全链路（e2e-run.ps1，需要构建产物与 mock server，耗时数分钟）。别用 run_command 拼 npm test 代劳', parameters: { type: 'object', properties: { filter: { type: 'string', description: '可选：只跑名字里含这个子串的测试入口（拼错=一个都没跑，会明确报错而不是假绿）' }, e2e: { type: 'boolean', description: '可选：true 时跑 e2e（e2e-run.ps1）而不是单测；默认 false' } }, required: [] } } },
@@ -1068,7 +1068,7 @@ function toolBrief(tc) {
   if (typeof ToolHuman !== 'undefined' && ToolHuman && typeof ToolHuman.describe === 'function') {
     try {
       const s = state.settings || {};
-      const d = ToolHuman.describe(tc, { workspace: s.workspace, materialsDir: s.materialsDir });
+      const d = ToolHuman.describe(tc, { workspace: s.workspace, docDir: s.docDir });
       if (d && d.text) return clipBrief(d.text, 76);
     } catch { /* 回落键值摘要 */ }
   }
@@ -1584,7 +1584,7 @@ function renderMessages(keepScroll) {
     /* 落点纪律（2026-12 三修，用户拍板「输出时界面留在对话的开始，不用每次输出完再返回第一段」）：
        不带 keepScroll 的重画**默认原地不动**。跳底只保留「换了一屏内容」的时刻：
        切会话 / 启动加载 / 占位→真身（ensureLoaded 到位）—— 那些时刻「看最新」才是默认。
-       发送后的落点不走这里：send() 用 renderMessages(true) + anchorToRound 把本轮提问钉到视口上部。
+       发送后的落点不走这里：send() 用 renderMessages(true) 保位 + anchorToRound 最小滚动兜底（五修）。
        为什么不再按 follow 分流跳底：旧规矩「流已收尾 → 无条件跳底」正是两宗报障的共同根 ——
        · 用户上滚阅读时输出恰好收尾：这一跳绕过跟随权把人拽回底部（阅读位被抢）；
        · 收尾/对账/滞后重锤那一刻新节点 cv 只有 420px 占位高，scrollHeight 是**假底**，
@@ -1645,6 +1645,9 @@ Object.assign(globalThis, {
   reserveAnchorRoom: ScrollMap.reserveAnchorRoom,
   maintainSpacer: ScrollMap.maintainSpacer,
   reclaimSpacer: ScrollMap.reclaimSpacer,
+  ensureQuestionVisible: ScrollMap.ensureQuestionVisible,
+  maintainStickyQuestion: ScrollMap.maintainStickyQuestion,
+  removeSticky: ScrollMap.removeSticky,
 });
 ScrollMap.configure({
   document: typeof document !== 'undefined' ? document : null, // 陷阱 95
@@ -2707,35 +2710,29 @@ async function send() {
   setComposerOpen(false); // 发送后自动收回成线（用户拍板的终版口径）；流式中也保持线态（2026-12「思考时也变成线」），停止走线尾风车 .cl-stop，流收尾经重渲染摘风车
 
   renderSidebar();
-  renderMessages(true); // 发送不跳底（阅读优先三修）：先保位，下一句把本轮提问钉到视口上部
+  renderMessages(true); // 发送保位：提问留在原位（五修「立马到顶部太突兀」），不跳底也不置顶
 
   // model 显式带上闸门算过的那一个（同一把尺：闸门 / 截断 / 请求 / 记账都用 useModel）
   beginStream(sess, aiMsg.id, undefined, Object.assign(routeOpts(pick), { model: useModel }));
-  // ⚠ 必须在 beginStream **之后**（2026-12 四修，用户三报「还是不会到顶」的真根因）：
-  //   锚挂在流上（st.anchorMid）、垫片也读 streaming() —— beginStream 之前 state.streaming
-  //   是 null，anchorToRound 的挂锚/垫垫片全部静默空转，前两轮修复在真机上全是死接线
-  //   （模块测试全绿但没人测发送顺序，教训见 test-send-anchor.js 的接线级断言）。
-  //   beginStream 里 addStream 同步入册，getter 立刻取得到；且上下文提示条也已插好，
-  //   锚测量把它算进去，靶更准。
-  anchorToRound(userMsg.id); // 用户拍板「输出时界面留在对话的开始」：锚在**我这句话**上，答案在下方生长
+  // ⚠ 必须在 beginStream **之后**（2026-12 四修教训保留）：questionMid 挂在流上、
+  //   吸顶条也读 streaming() —— beginStream 之前 state.streaming 是 null，挂上去全是死接线。
+  anchorToRound(userMsg); // 五修：最小滚动兜底 + 挂吸顶条身份；答案由 followBottom 带着平滑下移
   scheduleSave(sess); // 新建/续写都只动这一条：save-one 对不存在的 id 会追加行（store.upsertSession），不必整库
 }
 
-/* 发送后的锚定（2026-12 阅读优先三修，用户拍板「输出时界面留在对话的开始，不用每次输出完还要
-   返回第一段」）：把**本轮提问**钉到视口上部（留 64px 标题区），答案在下方生长、视口不动。
-   走 smoothScrollToNode 的迭代钉靶（cv 占位高会漂靶，见 scroll-map.js 头注）——不许自己写
-   scrollTop = scrollHeight 那套（假底 = 白屏根因）。找不到节点（畸形数据）就保持原位，不猜。 */
-function anchorToRound(userMsgId) {
-  // 锚定维持（2026-12「还是不会到顶」）：发送那一拍回答还是空的，scrollTop 被钳在当时的
-  // max —— 缓动最多把提问带到半屏。把锚挂到流上，advanceStream 每帧 maintainAnchor
-  // 随内容生长把提问补钉到 64px 线（只向下补；任何真手势交权即停，见 scroll-map.js）。
+/* 发送后的落点（2026-12 五修，用户「问题立马就到页面顶部，看着有点突兀」+「长答案时提问
+   别滚出屏幕上缘」）：不再把提问钉到顶部 —— 发送那一拍只做**最小滚动**（提问被输入条遮住
+   下半截才补到完整可见，否则一像素不动）；答案在下方生长，followBottom 每帧指数趋近底部，
+   提问随内容从底部缓缓升到顶部；即将滚出上缘时收成一行吸顶条（maintainStickyQuestion）。
+   旧「置顶 + 垫片」三件（maintainAnchor/reserveAnchorRoom/maintainSpacer）随本批退役。 */
+function anchorToRound(userMsg) {
   const st = state.streaming;
-  if (st) st.anchorMid = userMsgId;
-  // 二修（再截图「还是不会到顶」）：补推治不了「物理没路」—— 提问下方不足一屏时 max < want。
-  // 先垫底部垫片预留余量，缓动那一拍就有路直达 64px 线，不用等内容长够（见 scroll-map.js）。
-  reserveAnchorRoom();
-  const node = document.querySelector(`#messages [data-mid="${userMsgId}"]`);
-  if (node) smoothScrollToNode(node);
+  if (st) {
+    st.questionMid = userMsg.id;
+    st.questionAnchorMid = userMsg.id; // 常驻副本：yieldFollow 交权清 questionMid 后，resumeFollow 靠它接回吸顶条身份
+    st.questionText = firstText(userMsg).replace(/\s+/g, ' ').trim().slice(0, 120) || '（图片提问）';
+  }
+  ensureQuestionVisible(userMsg.id);
 }
 
 // 发起一次流式请求：history 截止到指定助手消息之前
@@ -2877,9 +2874,10 @@ function beginStream(sess, aiMsgId, prefix, opts) {
     lastReleaseAt: 0, starveShown: false,
     startTs: 0, lastSec: -1,
     isContinue: !!prefix, // 续写模式：finalize 时合并 usage，不覆盖前半截计数
-    follow: false, // 阅读优先（2026-12 三修，用户拍板「输出时界面留在对话的开始」）：默认**不跟底**。
-    // 想看直播有两条显式路：滚轮向下滚到贴底（wheel 重夺）或点「↓ 回到底部」（resumeFollow）。
-    // 旧默认 true 是「输出时页面随着内容向下滑、完了还要自己滚回第一段」的直接来源。
+    follow: true, // 五修（2026-12「问题立马到顶部太突兀」）：默认**跟底** —— 发送后提问留在原位，
+    // 答案在下方生长、视口每帧指数趋近底部，提问随内容从底部缓缓升到顶部（吸顶条兜底不出上缘）。
+    // 旧默认 false + 置顶锚定是「一步位移 + 立刻一大片空白」的直接来源。用户上滚阅读仍走
+    // yieldFollow 交权（follow=false 不拽），点「回到底部」resumeFollow 重夺 —— 两条老路不变。
     toolCalls: [], // 本条流的待确认工具（并行时各会话互不干扰）
     toolRound: 0, toolMaxRounds: 48, toolRun: null, // 本轮执行进度（批次 14）：{index,total,name,approve}
     usageRounds: null, // 工具轮 usage 按 round 去重攒（onToolCall），finalizeStream 合并进 msg.usage —— 看板不再丢前 N-1 轮
@@ -3047,7 +3045,7 @@ function finalizeStream(payload, isError) {
   const st = state.streamsById.get(payload.requestId);
   if (!st) return;
   const wasActive = st.sessionId === activeSessionId();
-  if (wasActive) { clearToolConfirmUI(); reclaimSpacer(); } // 流一旦结束（含异常），确认态必须释放；余量垫片同刻回收（clamp 防拽）
+  if (wasActive) { clearToolConfirmUI(); reclaimSpacer(); removeSticky(); } // 流一旦结束（含异常），确认态必须释放；吸顶条同刻摘（reclaimSpacer 五修后为 no-op 兼容壳）
   clearToolRunUI(); // 执行进度条同理：流结束（含异常/停止）就不该再挂着
   const sess = state.sessions.find((x) => x.id === st.sessionId);
   const msg = sess && sess.messages.find((m) => m.id === st.messageId);
@@ -3504,8 +3502,7 @@ function advanceStream(st, ts, isActive) {
     }
     if (isActive) {
       updateStreamingNode(st);
-      maintainSpacer(); // 垫片：锚活着总高恒定（长缩缩补）；锚退位后逐帧缩零退场
-      maintainAnchor(); // 锚定维持：把本轮提问补钉到顶（follow=false 且有锚才动）
+      maintainStickyQuestion(); // 提问吸顶条：即将滚出上缘时收成一行（五修「长答案别丢提问」）
       maybeScroll(false); // 流式跟随：指数趋近底部，不走缓动动画
       /* 渲染侧饥饿（2026-09-24）：**有积压、但已经 ≥2s 一个字都没吐出去** —— 这就是「数据在到、
          画面没跟上」的形状（rAF 被限流/停帧；光标是 CSS 动画，照旧在闪，所以它最容易被误读成
@@ -4418,8 +4415,8 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
 
   // 余额查询：设置对话框内的安静动作（2026-12 恢复，用户明确要）
   $('#balance-query').addEventListener('click', queryBalanceInSettings);
-  // 工作目录 / 资料目录（批次 36）：同一个对话框、同一套「填进表单」的动作。
-  // 点选**不等于保存** —— 路径要先经过 settings:save 才落盘（与工作目录同一条路，见 saveSettings）。
+  // 工作目录 / 文档目录：同一个对话框、同一套「填进表单」的动作（第二根批次 36 曾是「资料目录」，
+  // 2026-12 取消 —— 与文档目录能力重叠）。点选**不等于保存** —— 路径要先经过 settings:save 才落盘。
   const bindPickDir = (btnSel, inputSel, title) => {
     $(btnSel).addEventListener('click', async () => {
       const r = await window.api.pickWorkspace({ title });
@@ -4427,7 +4424,6 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
     });
   };
   bindPickDir('#pick-workspace', '#set-workspace', '选择工作目录');
-  bindPickDir('#pick-materials', '#set-materials', '选择资料目录');
   bindPickDir('#pick-docdir', '#set-docdir', '选择文档目录');
   $('#undo-btn').addEventListener('click', undoDelete);
   // 会话内检索（2026-12）：nav-bar「问过的」/ Ctrl+F 唤出，Esc 关闭；输入与命中行的绑定在模块里。
@@ -4532,9 +4528,8 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
     requestAnimationFrame(drainProgScroll);
   })();
   // 用户主动滚轮/触摸 = 打断缓动动画；向上滚 = 交出跟随权；向下滚且已贴底 = 重夺（真手势才配重夺）
-  // 交权统一走 yieldFollow：follow=false **和锚定维持退位**是同一件事的两半 ——
-  // 只置 follow 不清 anchorMid 的话，用户向下阅读会被 maintainAnchor 每帧拽回提问处。
-  const yieldFollow = () => { const st = state.streaming; if (st) { st.follow = false; st.anchorMid = ''; } };
+  // 交权统一走 yieldFollow：follow=false 即「不拽」（五修后无锚定维持，清 questionMid 让吸顶条退位）
+  const yieldFollow = () => { const st = state.streaming; if (st) { st.follow = false; st.questionMid = ''; } };
   $('#messages').addEventListener('wheel', (e) => {
     cancelScrollAnim();
     if (!state.streaming) return;

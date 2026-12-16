@@ -1,12 +1,12 @@
-/* test-send-anchor.js — 发送锚定的**接线级**回归（2026-12 四修，用户三报「还是不会到顶」）
+/* test-send-anchor.js — 发送接线级回归（2026-12 五修，用户「问题立马就到页面顶部太突兀」+「长答案别丢提问」）
  *
- * 病根不在滚动模块而在发送顺序：send() 原来先 anchorToRound 后 beginStream —— 锚挂在流上
- * （st.anchorMid）、垫片也读 streaming()，beginStream 之前 state.streaming 是 null，于是挂锚/
- * 垫垫片全部静默空转：补推与垫片两个模块修复在真机上全是死接线。模块单测全绿（手工喂流），
- * 没人测真实发送顺序 —— 本文件补的就是这一层：真跑 send()，断言「锚挂上了 + 垫片垫出来了」。
+ * 四修教训保留：anchorToRound 把身份挂在 state.streaming 上，send() 里它必须排在 beginStream
+ * **之后** —— 之前 state.streaming 是 null，挂上去全是死接线（模块单测手工喂流全绿抓不到）。
+ * 五修换契约：不再「置顶 64px + 垫片 236」，改为「吸顶条身份（questionMid/questionText）挂上流 +
+ * follow 默认 true + 不垫垫片 + 发送不置顶」。本文件真跑 send() 钉这一层接线。
  *
- * 负例对照：复现旧顺序现场（消息已渲染、流还没出生）调 anchorToRound，断言两个签名必须消失 ——
- * 证明判据对这次的病敏感，旧顺序下必红，而不是又一套假绿。
+ * 负例对照：复现旧顺序现场（消息已渲染、流还没出生）调 anchorToRound，断言身份挂不上 ——
+ * 证明判据对那个病敏感，旧顺序下必红，而不是又一套假绿。
  *
  * 装载形状照 test-context-guard.js 先例：marked/DOMPurify 桩 + 真 shared 三件 + 真 scroll-map +
  * app.js；其余渲染层模块不装（app.js 对它们都有 typeof 守卫），renderMessages 换最小桩
@@ -160,7 +160,7 @@ function makeCtx() {
 }
 
 // 沙箱内公共准备：真接线 + 最小渲染桩 + 一条接口。renderMessages 只建 data-mid 节点
-// （本测试的靶是「锚有没有挂上流、垫片有没有垫出来」，不是渲染）。
+// （本测试的靶是「身份有没有挂上流、发送有没有置顶/垫垫片」，不是渲染）。
 const SETUP = `
   state.settings = {}; // boot 卡首 await 没填，手工摆（同 context-guard 先例）
   state.settings.providers = [{ id: 'p1', baseUrl: 'https://api.test', apiKey: 'k', model: 'm1', models: ['m1'] }];
@@ -174,7 +174,7 @@ const SETUP = `
     for (const m of (sess && sess.messages) || []) {
       const d = document.createElement('div');
       d.setAttribute('data-mid', m.id);
-      d.getBoundingClientRect = () => ({ top: 500 });
+      d.getBoundingClientRect = () => ({ top: 500, bottom: 560 });
       box.appendChild(d);
     }
   };
@@ -182,8 +182,8 @@ const SETUP = `
 `;
 
 (async () => {
-  /* ---- 正例：真跑 send()，锚与垫片必须活着 ---- */
-  console.log('\n[1] send() 接线：锚挂上流 + 垫片垫出余量');
+  /* ---- 正例：真跑 send()，五修契约「身份挂上流 + 不置顶 + 不垫垫片」 ---- */
+  console.log('\n[1] send() 接线：吸顶条身份挂上流 + 发送不置顶不垫片');
   {
     const { ctx, chatCalls } = makeCtx();
     const r = await vm.runInContext(`(async () => {
@@ -193,19 +193,26 @@ const SETUP = `
       const sp = document.querySelector('#anchor-spacer');
       return {
         streaming: !!st,
-        anchorMid: st ? st.anchorMid : null,
+        questionMid: st ? st.questionMid : null,
+        questionText: st ? st.questionText : null,
+        follow: st ? st.follow : null,
         userId: ((state.draft || state.sessions[0]).messages[0]).id,
         spacerH: sp ? sp.style.height : null,
+        scrollTop: box.scrollTop,
       };
     })()`, ctx);
     check('send 真发起流（chatStart 被调一次）', chatCalls.length === 1, chatCalls.length);
     check('锚定时流已出生（state.streaming 非空）', r.streaming === true);
-    check('锚挂上了本轮提问（旧顺序这里必为 null —— 死接线签名）', r.anchorMid === r.userId, r);
-    // want = 500-0+0-64 = 436；deficit = 436+400-600 = 236
-    check('垫片垫出余量 236px（旧顺序这里必为 null）', r.spacerH === '236px', r.spacerH);
+    check('吸顶条身份挂上本轮提问（旧顺序这里必为 null —— 死接线签名）', r.questionMid === r.userId, r);
+    check('吸顶条文案非空（questionText = 提问文本）', typeof r.questionText === 'string' && r.questionText.length > 0, r.questionText);
+    check('follow 默认 true（答案由 followBottom 带着平滑下移，不置顶）', r.follow === true, r.follow);
+    check('五修不垫垫片（#anchor-spacer 恒 null）', r.spacerH === null, r.spacerH);
+    // 几何：提问 top=500/bottom=560、盒高 400 ⇒ visibleBottom=304、gap=256；max=600-400=200 ⇒ 钳到 200。
+    // 旧置顶契约这里会垫垫片把 scrollTop 推到 436；新契约只做最小滚动（≤max=200），远小于 436。
+    check('发送不置顶：scrollTop 只做最小滚动（钳到 max=200，远小于旧置顶 want=436）', r.scrollTop === 200, r.scrollTop);
   }
 
-  /* ---- 负例对照：旧顺序那一刻「流未出生」，anchorToRound 的两个签名必须消失 ----
+  /* ---- 负例对照：旧顺序那一刻「流未出生」，anchorToRound 的身份签名必须挂不上 ----
      不真跑 send()（beginStream 置空后 send 尾段会在空流上抛，那是另一回事）：
      直接复现旧顺序的现场 —— 消息已渲染、流还没出生 —— 调 anchorToRound，量签名。 */
   console.log('\n[2] 负例：流未出生时调 anchorToRound = 旧顺序现场，判据必须敏感');
@@ -218,12 +225,12 @@ const SETUP = `
       sess.messages.push({ id: 'u-neg', role: 'user', createdAt: Date.now(), content: 'x' },
                          { id: 'a-neg', role: 'assistant', createdAt: Date.now(), content: '' });
       renderMessages(true);
-      anchorToRound('u-neg'); // 旧顺序：beginStream 之前调它
+      anchorToRound({ id: 'u-neg', content: 'x' }); // 旧顺序：beginStream 之前调它（五修签名收 msg 对象）
       const sp = document.querySelector('#anchor-spacer');
       return { streaming: !!state.streaming, spacerH: sp ? sp.style.height : null };
     })()`, ctx);
     check('流未出生（state.streaming 空）—— 旧顺序现场复现', r.streaming === false);
-    check('流未出生时垫片不垫（证明正例「236px」抓的就是这个病）', r.spacerH === null, r.spacerH);
+    check('流未出生时不垫垫片（五修后恒不垫；证明正例判据不是恒真）', r.spacerH === null, r.spacerH);
   }
 
   console.log('\nSEND-ANCHOR-TEST pass=' + pass + ' fail=' + fail);

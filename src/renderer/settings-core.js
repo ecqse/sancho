@@ -556,8 +556,7 @@
     $('#set-system').value = s.systemPrompt || '';
     $('#set-greetings').value = s.greetings || '';
     $('#set-workspace').value = s.workspace || '';
-    $('#set-materials').value = s.materialsDir || ''; // 资料目录（批次 36）
-    $('#set-docdir').value = s.docDir || ''; // 文档目录（方案 B）：留空 = 不启用
+    $('#set-docdir').value = s.docDir || ''; // 文档目录（方案 B）：留空 = 不启用；2026-12 起也是第二可写根（原「资料目录」已取消）
     // 禁碰名单（2026-12）：一行一个路径回填；主进程真源是数组，界面是 textarea
     $('#set-deny-paths').value = (Array.isArray(s.denyPaths) ? s.denyPaths : []).join('\n');
     $('#set-debug').checked = !!s.debugMode;
@@ -822,8 +821,7 @@
       aliyunAkId: $('#set-akid').value.trim(),
       aliyunAkSecret: $('#set-aksecret').value.trim(),
       workspace: $('#set-workspace').value.trim(),
-      materialsDir: $('#set-materials').value.trim(), // 资料目录（批次 36）：留空 = 不启用
-      docDir: $('#set-docdir').value.trim(), // 文档目录（方案 B）：留空 = 不启用；只放 OOXML 的读
+      docDir: $('#set-docdir').value.trim(), // 文档目录（方案 B）：留空 = 不启用；第二可写根 + OOXML/PDF 读豁免（原「资料目录」2026-12 已取消）
       // 禁碰名单（2026-12）：textarea 一行一个 → 去空行/首尾空白/去重（大小写不敏感，Windows 语义）。
       // 判定真源在主进程 shared/denylist.js；这里只做形状归一，不做判定。
       denyPaths: (() => {

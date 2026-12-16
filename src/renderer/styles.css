@@ -663,6 +663,34 @@ body.no-msgs #nav-bar { display: none; }
   max-width: 70%;
   color: var(--ink);
 }
+/* 提问吸顶条（2026-12 五修「长答案时提问别滚出上缘」）：提问即将滚出视口上缘时收成一行，
+   钉在标题带（56px）正下方。absolute 悬浮不占 #messages 流内高度 ⇒ 不影响 scrollHeight/跟随判据。
+   单行省略 + 点击跳回原问题（scroll-map.js maintainStickyQuestion 挂摘）。实底 --bg 盖住底下滚过的正文。 */
+#sticky-question {
+  position: absolute;
+  top: 56px;
+  left: calc(48px + var(--msg-gutter));
+  right: 48px;
+  max-width: 880px;
+  margin: 0 auto;
+  z-index: 4; /* 标题带 z5 之下、正文之上 */
+  display: block;
+  width: calc(100% - 96px - var(--msg-gutter));
+  text-align: right;
+  font: inherit;
+  font-size: 13px;
+  color: var(--dim);
+  background: var(--bg);
+  border: none;
+  border-bottom: 1px solid var(--hairline);
+  padding: 6px 2px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#sticky-question:hover { color: var(--ink); }
+#sticky-question[hidden] { display: none; }
 .msg-ai { position: relative; }
 .msg-ai .msg-bubble { background: transparent; }
 /* 长文置顶折叠摘要 */

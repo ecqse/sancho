@@ -10,7 +10,7 @@
  *   （2026-09-19 实锤事故）；decision===false 是已拒绝不是未决，判据不能写 !t.decision；
  * · 只读免确认、敏感只读降级为需确认（判定真源 src/shared/sensitive.js，主进程下发的那一位
  *   优先）、write/edit 会话级信任（run_command 永远每次问）；
- * · 自身源码树闸门：工作目录/资料目录落在应用自己的源码树里时信任**有意不生效**（那是唯一
+ * · 自身源码树闸门：工作目录/文档目录落在应用自己的源码树里时信任**有意不生效**（那是唯一
  *   一条「AI 改自己正在跑的代码」的路，热加载会把改动送进正在用的实例）——这是减风险闸门
  *   不是沙箱，真拦阻在确认条上的人；算不出根时宁可收紧，不许静默消失（陷阱 53）；
  * · 全部已决（纯只读/信任批次）→ 直接提交不入 DOM：确认条闪一帧又消失比不闪更糟；
@@ -236,13 +236,13 @@
   }
 
   /* 自身源码树闸门在批次 36 就多了一个要问的对象：**任何一个可写根**落在源码树里吗？
-     只按工作目录判会漏掉资料目录 —— 用户把资料目录指进仓库，那条路上写工具就能改 src/，
-     而会话级信任在资料目录这一根上照样生效（= 一路自动放行直接落到正在跑的代码上，
+     只按工作目录判会漏掉文档目录 —— 用户把文档目录指进仓库，那条路上写工具就能改 src/，
+     而会话级信任在文档目录这一根上照样生效（= 一路自动放行直接落到正在跑的代码上，
      正是这道闸门存在的理由）。判据按**根**、不按被写的那个文件（见 CODEMAP 里那条「别改成
      按被写的文件判」：那是把精确判据换成近似，还会丢掉 test/ 那边）。 */
   function rootsInsideAppSource(st) {
     const s = st || {};
-    return workspaceInsideAppSource(s.workspace) || workspaceInsideAppSource(s.materialsDir);
+    return workspaceInsideAppSource(s.workspace) || workspaceInsideAppSource(s.docDir);
   }
 
   /* 敏感只读（隐私批次 8 起，批次 31 收口）：**判定真源只有一份** src/shared/sensitive.js
@@ -321,7 +321,7 @@
     if (human && typeof human.describe === 'function') {
       try {
         const s = settings() || {};
-        const d = human.describe({ name: r.name, arguments: r.arguments }, { workspace: s.workspace, materialsDir: s.materialsDir });
+        const d = human.describe({ name: r.name, arguments: r.arguments }, { workspace: s.workspace, docDir: s.docDir });
         if (d && d.text) what = d.text;
       } catch { /* 回落工具名 */ }
     }
@@ -392,7 +392,7 @@
       if (human && typeof human.describe === 'function') {
         try {
           const s = settings() || {};
-          const d = human.describe(tc, { workspace: s.workspace, materialsDir: s.materialsDir });
+          const d = human.describe(tc, { workspace: s.workspace, docDir: s.docDir });
           if (d && d.text) { humanLine = d.text; nameLabel = d.action || nameLabel; }
         } catch { /* 回落旧显示 */ }
       }
@@ -445,12 +445,12 @@
         : '';
       // 应用自身源码树闸门压住了会话级信任：把「为什么这次没自动放行」摊在条子上（不许静默收紧）
       const ownRepoNoteHtml = gatedWriteTool
-        ? `<div class="tool-confirm-note own-repo">工作目录或资料目录落在应用自己的源码目录里（${escapeHtml(ownRepoRoot)}）：这条路上写类工具**逐次确认** —— `
+        ? `<div class="tool-confirm-note own-repo">工作目录或文档目录落在应用自己的源码目录里（${escapeHtml(ownRepoRoot)}）：这条路上写类工具**逐次确认** —— `
           + '改这里有两层后果：主进程的 tools.js / chat-service.js 是热加载的，改完立刻生效、可能进到正在用的这个实例里（其余源码要刷新或重启）；test/ 里是「验什么算通过」的夹具，改它等于改考卷。所以这里不吃「本会话已信任」。</div>'
         : '';
       // 脚本记忆被源码树闸门压住：把「为什么这次没自动放行」摊出来（同 ownRepoNoteHtml 取向）
       const gatedScriptNoteHtml = gatedScript
-        ? `<div class="tool-confirm-note own-repo">这段脚本本会话批准过，但工作目录或资料目录落在应用自己的源码目录里（${escapeHtml(ownRepoRoot)}）：脚本能改这里的代码、可能被热加载进正在用的实例 —— 所以不吃「已批准记忆」，逐次确认。</div>`
+        ? `<div class="tool-confirm-note own-repo">这段脚本本会话批准过，但工作目录或文档目录落在应用自己的源码目录里（${escapeHtml(ownRepoRoot)}）：脚本能改这里的代码、可能被热加载进正在用的实例 —— 所以不吃「已批准记忆」，逐次确认。</div>`
         : '';
       const warnHtml = outsidePaths.length
         ? `<div class="tool-confirm-warn">⚠ 这条命令会把输出写到工作目录外面：${outsidePaths.map(escapeHtml).join('、')}`

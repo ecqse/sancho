@@ -472,10 +472,9 @@
   report.stopSceneInfo = sceneStr();
   report.stopSceneOk = !stopWhy;
   if (!stopWhy) {
-    // 滚动契约三修（2026-12 用户拍板「输出时界面留在对话的开始」）：默认不跟底（follow=false），视口停在发送时锚定的提问处。
-    // 显式跟随（点「回到底部」）由 followOptIn 段单独验。
-    // 内容在本窗口里没长（已经到底了）时不动本来就是对的，旧写法那一条必然假红
-    report.scrollFollows = follow === false; // 契约三修（2026-12「输出时界面留在对话的开始」）：默认不跟底
+    // 滚动契约五修（2026-12 用户「问题立马到顶部太突兀」）：默认**跟底**（follow=true），发送后提问留在原位、
+    // 答案往下长视口平滑下移。上滚交权不拽由 scrollStays 段单独验；显式跟随由 followOptIn 段验。
+    report.scrollFollows = follow === true; // 契约五修：默认跟底（答案生长驱动滚动，不一步置顶）
     report.scrollStaysInfo = 'scrollTop ' + s0 + '->' + mbox.scrollTop + ' gap=' + Math.round(gap) + ' follow=' + follow;
     document.querySelector('#send-btn').click();
     await wait(() => document.querySelector('#send-btn').textContent === '↑');
@@ -498,14 +497,14 @@
   report.partialKept = tailAi.querySelector('.md').textContent.trim().length > 0;
   report.sessionCount = document.querySelectorAll('.session-item').length;
 
-  /* ---------------- 滚动契约三修（2026-12 用户拍板「输出时界面留在对话的开始」）----------------
+  /* ---------------- 滚动契约五修（2026-12 用户「问题立马到顶部太突兀」+「长答案别丢提问」）----------------
      两条路各钉各的，都要真跑过：
-     ① 默认不跟底：发送后视口锚在本轮提问上（anchorToRound），输出全程 + 收尾一像素不动。
-        上面 scrollFollows/scrollStaysInfo 已钉「输出期间不拽人」；这里补「锚在提问处」+「收尾也不拽」。
+     ① 默认跟底 + 发送不置顶：发送后提问留在原位（不拽到顶），答案往下长视口平滑下移；收尾不拽。
+        上面 scrollFollows/scrollStaysInfo 已钉「跟底 + 上滚不拽」；这里补「发送不置顶」+「收尾也不拽」。
      ② 显式跟随：流式中点「回到底部」（resumeFollow）→ 跟随权回来 + 视口真跟到底。
      量具纪律同本文件一贯：判落点/事件，不判「这一刻的画面」；环境没测到写 SKIP(env)。
-     锚定判据放宽到「提问留在视口上部」而非精确 64px：短内容会被 scrollTop 钳制到顶（offset≈padding），
-     精确像素会假红；只要提问没被拽去底部、还在上半屏，就满足用户「留在对话开始」的要求。 */
+     发送落点判据：提问发送后仍在视口内、且没被拽到标题线（off 明显大于 64）—— 短内容会被 scrollTop
+     钳制，精确像素会假红；只要提问没被一步 teleport 到顶，就满足用户「不突兀」的要求。 */
   {
     document.querySelector('#new-chat').click();
     const inputF = document.querySelector('#input');
@@ -523,18 +522,20 @@
     if (sessF) for (let i = sessF.messages.length - 1; i >= 0; i--) {
       if (sessF.messages[i].role === 'user') { lastUser = document.querySelector('#messages [data-mid="' + sessF.messages[i].id + '"]'); break; }
     }
-    await sleep(600); // 给 anchorToRound 的迭代钉靶 + 短缓动留收敛时间
+    await sleep(120); // 发送那一拍只做最小滚动（无缓动），稍等渲染落定即可量
     const anchorOff = lastUser ? Math.round(lastUser.getBoundingClientRect().top - boxF.getBoundingClientRect().top) : -9999;
     report.sendAnchorInfo = 'anchorOff=' + anchorOff + ' boxH=' + boxF.clientHeight;
-    report.sendAnchorsToQuestion = anchorOff >= -4 && anchorOff <= Math.max(200, boxF.clientHeight * 0.5);
-    // ① 输出期间 + 收尾：视口不被拽走（默认 follow=false）
+    // 五修：发送不置顶 —— 提问没被拽到标题线（off>100），且仍在视口内（off<clientHeight）。
+    // 旧契约钉 off≈64（置顶）；新契约钉「不置顶」。短内容钳制到顶时 off 可能≈padding，给下限容差。
+    report.sendKeepsQuestionInPlace = anchorOff > 100 && anchorOff < boxF.clientHeight;
+    // ① 输出期间 + 收尾：视口不被「收尾那一跳」拽走（五修后 follow=true 跟底是平滑的，收尾不写 scrollTop）
     const topDuring = boxF.scrollTop;
     await wait(() => document.querySelector('#send-btn').textContent === '↑', 25000);
     await sleep(400); // 收尾重渲染 + 可能的滞后补画都跑完
     const topAfter = boxF.scrollTop;
-    // followDuring===false（流在跑、默认不跟）或 null（采样前流已收尾）都算「没有跟随权可拽」；
-    // 真正的判据是视口一像素不动。旧写法只认 ===false，把「流太快结束」误判成红。
-    report.noYankOnFinalize = Math.abs(topAfter - topDuring) <= 4 && (followDuring === false || followDuring === null);
+    // 五修后 follow 默认 true（跟底），收尾时可能已 null（流没了）—— true/false/null 都接受，
+    // 核心判据是「收尾那一跳没把视口拽走」（top 变化 ≤4px）。
+    report.noYankOnFinalize = Math.abs(topAfter - topDuring) <= 4 && (followDuring === true || followDuring === false || followDuring === null);
     report.noYankInfo = 'top ' + topDuring + '->' + topAfter + ' followDuring=' + followDuring;
     // ② 显式跟随：再发一条，流式中点「回到底部」→ 跟随权回来 + 真跟到底
     ensureComposerOpen();
@@ -560,6 +561,71 @@
     // 收尾：把在途流停掉收干净，别留给后面的步骤
     if (state.streaming) document.querySelector('#send-btn').click();
     await wait(() => document.querySelector('#send-btn').textContent === '↑', 15000);
+  }
+
+  /* ---------------- 提问吸顶条（五修「长答案别丢提问」的真机验证，2026-12）----------------
+     上一场 e2e 没测到它：mock 默认流 ~270 字，content=858/view=763，提问根本没被推出上缘。
+     这里就问「写一篇小散文」：mock 随便吐一篇长散文（比视口长就行，不量字数），
+     提问被**真的**推出上缘，钉四件事：
+     ① 提问滚出上缘后吸顶条出现、文案=提问、钉在标题带下（top≈56，absolute 不占流内高度）；
+     ② 点吸顶条 → 平滑跳回原提问（提问回到视口内）；
+     ③ 跳回后提问在 56 线之下 → 条子摘掉（滞后带 64 防抖）；
+     ④ 流收尾 → 条子必摘（finalizeStream 的 removeSticky）。
+     量具纪律同本文件一贯：判事件/落点，不判「这一刻的画面」；环境没测到写 SKIP(env)。 */
+  {
+    document.querySelector('#new-chat').click();
+    const inputS = document.querySelector('#input');
+    ensureComposerOpen();
+    inputS.value = '写一篇小散文';
+    inputS.dispatchEvent(new Event('input'));
+    document.querySelector('#send-btn').click();
+    await wait(() => !!document.querySelector('#send-btn.stop svg'), 10000);
+    const boxS = document.querySelector('#messages');
+    const sessS = state.draft || activeSession();
+    let qNode = null;
+    if (sessS) for (let i = sessS.messages.length - 1; i >= 0; i--) {
+      if (sessS.messages[i].role === 'user') { qNode = document.querySelector('#messages [data-mid="' + sessS.messages[i].id + '"]'); break; }
+    }
+    const qTop = () => qNode ? Math.round(qNode.getBoundingClientRect().top - boxS.getBoundingClientRect().top) : 9999;
+    // 等提问真被推出上缘（top<56）。流 ~9s，给 12s；等不到 = 这次没测到（答案不够长/帧被节流）
+    let pushed = true;
+    try { await wait(() => qTop() < 56, 12000); } catch { pushed = false; }
+    if (!pushed) {
+      const why = 'SKIP(env): 12s 内提问没被推出上缘（qTop=' + qTop() + ' content=' + boxS.scrollHeight + ' view=' + boxS.clientHeight + '）';
+      report.stickyQuestionShows = why; report.stickyQuestionInfo = why;
+      report.stickyClickReturns = why; report.stickyGoneAfterReturn = why; report.stickyGoneOnFinalize = why;
+    } else {
+      // 条子由每帧 maintainStickyQuestion 挂，等它真出现（≤2s）
+      let bar = null;
+      try { await wait(() => { const b = document.querySelector('#sticky-question'); return b && !b.hidden && b.textContent; }, 2000); bar = document.querySelector('#sticky-question'); } catch {}
+      const barR = bar ? bar.getBoundingClientRect() : null;
+      const mainR = (document.querySelector('#main') || document.body).getBoundingClientRect();
+      const barTop = barR ? Math.round(barR.top - mainR.top) : -9999;
+      report.stickyQuestionInfo = 'qTop=' + qTop() + ' barTop=' + barTop + ' text=' + JSON.stringify(bar ? bar.textContent : '') + ' content=' + boxS.scrollHeight;
+      // 钉在标题带下（56±8 容差：字体度量/边框的亚像素差），文案=提问原文
+      report.stickyQuestionShows = !!bar && !bar.hidden && bar.textContent === '写一篇小散文' && Math.abs(barTop - 56) <= 8;
+      if (bar) {
+        bar.click(); // 交权 + 平滑跳回原提问（smoothScrollToNode：同帧 ≤8 趟 + 跨帧复核）
+        let returned = true;
+        try { await wait(() => qTop() >= 64 && qTop() < boxS.clientHeight, 3000); } catch { returned = false; }
+        report.stickyClickReturns = returned;
+        // 量具留痕：红的时候能看出是「没跳回」还是「跳回了又被拽走」（2026-12 排障加的）
+        const stC = state.streaming;
+        report.stickyClickInfo = 'qTop=' + qTop() + ' view=' + boxS.clientHeight + ' scrollTop=' + Math.round(boxS.scrollTop) + '/' + boxS.scrollHeight + ' follow=' + (stC ? stC.follow : 'ended') + ' qMid=' + (stC ? JSON.stringify(stC.questionMid || '') : '-');
+        // 跳回后提问在滞后带（64）之下 → 每帧 maintain 摘条
+        let gone = true;
+        try { await wait(() => !document.querySelector('#sticky-question'), 2000); } catch { gone = false; }
+        report.stickyGoneAfterReturn = gone;
+      } else {
+        report.stickyClickReturns = 'SKIP(env): 条子没出现，无从点';
+        report.stickyGoneAfterReturn = 'SKIP(env): 条子没出现，无从摘';
+      }
+    }
+    // 收尾：停掉在途流（或等它自然结束），条子必摘
+    if (state.streaming) document.querySelector('#send-btn').click();
+    await wait(() => document.querySelector('#send-btn').textContent === '↑', 15000);
+    await sleep(300);
+    report.stickyGoneOnFinalize = !document.querySelector('#sticky-question');
   }
   countingFrames = false;
 
@@ -1031,7 +1097,7 @@
     const stGate = (await window.api.getState()).settings;
     const sGate = state.sessions.find((x) => x.id === state.activeId);
     report.ownRepoGatePreconditions = 'ws=' + (stGate.workspace || '(空)')
-      + ' mat=' + (stGate.materialsDir || '(空)')
+      + ' doc=' + (stGate.docDir || '(空)')
       + ' trustEdits=' + !!(sGate && sGate.trustEdits)
       + ' mdBefore=' + mdCountTrust;
   }
@@ -1074,21 +1140,22 @@
   // 在这条会话里算出「显示」→ 本断言会红，正是要钉住的那半句。
   report.collapseHiddenWhenOnlyToolRounds = !document.querySelector('#collapse-all'); // 钮连功能一起删了（2026-12）
 
-  // ===== 批次 36：闸门问的是**任一个可写根** —— 资料目录落在源码树里，它照样要拦 =====
+  // ===== 批次 36：闸门问的是**任一个可写根** —— 第二根（2026-12 起 = 文档目录）落在源码树里，它照样要拦 =====
   // 这一段是「只按工作目录判」与「按根判」的**判别性**断言：工作目录刻意挪到源码树**外面**，
-  // 只把**资料目录**指进仓库（WS_REPO_TEST = <仓库>\test）。若闸门还只认工作目录，下面那条确认条
+  // 只把**文档目录**指进仓库（WS_REPO_TEST = <仓库>\test）。若闸门还只认工作目录，下面那条确认条
   // 就不会出现 —— 而那条路上一路自动放行写工具 = 直接落到正在跑的代码上，正是这道闸门存在的理由。
   // 判据与取舍见 CODEMAP 陷阱 83、app.js 的 rootsInsideAppSource。
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
   document.querySelector('#settings-advanced').open = true;
-  report.materialsFieldPresent = !!document.querySelector('#set-materials') && !!document.querySelector('#pick-materials');
+  report.docDirFieldPresent = !!document.querySelector('#set-docdir') && !!document.querySelector('#pick-docdir');
+  report.materialsFieldGone = !document.querySelector('#set-materials') && !document.querySelector('#pick-materials'); // 旧行必须真删干净（半截工程就是崩在这）
   document.querySelector('#set-workspace').value = WS_OUTSIDE;   // 源码树外
-  document.querySelector('#set-materials').value = WS_REPO_TEST; // 源码树内（test/ 也算源码树）
+  document.querySelector('#set-docdir').value = WS_REPO_TEST; // 源码树内（test/ 也算源码树）
   document.querySelector('#settings-form').requestSubmit();
   await wait(() => !document.querySelector('#settings-dialog').open);
   const stMat = (await window.api.getState()).settings;
-  report.materialsGateSaved = (stMat.materialsDir || '') === WS_REPO_TEST && (stMat.workspace || '') === WS_OUTSIDE;
+  report.docDirGateSaved = (stMat.docDir || '') === WS_REPO_TEST && (stMat.workspace || '') === WS_OUTSIDE;
   window.__sawConfirmBar = false; // 复用挂在 body 上那只 MutationObserver（跨会话有效）
   const mdCountMat = document.querySelectorAll('.msg-ai .md').length;
   ensureComposerOpen();
@@ -1099,30 +1166,30 @@
   // 两条各自都是独立可读的红，而不是一起被「超时」带走。
   let matBarSeen = false;
   try { await wait(() => !!document.querySelector('.tool-confirm-bar'), 8000); matBarSeen = true; } catch (e) { /* 见上：条子没来 */ }
-  report.materialsGateBarShown = matBarSeen && window.__sawConfirmBar;
+  report.docDirGateBarShown = matBarSeen && window.__sawConfirmBar;
   const matSess = state.sessions.find((x) => state.streaming && x.id === state.streaming.sessionId);
-  report.materialsGateNoTrustMark = !(matSess && matSess.trustEdits === true); // 这条路**不落**信任标记：不记假账
-  report.materialsGateAllowedCompletes = false;
+  report.docDirGateNoTrustMark = !(matSess && matSess.trustEdits === true); // 这条路**不落**信任标记：不记假账
+  report.docDirGateAllowedCompletes = false;
   try {
     if (matBarSeen) {
       document.querySelector('.tool-confirm-bar .btn-allow').click();
       await wait(() => !document.querySelector('.tool-confirm-bar'));
     }
     await wait(() => roundDone(mdCountMat), 15000);
-    report.materialsGateAllowedCompletes = true; // 闸门只管「问不问」，不管「能不能」
-  } catch (e) { report.materialsGateAllowedCompletes = false; }
+    report.docDirGateAllowedCompletes = true; // 闸门只管「问不问」，不管「能不能」
+  } catch (e) { report.docDirGateAllowedCompletes = false; }
 
-  // 复原：资料目录清空、工作目录回 <仓库>\test（下面的信任正向段与只读/掩码段都依赖这个组合 ——
-  // 资料目录要是留着，源码树外那条「信任该生效」的断言会被闸门重新拦住）
+  // 复原：文档目录清空、工作目录回 <仓库>\test（下面的信任正向段与只读/掩码段都依赖这个组合 ——
+  // 文档目录要是留着，源码树外那条「信任该生效」的断言会被闸门重新拦住）
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
   document.querySelector('#settings-advanced').open = true;
-  document.querySelector('#set-materials').value = '';
+  document.querySelector('#set-docdir').value = '';
   document.querySelector('#set-workspace').value = WS_REPO_TEST;
   document.querySelector('#settings-form').requestSubmit();
   await wait(() => !document.querySelector('#settings-dialog').open);
   const stMatBack = (await window.api.getState()).settings;
-  report.materialsGateRestored = (stMatBack.materialsDir || '') === '' && (stMatBack.workspace || '') === WS_REPO_TEST;
+  report.docDirGateRestored = (stMatBack.docDir || '') === '' && (stMatBack.workspace || '') === WS_REPO_TEST;
 
   // ===== 会话级信任的**正向**覆盖：工作目录在应用源码树**之外**时才生效 =====
   // 上一段钉的是闸门。信任规则本身（允许过一次 write → 同类免问）必须还有一条能成立的地方，否则
@@ -1424,7 +1491,9 @@
   // 对照：关掉这一项 → 同样一轮里内存恢复原文（证明「掩」确实是它在管，不是别处的副作用）
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
-  document.querySelector('#settings-data').open = true;
+  // 2026-12 设置重设计后「隐私与数据」是常开 section（不是 details），给 .open 赋值是空操作；
+  // 总览又是懒加载（点导航/滚进分区才清点）—— 必须走真实入口点导航钮，否则等行永远等不到。
+  document.querySelector('.setnav-item[data-goto="settings-data"]').click();
   document.querySelector('#set-mask-tool-out').checked = false;
   document.querySelector('#settings-form').requestSubmit();
   await wait(() => !document.querySelector('#settings-dialog').open);
@@ -1444,7 +1513,7 @@
   // 复原：这一项默认开（与写库掩码同一立场），别给这次跑留下一个被改过的设置
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
-  document.querySelector('#settings-data').open = true;
+  document.querySelector('.setnav-item[data-goto="settings-data"]').click();
   document.querySelector('#set-mask-tool-out').checked = true;
   document.querySelector('#settings-form').requestSubmit();
   await wait(() => !document.querySelector('#settings-dialog').open);
@@ -2755,7 +2824,7 @@
   // 它挡的是误点，不是自动化，所以这里换掉它是诚实的）。
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
-  document.querySelector('#settings-data').open = true;
+  document.querySelector('.setnav-item[data-goto="settings-data"]').click();
   await wait(() => document.querySelectorAll('#data-summary .data-row').length >= 5, 8000);
   const dataText = document.querySelector('#data-summary').textContent;
   report.dataSummaryRows = document.querySelectorAll('#data-summary .data-row').length;
@@ -2874,7 +2943,7 @@
   const encSave = async (on) => {
     document.querySelector('#open-settings').click();
     await wait(() => document.querySelector('#settings-dialog').open);
-    document.querySelector('#settings-data').open = true;
+    document.querySelector('.setnav-item[data-goto="settings-data"]').click();
     document.querySelector('#set-encrypt-sessions').checked = on;
     document.querySelector('#settings-form').requestSubmit();
     await sleep(700);
@@ -2905,7 +2974,7 @@
   // [批次 3] 最后一个动作：删除全部会话（放最后 —— 它会清空侧栏）  // [批次 3] 最后一个动作：删除全部会话（放最后 —— 它会清空侧栏）
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
-  document.querySelector('#settings-data').open = true;
+  document.querySelector('.setnav-item[data-goto="settings-data"]').click();
   await armClick('#data-clear-sessions');
   await wait(() => /已删除全部/.test(document.querySelector('#data-status').textContent), 8000);
   await wait(() => document.querySelectorAll('.session-item').length === 0 && !!document.querySelector('.empty-state'), 8000);
@@ -3006,7 +3075,7 @@
      在 e2e 里造「8 天前的文件」会给跑测机器留一份需要收尾的垃圾，而那些判据纯函数就钉得住。 */
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
-  document.querySelector('#settings-data').open = true; // 「隐私与数据」是折叠区
+  document.querySelector('.setnav-item[data-goto="settings-data"]').click(); // 「隐私与数据」已是常开 section；点导航才是懒加载总览的真实入口
   const st19 = await window.api.getState();
   const retBtns = Array.from(document.querySelectorAll('#retention-seg .seg-btn'));
   report.retentionSegCount = retBtns.length === 4 && (st19.retentionTiers || []).length === 4;
@@ -3027,7 +3096,6 @@
   report.retentionNoteAfterClick = /1 个月/.test(document.querySelector('#retention-note').textContent)
     && /对话历史不在其中/.test(document.querySelector('#retention-note').textContent);
   document.querySelector('#set-retention-sessions').checked = true;
-  document.querySelector('#settings-data').open = true;
   document.querySelector('#settings-form').requestSubmit();
   await wait(() => !document.querySelector('#settings-dialog').open);
   const saved19 = (await window.api.getState()).settings;
@@ -3035,7 +3103,7 @@
   // 复原成「永久」：非永久档会在**下次启动**真去删东西，跑测机器不该被上一次的用例改掉行为
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
-  document.querySelector('#settings-data').open = true;
+  document.querySelector('.setnav-item[data-goto="settings-data"]').click();
   document.querySelector('#retention-seg .seg-btn[data-retention-opt="forever"]').click();
   document.querySelector('#set-retention-sessions').checked = false;
   report.retentionRestored = document.querySelector('#set-retention').value === 'forever'
@@ -3043,6 +3111,11 @@
   // 「这些东西都在哪儿」：每处存放点一行（数量由 describe() 定，不写死）、每行四段文案齐、
   // 徽标按 sensitive 分、都能点开。⚠ 这里的 descRows 是清单**自己**按 describe 顺序画的，
   // 所以可以按下标逐行比对；上面总览那份是另一份手工列表，只能比覆盖（见 dataRowsCarryKey）。
+  // 「这些东西都在哪儿」清单与总览同一次清点回来（renderDataDescribe 在 renderDataSummary 里画）。
+  // 上面保存「1 个月」时对话框关掉 → 懒加载闸复位；这次重开只点了导航、没等清点回来，
+  // 立刻取 #data-describe 会是 0 行（本段旧写法 .open=true 时代靠前面总览那次的残留撑着）。
+  // 等总览行到位 = 清点已回来，清单必然同批画好。
+  await wait(() => document.querySelectorAll('#data-summary .data-row').length >= 5, 8000);
   const descRows = Array.from(document.querySelectorAll('#data-describe .data-row'));
   const txt = (r, sel) => ((r.querySelector(sel) || {}).textContent || '');
   report.dataDescribeRows = descRows.length >= 6;

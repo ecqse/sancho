@@ -59,7 +59,7 @@ contextBridge.exposeInMainWorld('api', {
   blobsPut: (payload) => ipcRenderer.invoke('blobs:put', payload),
   blobsAsDataUrl: (payload) => ipcRenderer.invoke('blobs:as-data-url', payload),
   externalizeSessions: (sessions) => ipcRenderer.invoke('sessions:externalize', { sessions }),
-  // 选择工作目录 / 资料目录（批次 36）：同一条通道，只多一个标题参数 —— 渲染层拿不到文件系统的真实路径，
+  // 选择工作目录 / 文档目录（第二根批次 36 曾是「资料目录」，2026-12 取消并入文档目录）：同一条通道，只多一个标题参数 —— 渲染层拿不到文件系统的真实路径，
   // 所以「选文件夹」这件事必须由主进程的对话框做（Electron 44 起 File.path 已移除，见 webUtils）
   pickWorkspace: (opts) => ipcRenderer.invoke('dialog:pick-workspace', opts),
   getLastDebugLog: () => ipcRenderer.invoke('debug:getLastLog'),

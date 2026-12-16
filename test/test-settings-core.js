@@ -159,7 +159,7 @@ function makeDom() {
     'set-temp', 'set-system', 'set-greetings',
     // 罚项 set-fpen/set-ppen 已删（2026-12）；余额查询保留（用户明确要），两框仍在
     'set-akid', 'set-aksecret',
-    'set-workspace', 'set-materials', 'set-docdir', 'set-deny-paths', 'set-debug', 'set-plaintext', 'set-content-protect', 'set-close-guard',
+    'set-workspace', 'set-docdir', 'set-deny-paths', 'set-debug', 'set-plaintext', 'set-content-protect', 'set-close-guard',
     'set-autotitle', 'set-encrypt-sessions', 'set-mask-secrets', 'set-mask-tool-out',
     'session-enc-note', 'set-debug-text', 'set-debug-resp',
     'data-status', 'data-summary', 'data-describe', 'debug-panel', 'set-flash', 'set-maxrounds',

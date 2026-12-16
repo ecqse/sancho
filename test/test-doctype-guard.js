@@ -587,21 +587,21 @@ const tools = require('../src/main/tools');
   r = await C('node -e "process.stdout.write(\'ok\')"');
   check('[12n2] 即席脚本默认拒（哪怕只是打印 ok）', !!r.error && r.error.indexOf('即席脚本') >= 0, r);
   check('[12n3] 拒绝时没启动进程', r.stdout === undefined && r.stderr === undefined, r);
-  r = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'ok\')"' }, ws, undefined, { allowAdhocCommand: true });
+  r = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'ok\')"' }, ws, { allowAdhocCommand: true });
   check('[12n4] allowAdhocCommand:true → 豁免放行这一条', (r.stdout || '').indexOf('ok') >= 0, r);
 
   // 出网：默认拒，只有主进程按权限清单显式放行才走（opts 缺省 = 拒，不许「忘了传」变成放行）
   r = await C('node -e "require(\'https\')"');
   check('[12o] run_command 出网命令默认拒', !!r.error && r.error.indexOf('禁止执行') >= 0, r);
   check('[12o2] 拒绝时没启动进程（没有 stdout/stderr）', r.stdout === undefined && r.stderr === undefined, r);
-  r = await tools.executeTool('run_command', { cmd: 'node -e "require(\'https\')"' }, ws, undefined, { allowNetCommand: true, allowAdhocCommand: true });
+  r = await tools.executeTool('run_command', { cmd: 'node -e "require(\'https\')"' }, ws, { allowNetCommand: true, allowAdhocCommand: true });
   check('[12o3] allowNetCommand:true 时不被出网闸挡（这条命令只是 require，不发请求；adhoc 豁免另给，各闸各管各的）',
     !String(r.error || '').startsWith('禁止执行'), r);
 
   // 只读会话：写与命令直接拒、读照常（这是「这一轮只问不改」的全部含义）
-  r = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'x\')"' }, ws, undefined, { readOnly: true });
+  r = await tools.executeTool('run_command', { cmd: 'node -e "process.stdout.write(\'x\')"' }, ws, { readOnly: true });
   check('[12p] 只读会话 run_command 被拒', !!r.error && r.error.indexOf('只读会话') >= 0, r);
-  r = await tools.executeTool('write_file', { path: 'ro.txt', content: 'x' }, ws, undefined, { readOnly: true });
+  r = await tools.executeTool('write_file', { path: 'ro.txt', content: 'x' }, ws, { readOnly: true });
   check('[12p2] 只读会话 write_file 被拒', !!r.error && r.error.indexOf('只读会话') >= 0, r);
   check('[12p3] 只读会话在磁盘上一个字节都没落', !fs.existsSync(path.join(ws, 'ro.txt')));
   r = await tools.executeTool('read_file', { path: 'ok.txt' }, ws, undefined, { readOnly: true });

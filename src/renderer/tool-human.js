@@ -9,13 +9,14 @@
  *
  * 设计边界（确认条是安全闸门，翻译是导读不是替代）：
  * · 原始参数一律保留、可展开 —— 人话读错/漏译时，真参数永远在下一行兜底；
- * · 路径不猜：只有**确实落在**工作目录/资料目录里才说「工作目录里的 X」，
+ * · 路径不猜：只有**确实落在**工作目录/文档目录里才说「工作目录里的 X」，
  *   否则原样给全路径（说错位置比不说更糟）；相对路径按「工作目录里的」讲（工具真源
- *   tools.js 就是这么解析的），资料目录的绝对路径单独点名；
+ *   tools.js 就是这么解析的），文档目录的绝对路径单独点名；
  * · 命令（run_command）不逐字翻译 —— 那等于替模型解释一段任意脚本，翻不准。
  *   只说清「要在这台电脑上执行一条命令」+ 在哪个文件夹里跑 + 命令原文照给；
  * · 纯函数、零依赖：不碰 DOM/state，node 直调可测（test/test-tool-human.js）。
- *   工作目录/资料目录由调用方经 describe(tc, { workspace, materialsDir }) 喂进来。
+ *   工作目录/文档目录由调用方经 describe(tc, { workspace, docDir }) 喂进来
+ *   （第二根批次 36 曾是 materialsDir「资料目录」，2026-12 取消并入 docDir）。
  *
  * 接缝：UMD（同 ToolConfirm 先例）。index.html 里在 tool-confirm.js **之前**加载；
  * tool-confirm.js 经 configure({ human }) 喂引用（vm 沙箱里 window 桩到不了模块闭包，
@@ -75,24 +76,24 @@
   }
 
   /* 路径 → 人话位置。返回 { place, name }：
-     place = 「工作目录里的」「资料目录里的」或 ''（外面/算不出 → 显示全路径）；
+     place = 「工作目录里的」「文档目录里的」或 ''（外面/算不出 → 显示全路径）；
      name  = 文件名/文件夹名（外面时是全路径本身）。
-     opts: { workspace, materialsDir }（调用方从设置喂；缺了就全路径，不猜）。 */
+     opts: { workspace, docDir }（调用方从设置喂；缺了就全路径，不猜）。 */
   function pathHuman(rawPath, opts) {
     const o = opts || {};
     const p = norm(rawPath);
     if (!p || p === '.') return { place: '工作目录', name: '（根目录本身）', full: p };
     if (!isAbs(p)) {
-      // 相对路径：工具按工作目录解析（资料目录是第二根，但相对路径默认落工作目录）
+      // 相对路径：工具按工作目录解析（文档目录是第二根，但相对路径默认落工作目录）
       return { place: '工作目录里的', name: p, full: p };
     }
     if (underRoot(p, o.workspace)) {
       const rel = norm(p).slice(norm(o.workspace).length).replace(/^\//, '');
       return { place: '工作目录里的', name: rel || baseName(p), full: p };
     }
-    if (underRoot(p, o.materialsDir)) {
-      const rel = norm(p).slice(norm(o.materialsDir).length).replace(/^\//, '');
-      return { place: '资料目录里的', name: rel || baseName(p), full: p };
+    if (underRoot(p, o.docDir)) {
+      const rel = norm(p).slice(norm(o.docDir).length).replace(/^\//, '');
+      return { place: '文档目录里的', name: rel || baseName(p), full: p };
     }
     return { place: '', name: p, full: p };
   }

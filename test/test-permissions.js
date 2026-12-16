@@ -39,11 +39,11 @@ check('[1] 每项都有非空 name/desc/where',
 check('[1] 文案是中文且无漏值',
   caps.every((c) => /[\u4e00-\u9fa5]/.test(c.name) && /[\u4e00-\u9fa5]/.test(c.desc)
     && !/undefined|NaN|\[object/.test(c.name + c.desc + c.where)));
-// 资料目录（批次 36）：设置页上那两行的说明必须**提到第二个根**，否则界面在撒谎 ——
-// 用户按「工作目录」这三个字去理解「修改文件」，会以为资料目录也改不了。
+// 第二根（2026-12 起 = 文档目录 docDir，原「资料目录」已取消）：设置页上那两行的说明必须**提到第二个根**，
+// 否则界面在撒谎 —— 用户按「工作目录」这三个字去理解「修改文件」，会以为文档目录也改不了。
 const capOf = (k) => caps.find((c) => c.key === k) || {};
-check('[1] readFiles / writeFiles 的说明都提到「资料目录」（第二根必须写在脸上）',
-  /资料目录/.test(capOf('readFiles').desc || '') && /资料目录/.test(capOf('writeFiles').desc || ''));
+check('[1] readFiles / writeFiles 的说明都提到「文档目录」（第二根必须写在脸上）',
+  /文档目录/.test(capOf('readFiles').desc || '') && /文档目录/.test(capOf('writeFiles').desc || ''));
 // where 那一格回答的是「关掉之后会发生什么」。用户当场问过一句：我自己把文件拖进来，
 // 为什么算授权写盘？那条路（附件落 blobs/）**从来**不受这一项管，所以文案必须把它点出来，
 // 否则「一个字节都不落盘」读起来就是假话。

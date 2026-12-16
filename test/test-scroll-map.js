@@ -254,6 +254,84 @@ console.log('\n[4] smoothScrollTo');
   check('null 节点不抛不动', m.scrollTop === 536);
 }
 
+/* ---------------- [4b] 移动靶缓动（reanchor）：每帧重取 + 收尾吸真底 + 流恰好收尾补差 ----------------
+   2026-12 e2e followOptInWorks 两次实锤（gap=249 / gap=192 follow=ended）：
+   ① 流式期间内容还在长，固定靶缓动终点停在旧底部 → reanchor 每帧重取；
+   ② 缓动走完那一刻内容又长一截 → p=1 收尾直接吸到此刻真底；
+   ③ 流恰好在缓动里收尾：finalize「一像素不动」+ followBottom 只认活流 → gap 永远没人补，
+     所以收尾吸附后无流且未贴底要再排一帧 followBottom 补差（几帧指数收敛）。 */
+console.log('\n[4b] 移动靶缓动 reanchor');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  const stream = { follow: true };
+  const st = { sess: null, stream };
+  wire(dom, clock, st);
+  const m = dom.messages;
+  // 4b-1. 每帧重取：缓动途中 scrollHeight 长高，终点跟着挪
+  m.scrollHeight = 1000; m.clientHeight = 400; m.scrollTop = 0; // max 600
+  clock.setNow(0); // ⚠ 先归零再发起：t0 在发起时取 perf.now()，上一组遗留的时钟会让 p 直接 ≥1
+  SM.smoothScrollTo(600, 320, () => m.scrollHeight);
+  clock.flush(160); // p=0.5，走到一半
+  m.scrollHeight = 1400; // 内容长了 400（max 1000）
+  for (let i = 0; i < 30 && clock.pending(); i++) clock.flush(200 + i * 40);
+  check('reanchor：内容长高后终点跟到新底（1000 而非旧底 600）', m.scrollTop === 1000, m.scrollTop);
+  check('动画结束 isAnimating=false', SM.isAnimating() === false);
+  // 4b-2. 收尾吸真底：最后一帧 p=1 之前内容又长（reanchor 在帧首取的是旧值，帧内再长）
+  m.scrollHeight = 1000; m.scrollTop = 0;
+  clock.setNow(0);
+  SM.smoothScrollTo(600, 320, () => m.scrollHeight);
+  // 推进到 p>=1 的那帧：帧首 reanchor 取 1000，但**写入后**内容再长 —— 用最后一帧前的 flush 模拟：
+  clock.flush(300); // p≈0.94，尚未收尾
+  m.scrollHeight = 1600; // 收尾前内容又长 600（max 1200）
+  clock.flush(340); // p=1：帧首 reanchor 已取 1600 → 直接落 1200
+  check('收尾吸到此刻真底（1200，不是缓动发起时的 600）', m.scrollTop === 1200, m.scrollTop);
+  // 4b-3. 流恰好在缓动里收尾：无流且未贴底 → 再排一帧 followBottom 补差
+  m.scrollHeight = 1000; m.scrollTop = 0;
+  clock.setNow(0);
+  SM.smoothScrollTo(600, 320, () => m.scrollHeight);
+  clock.flush(300);
+  st.stream = null; // 流收尾（finalize 契约：一像素不动，不会有人补 gap）
+  m.scrollHeight = 1400; // 收尾同拍内容最后长一截（max 1000，落点 600 → gap 400）
+  clock.flush(340); // p=1：吸真底 1000？—— 不：reanchor 帧首取 1400 → to=1000，落 1000 贴底
+  check('流收尾 + 收尾吸附后已贴底 → 不多排帧', clock.pending() === 0, clock.pending());
+  // 真「没人补」的形状（e2e follow=ended gap=192 的时序）：缓动收尾时流还活着、reanchor 取的是
+  // 旧底（600），落点 600 距真底（max 1000）还差 400 → 未贴底 → 排探针；探针执行前流 finalize。
+  // 桩：reanchor 恒返回旧底 600，m.scrollHeight=1400（真 max 1000）。
+  m.scrollHeight = 1400; m.scrollTop = 0;
+  clock.setNow(0);
+  st.stream = stream; // 收尾时流还活着
+  SM.smoothScrollTo(600, 320, () => 600); // reanchor 恒返回旧底 600 → 落 600，gap 400 未贴底
+  clock.flush(160);
+  clock.flush(300);
+  clock.flush(340); // p=1：落 600（gap 400）→ 未贴底 → 排探针
+  check('收尾未贴底 → 排了探针（不管流态，下一帧验）', clock.pending() === 1, clock.pending());
+  st.stream = null; // 探针执行前流收尾
+  clock.flush(360); // 探针：流没了 → followBottom 一步 600+400*0.3=720
+  check('探针发现流已收尾 → 接管补差（720）', m.scrollTop === 720, m.scrollTop);
+  check('未贴底 → 链式续排（不是一帧就撒手）', clock.pending() === 1, clock.pending());
+  for (let i = 0; i < 30 && clock.pending(); i++) clock.flush(400 + i * 16);
+  check('补差链收敛到真底（1000）', m.scrollTop === 1000, m.scrollTop);
+  check('收敛后不再排帧', clock.pending() === 0, clock.pending());
+  SM.cancelScrollAnim();
+  // 对照：探针执行时流还活着 → 撤掉不抢（advanceStream 管 followBottom）
+  st.stream = stream;
+  m.scrollHeight = 1400; m.scrollTop = 0;
+  clock.setNow(0);
+  SM.smoothScrollTo(600, 320, () => 600);
+  clock.flush(160); clock.flush(300); clock.flush(340); // 落 600 未贴底 → 排探针
+  clock.flush(360); // 探针：流还在 → 撤，不动 scrollTop
+  check('流还活着 → 探针撤掉不抢（scrollTop 不动、不再排帧）', m.scrollTop === 600 && clock.pending() === 0, [m.scrollTop, clock.pending()]);
+  SM.cancelScrollAnim();
+  // 4b-4. 流还活着：收尾吸附后不多排（advanceStream 每帧驱动 followBottom，多排 = 两路拉扯）
+  st.stream = stream;
+  m.scrollHeight = 1000; m.scrollTop = 0;
+  clock.setNow(0);
+  SM.smoothScrollTo(600, 320, () => m.scrollHeight);
+  for (let i = 0; i < 30 && clock.pending(); i++) clock.flush(i * 40);
+  check('流活着 → 收尾不多排帧（followBottom 归 advanceStream 管）', clock.pending() === 0, clock.pending());
+  SM.cancelScrollAnim();
+}
+
 /* ---------------- [5] 小地图一族已删（2026-12「旁边这栏删了吧，感觉没什么用」） ----------------
    原 [5] renderMinimap（先量后改/留用/fast path/悬停浮层/<3 轮隐藏）与 [6] updateMinimapActive
    （阅读位高亮/rAF 节流）随功能整族移除；「先量后改」「监听认当前数据」两条教训留档 CODEMAP 陷阱区。 */
@@ -378,202 +456,165 @@ console.log('\n[7] smoothScrollToNode 两段式（cv 容器化防漂靶）');
   check('近跳终点与旧版一致（236）', m2.scrollTop === 236, m2.scrollTop);
 }
 
-/* ---------------- [8] 锚定维持 maintainAnchor（2026-12 用户截图「还是不会到顶」） ----------------
-   病根：anchorToRound 只在发送那一拍跑，那一刻回答是空的 —— scrollTop 钳制在当时的 max，
-   提问只能升到半屏；内容长出来后没人补推。新契约：流式每帧把提问钉到 64px 线，
-   只向下补（绝不把用户往上拽）、指数趋近、钳到 max；follow!==false / 无锚 / 无流都不动；
-   与发送缓动**接力不互斥**（二修：互斥会让提问在钳制位干等 320ms）。 */
-console.log('\n[8] maintainAnchor 锚定维持');
+/* ---------------- [8] 发送落点 ensureQuestionVisible（2026-12 五修「立马到顶部太突兀」） ----------------
+   新契约：发送那一拍**只做最小滚动** —— 提问已完整可见就一像素不动；底边被输入条遮住才补
+   gap（只向下补、绝不往上拽、钳到 max）。旧「置顶 64px 线 + 垫片」整族退役（[10] 钉 no-op 壳）。
+   几何桩：盒 rect.top=0、clientHeight=400 ⇒ visibleBottom=304（下缘留 96 给悬浮输入条）；
+   提问文档位置 500、高 60（rect 随 scrollTop 反向移动，同 [4] 的动态桩纪律）。 */
+console.log('\n[8] ensureQuestionVisible 最小滚动');
 {
   const dom = makeDom(); const clock = makeRaf();
-  const stream = { follow: false, anchorMid: 'u1' };
+  const stream = { follow: true, questionMid: 'u1' };
   const st = { sess: null, stream };
   wire(dom, clock, st);
   const m = dom.messages;
-  m.scrollHeight = 1000; m.clientHeight = 400; m.scrollTop = 0; m._rectTop = 0;
-  // 提问节点：文档位置 500（rect 随 scrollTop 反向移动，同 [4] 的动态桩纪律）
+  m.scrollHeight = 1000; m.clientHeight = 400; m.scrollTop = 300; m._rectTop = 0;
   const node = el('div'); node.dataset.mid = 'u1';
-  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop });
+  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop, bottom: 560 - m.scrollTop });
   m.appendChild(node);
-  // 8a. 路已够宽（max 600 ≥ want 436）：指数趋近 436*0.3=131
-  SM.maintainAnchor();
-  check('内容长出余量后把提问往 64px 线补推（0→131，趋近 30%）', m.scrollTop === 131, m.scrollTop);
-  check('…不排任何 rAF（每帧直写，钉死事故不许换个函数复发）', clock.pending() === 0 && SM.isAnimating() === false);
-  // 8b. 连续推进收敛到 want=436（500-64），24px 内吸附
-  for (let i = 0; i < 40; i++) SM.maintainAnchor();
-  check('逐帧收敛钉在提问-64（436）', m.scrollTop === 436, m.scrollTop);
-  const n0 = m.scrollTop;
-  SM.maintainAnchor();
-  check('钉住后一像素不动（gap≤1 早退）', m.scrollTop === n0);
-  // 8c. 路还不够宽：钳到 max，等下一帧内容再长
-  m.scrollTop = 0; m.scrollHeight = 500; // max=100 < want 436
-  SM.maintainAnchor();
-  check('滚动余量不足时钳到 max（100），不滚出内容', m.scrollTop === 30, m.scrollTop); // min(436,100)=100, 100*0.3=30
-  for (let i = 0; i < 40; i++) SM.maintainAnchor();
-  check('…收敛停在 max（100），内容再长再继续补', m.scrollTop === 100, m.scrollTop);
-  // 8d. 用户在更下方（gap<0）：绝不往上拽
-  m.scrollHeight = 1000; m.scrollTop = 550; // want 436 < 550
-  SM.maintainAnchor();
-  check('用户在锚点下方时不动（只向下补，不往上拽）', m.scrollTop === 550);
-  // 8e. 交权/显式跟随/动画中/无流/无锚：全部退位
-  m.scrollTop = 0;
-  stream.follow = true; // resumeFollow / wheel 向下贴底
-  SM.maintainAnchor();
-  check('follow=true（显式跟随）→ 锚定退位', m.scrollTop === 0);
-  stream.follow = false; stream.anchorMid = ''; // yieldFollow：真手势交权同时清锚
-  SM.maintainAnchor();
-  check('anchorMid 已清（真手势交权）→ 不动', m.scrollTop === 0);
-  stream.anchorMid = 'u1';
-  SM.smoothScrollTo(300, 320); // 开一个缓动动画（target 300 < want 436，两路同向）
-  SM.maintainAnchor();
-  check('缓动进行中补推接力不互斥（0→131，同向不拉扯）', m.scrollTop === 131, m.scrollTop);
-  SM.cancelScrollAnim();
+  // 8a. 已完整可见（scrollTop=300 ⇒ bottom=260 < 304）：一像素不动、不排 rAF
+  SM.ensureQuestionVisible('u1');
+  check('提问已完整可见时一像素不动（不置顶、不跳）', m.scrollTop === 300, m.scrollTop);
+  check('…不排任何 rAF（最小滚动直写，不走缓动）', clock.pending() === 0 && SM.isAnimating() === false);
+  // 8b. 底边被遮（scrollTop=200 ⇒ bottom=360，gap=56）：只补 gap
+  const noted = [];
+  SM.configure({ onProgScroll: (top) => noted.push(top) });
+  m.scrollTop = 200;
+  SM.ensureQuestionVisible('u1');
+  check('底边被输入条遮住时补最小滚动（200→256，只补 gap）', m.scrollTop === 256, m.scrollTop);
+  check('…程序性落点登记（不被 scroll 对账当外因）', noted.length === 1 && noted[0] === 256, noted);
+  // 8c. 钳到 max：路不够宽不越界（max=250-400<0 ⇒ 0）
+  m.scrollHeight = 250; m.scrollTop = 0;
+  SM.ensureQuestionVisible('u1');
+  check('内容不足一屏时钳到 max 不越界（0）', m.scrollTop === 0, m.scrollTop);
+  // 8d. 无节点 / 无流：不抛不动
+  m.scrollHeight = 1000; m.scrollTop = 77;
+  SM.ensureQuestionVisible('ghost');
+  check('节点不在 DOM 时不动不抛', m.scrollTop === 77, m.scrollTop);
+}
+
+/* ---------------- [9] 提问吸顶条 maintainStickyQuestion（五修「长答案别丢提问」） ----------------
+   提问顶边越过标题带下沿（56px）且流在跑 → 挂一行吸顶条（textContent=提问文本、点击跳回）；
+   回到视口内（>64 滞后）/ 无流 / 无节点 → 摘。条挂 #main 下 absolute 悬浮，不占 #messages 流内高度。 */
+console.log('\n[9] maintainStickyQuestion 吸顶条');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  // #main 容器：getStickyEl 查 #main 挂条；doc.querySelector 补认 #main / #sticky-question
+  const main = el('div'); main.setAttribute('id', 'main');
+  const origQS = dom.doc.querySelector.bind(dom.doc);
+  dom.doc.querySelector = (sel) => {
+    if (sel === '#main') return main;
+    if (sel === '#sticky-question') return main.children.find((c) => c.getAttribute('id') === 'sticky-question') || null;
+    return origQS(sel);
+  };
+  const stream = { follow: true, questionMid: 'u1', questionText: '这是本轮提问的文本' };
+  const st = { sess: null, stream };
+  wire(dom, clock, st);
+  const m = dom.messages;
+  m.scrollHeight = 2000; m.clientHeight = 400; m.scrollTop = 0; m._rectTop = 0;
+  const node = el('div'); node.dataset.mid = 'u1';
+  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop, bottom: 560 - m.scrollTop });
+  m.appendChild(node);
+  // 9a. 提问在视口中部（top=500 > 64）：不挂条
+  SM.maintainStickyQuestion();
+  check('提问在视口中部时不挂吸顶条', dom.doc.querySelector('#sticky-question') === null);
+  // 9b. 滚到顶边越过 56（scrollTop=460 ⇒ top=40）：挂条 + 文案 + 挂 #main 不占流高
+  m.scrollTop = 460;
+  SM.maintainStickyQuestion();
+  const bar = dom.doc.querySelector('#sticky-question');
+  check('提问即将滚出上缘时挂吸顶条', bar !== null);
+  check('…文案 = 提问文本（textContent 无注入面）', !!bar && bar.textContent === '这是本轮提问的文本', bar && bar.textContent);
+  check('…挂 #main 下（absolute 悬浮，不进 #messages 流）', !!bar && bar.parentNode === main && m.children.indexOf(bar) < 0);
+  check('…不占 #messages 流内高度（scrollHeight 不变）', m.scrollHeight === 2000, m.scrollHeight);
+  check('…挂 onclick（点击跳回原问题）', !!bar && typeof bar.onclick === 'function');
+  // 9c. 回到视口内（scrollTop=400 ⇒ top=100 > 64）：摘条
+  m.scrollTop = 400;
+  SM.maintainStickyQuestion();
+  check('提问回到视口内时摘吸顶条', dom.doc.querySelector('#sticky-question') === null);
+  // 9d. 流收尾（无流）：摘条不抛
+  m.scrollTop = 460; SM.maintainStickyQuestion(); // 先挂上
   st.stream = null;
-  m.scrollTop = 0;
-  SM.maintainAnchor();
-  check('无流（收尾后）不抛不动 —— 「收尾不拽」契约不变', m.scrollTop === 0);
-  // 8f. 锚节点找不到（畸形数据/换会话）：不抛不动，不猜
-  st.stream = stream; stream.anchorMid = 'ghost';
-  SM.maintainAnchor();
-  check('锚节点不在 DOM 时静默跳过（不猜位置）', m.scrollTop === 0);
-  // 8g. 程序性落点登记（否则补推会被 scroll 对账当成外因）
-  const noted = [];
-  SM.configure({ onProgScroll: (top) => noted.push(top) });
-  stream.anchorMid = 'u1'; m.scrollTop = 0;
-  SM.maintainAnchor();
-  check('每次补推都登记程序性落点（131）', noted.length === 1 && noted[0] === 131, noted);
+  SM.maintainStickyQuestion();
+  check('流收尾后吸顶条摘除', dom.doc.querySelector('#sticky-question') === null);
+  SM.removeSticky();
+  check('removeSticky 幂等不抛', true);
 }
 
-/* ---------------- [9] 滚动余量垫片 reserveAnchorRoom（2026-12 二修「还是不会到顶」） ----------------
-   病根：补推治不了「物理没路」—— 提问下方不足一屏时 max < want，钳制下永远到不了顶。
-   契约：发送锚定即垫空白预留余量（总高 = want + clientHeight），缓动那一拍就有路；
-   路已够宽不垫；无锚/无节点不垫。 */
-console.log('\n[9] reserveAnchorRoom 预留余量');
+/* ---------------- [9b] 吸顶条点击 = 主动阅读手势（2026-12 e2e stickyClickReturns 实锤后钉） ----------------
+   点条跳回提问必须**先交出跟随权**（follow=false + 清 questionMid），否则同帧 followBottom
+   把视口拽回底部，提问瞬间再被推出上缘（e2e 3s 内等不到「回到视口内」）。
+   交权后点「回到底部」（resumeFollow）要能经 questionAnchorMid 把吸顶条身份接回 —— 闭环。 */
+console.log('\n[9b] 吸顶条点击交权 + resumeFollow 接回');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  const main = el('div'); main.setAttribute('id', 'main');
+  const origQS = dom.doc.querySelector.bind(dom.doc);
+  dom.doc.querySelector = (sel) => {
+    if (sel === '#main') return main;
+    if (sel === '#sticky-question') return main.children.find((c) => c.getAttribute('id') === 'sticky-question') || null;
+    return origQS(sel);
+  };
+  const stream = { follow: true, questionMid: 'u1', questionAnchorMid: 'u1', questionText: '这是本轮提问的文本' };
+  const st = { sess: null, stream };
+  wire(dom, clock, st);
+  const m = dom.messages;
+  m.scrollHeight = 2000; m.clientHeight = 400; m.scrollTop = 460; m._rectTop = 0;
+  const node = el('div'); node.dataset.mid = 'u1';
+  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop, bottom: 560 - m.scrollTop });
+  m.appendChild(node);
+  SM.maintainStickyQuestion();
+  const bar = dom.doc.querySelector('#sticky-question');
+  check('先挂上条（前提）', bar !== null);
+  bar.onclick(); // 用户点条
+  check('点条交出跟随权（follow=false，followBottom 不再拽）', stream.follow === false);
+  check('…清 questionMid（条退位，交权期间不再挂）', stream.questionMid === '');
+  SM.maintainStickyQuestion();
+  check('交权后 maintain 不挂条', dom.doc.querySelector('#sticky-question') === null);
+  // 用户点「回到底部」：接回身份 + 恢复跟随权
+  SM.resumeFollow();
+  check('resumeFollow 接回 questionMid（经 questionAnchorMid）', stream.questionMid === 'u1');
+  check('…跟随权恢复', stream.follow === true);
+  SM.cancelScrollAnim();
+  m.scrollTop = 460;
+  SM.maintainStickyQuestion();
+  check('接回后提问再被推出上缘 → 条能再挂（不是永久失踪）', dom.doc.querySelector('#sticky-question') !== null);
+  SM.removeSticky();
+  // 没有 questionAnchorMid 的旧流（字段缺省）：resumeFollow 不抛、不瞎接
+  const stream2 = { follow: false, questionText: 'x' };
+  st.stream = stream2;
+  SM.resumeFollow();
+  check('无 questionAnchorMid 时不瞎接（questionMid 保持空）', !stream2.questionMid && stream2.follow === true);
+  SM.cancelScrollAnim();
+}
+
+/* ---------------- [10] 旧置顶/垫片四件退役为 no-op 兼容壳（五修） ----------------
+   reserveAnchorRoom/maintainSpacer/maintainAnchor/reclaimSpacer 全 no-op（老调用点不炸）。
+   钉「调了不抛、不建垫片、不动 scrollTop」—— 旧字段 anchorMid 还在也不许复活旧行为。 */
+console.log('\n[10] 旧置顶/垫片四件退役 no-op');
 {
   const dom = makeDom(); const clock = makeRaf();
   const stream = { follow: false, anchorMid: 'u1' };
   const st = { sess: null, stream };
   wire(dom, clock, st);
   const m = dom.messages;
-  m._baseH = 600; m.clientHeight = 400; m.scrollTop = 0; m._rectTop = 0;
+  m.scrollHeight = 600; m.clientHeight = 400; m.scrollTop = 100; m._rectTop = 0;
   const node = el('div'); node.dataset.mid = 'u1';
   node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop });
   m.appendChild(node);
-  // want=436，自然总高 600 → 缺 236
   SM.reserveAnchorRoom();
-  const sp = dom.doc.querySelector('#anchor-spacer');
-  check('缺路时垫空白（600→836 = want436+client400）', !!sp && sp.style.height === '236px', sp && sp.style.height);
-  check('垫片挂在 #messages 末尾（不插进消息中间）', m.lastChild === sp);
-  check('垫完 max=436 ≥ want —— 缓动那一拍就有路', m.scrollHeight - m.clientHeight === 436, m.scrollHeight);
-  // 垫完立刻补推：不再被钳在半屏
+  check('reserveAnchorRoom 退役：不建垫片', dom.doc.querySelector('#anchor-spacer') === null);
+  SM.maintainSpacer();
+  check('maintainSpacer 退役：不建垫片不动 scrollTop', dom.doc.querySelector('#anchor-spacer') === null && m.scrollTop === 100, m.scrollTop);
   SM.maintainAnchor();
-  check('有余量后补推直达趋近（0→131，不再钳旧 max=200 半屏路）', m.scrollTop === 131, m.scrollTop);
-  for (let i = 0; i < 40; i++) SM.maintainAnchor();
-  check('…收敛钉在 64px 线（436）—— 发送即置顶的承诺', m.scrollTop === 436, m.scrollTop);
-  // 路已够宽：不垫
-  const dom2 = makeDom(); const clock2 = makeRaf();
-  wire(dom2, clock2, st);
-  const m2 = dom2.messages;
-  m2._baseH = 2000; m2.clientHeight = 400; m2.scrollTop = 0; m2._rectTop = 0;
-  const n2 = el('div'); n2.dataset.mid = 'u1';
-  n2.getBoundingClientRect = () => ({ top: 500 - m2.scrollTop });
-  m2.appendChild(n2);
-  SM.reserveAnchorRoom();
-  check('路已够宽（max1600 ≥ want436）不垫', dom2.doc.querySelector('#anchor-spacer') === null);
-  // 无锚 / 无节点：不垫不抛
-  stream.anchorMid = '';
-  SM.reserveAnchorRoom();
-  check('无锚不垫', dom2.doc.querySelector('#anchor-spacer') === null);
-  stream.anchorMid = 'ghost';
-  SM.reserveAnchorRoom();
-  check('锚节点不在 DOM 不垫不抛', dom2.doc.querySelector('#anchor-spacer') === null);
+  check('maintainAnchor 退役：不再补钉置顶（scrollTop 不动）', m.scrollTop === 100, m.scrollTop);
+  SM.reclaimSpacer();
+  check('reclaimSpacer 退役 no-op 不抛', m.scrollTop === 100, m.scrollTop);
 }
 
-/* ---------------- [10] maintainSpacer 每帧对账 ----------------
-   锚活着：内容长了垫片同量缩（总高恒定不跳屏）、内容缩了补回（承诺不破）、只增不减；
-   锚退位：逐帧指数缩零（≤24 吸附）缩完移除；无垫片 O(1) 早退。 */
-console.log('\n[10] maintainSpacer 每帧对账');
-{
-  const dom = makeDom(); const clock = makeRaf();
-  const stream = { follow: false, anchorMid: 'u1' };
-  const st = { sess: null, stream };
-  wire(dom, clock, st);
-  const m = dom.messages;
-  m._baseH = 600; m.clientHeight = 400; m.scrollTop = 0; m._rectTop = 0;
-  const node = el('div'); node.dataset.mid = 'u1';
-  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop });
-  m.appendChild(node);
-  SM.reserveAnchorRoom(); // sp=236, total=836
-  const sp = dom.doc.querySelector('#anchor-spacer');
-  // 内容长 100：垫片同量缩，总高恒定
-  m._baseH = 700;
-  SM.maintainSpacer();
-  check('内容长 100 垫片缩 100（236→136，总高恒定不跳屏）', sp.style.height === '136px', sp.style.height);
-  check('…总高仍 836（max 不缩 ⇒ 不钳制拽人）', m.scrollHeight === 836, m.scrollHeight);
-  // 内容缩 50（思考折叠等）：补回，承诺不破
-  m._baseH = 650;
-  SM.maintainSpacer();
-  check('内容缩 50 垫片补回（136→186）', sp.style.height === '186px', sp.style.height);
-  // 锚退位（真手势交权清锚）：逐帧缩零
-  stream.anchorMid = '';
-  SM.maintainSpacer();
-  check('锚退位后垫片指数缩（186→130，×0.7 四舍五入）', sp.style.height === '130px', sp.style.height);
-  for (let i = 0; i < 20; i++) SM.maintainSpacer();
-  check('缩零即移除（空白不该留在收尾后的会话里）', dom.doc.querySelector('#anchor-spacer') === null);
-  check('移除后总高回到自然高（650）', m.scrollHeight === 650, m.scrollHeight);
-  SM.maintainSpacer();
-  check('无垫片时 O(1) 早退不抛', true);
-  // follow=true（显式回底）也算退位：垫片缩
-  stream.anchorMid = 'u1'; stream.follow = true;
-  SM.reserveAnchorRoom(); // follow=true 时 reserve 仍垫？reserve 只看 anchorMid —— 垫了就该缩
-  const sp2 = dom.doc.querySelector('#anchor-spacer');
-  const h0 = parseFloat(sp2.style.height);
-  SM.maintainSpacer();
-  check('follow=true 时垫片退位缩零（回底=授权离开锚点）', parseFloat(sp2.style.height) < h0 || sp2.parentNode === null);
-}
-
-/* ---------------- [11] reclaimSpacer 收尾回收 ----------------
-   finalize 回收垫片；移除缩 max 时钳回 min(top,max) 并登记（防拽）；不碰阅读位。 */
-console.log('\n[11] reclaimSpacer 收尾回收');
-{
-  const dom = makeDom(); const clock = makeRaf();
-  const stream = { follow: false, anchorMid: 'u1' };
-  const st = { sess: null, stream };
-  wire(dom, clock, st);
-  const m = dom.messages;
-  m._baseH = 600; m.clientHeight = 400; m.scrollTop = 436; m._rectTop = 0;
-  const node = el('div'); node.dataset.mid = 'u1';
-  node.getBoundingClientRect = () => ({ top: 500 - m.scrollTop });
-  m.appendChild(node);
-  SM.reserveAnchorRoom(); // sp=236, total=836, max=436
-  const noted = [];
-  SM.configure({ onProgScroll: (top) => noted.push(top) });
-  // 用户正钉在锚点（top=436=max）：回收后 max=200，钳回 200 并登记
-  SM.reclaimSpacer();
-  check('收尾垫片移除', dom.doc.querySelector('#anchor-spacer') === null);
-  check('移除缩 max 时钳回 min(top,max)（436→200，不滚出内容）', m.scrollTop === 200, m.scrollTop);
-  check('钳制落点登记（不被 scroll 对账当外因）', noted.length === 1 && noted[0] === 200, noted);
-  // 用户在自然 max 内阅读：回收不碰 scrollTop
-  const dom2 = makeDom(); const clock2 = makeRaf();
-  wire(dom2, clock2, st);
-  const m2 = dom2.messages;
-  m2._baseH = 2000; m2.clientHeight = 400; m2.scrollTop = 1000; m2._rectTop = 0;
-  const n2 = el('div'); n2.dataset.mid = 'u1';
-  n2.getBoundingClientRect = () => ({ top: 500 - m2.scrollTop });
-  m2.appendChild(n2);
-  // 手工塞垫片模拟「流式期间垫过、收尾时用户已滚回自然区」
-  const sp2 = dom2.doc.createElement('div'); sp2.setAttribute('id', 'anchor-spacer'); sp2.style.height = '300px';
-  m2.appendChild(sp2);
-  SM.reclaimSpacer();
-  check('阅读位在自然 max 内时回收不拽（1000 不动）', m2.scrollTop === 1000, m2.scrollTop);
-  SM.reclaimSpacer();
-  check('无垫片回收不抛', true);
-}
-
-/* ---------------- [10] 切会话阅读位快照：captureAnchor / restoreAnchor ----------------
+/* ---------------- [11] 切会话阅读位快照：captureAnchor / restoreAnchor ----------------
    钉的语义（白屏二修）：存节点锚不存裸 scrollTop；恢复迭代钉靶免疫 cv 假总高；
    锚丢了宁回真底不猜；贴底快照收尾吸真底。 */
-console.log('\n[10] captureAnchor / restoreAnchor');
+console.log('\n[11] captureAnchor / restoreAnchor');
 {
   const dom = makeDom(); const clock = makeRaf();
   wire(dom, clock, { sess: null, stream: null });
