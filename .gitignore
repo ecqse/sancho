@@ -29,8 +29,23 @@ _*.out
 # 于是 test/_shot*-*.png（18 张对比截图）和 test/_tmp-check-codemap.md 一直挂在 git status 里。
 _*.png
 _*.md
-# diff_demo/：新旧版本对照演示页（含旧版 app.js 快照），本地演示用，不入仓库。
+# diff_demo/：新旧版渲染对比的一次性产物（raw.txt / report_utf8.txt 那批），同属临时诊断产物。
 diff_demo/
+# 2026-12-11：gh_* 是 GitHub 仓库调研抓下来的原始 API 响应（dockerosx / reimsgo / hackintosh 那批
+# json/md），一次性参考资料，同属临时诊断产物政策。文件留在原位可查，不入仓库。
+gh_*.json
+gh_*.md
+# 删除审计账（清理动作的 jsonl 留痕）：机器本地记录，含被删文件名，不该进仓库。
+_deletion-log.jsonl
+store.backup-*.json
+_scan/
+
+# CPA 备考模块退役（2026-12 用户拍板「先去掉，有时间再做」）：
+# cpa/ 是题库与作答流水（用户数据，含教材衍生内容），留在盘上不进仓库；模块回来时直接续用。
+/cpa/
+test/test-cpa-grade.js
+# 商业模式分析（2026-12 内部复盘笔记，含获客/定价思路），不入公开仓库。
+docs/business-model-analysis.md
 # 2026-12 公开前收口：内部开发文档退出仓库（文件留盘上开发照用）。
 # 公开克隆里没有这些文件：check-codemap / fix-codemap-lines / verify-commits 会明说 SKIP 并 exit 0，
 # run-tests 对 test-verify-commits-tool 打 SKIP（见各工具头部注释）。
