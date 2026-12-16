@@ -41,7 +41,8 @@ const NODE_TESTS = [
   'test-tool-human.js',  // 工具操作说人话（2026-12「不是程序员的人读不懂」，tool-human.js 纯函数直测）：六工具动作词 + 路径不猜（两根内说相对位置/外面全路径/相对路径按工作目录/没喂根不瞎说）+ 写文件必须说「同名覆盖」+ 命令不逐字翻只给地点与原文 + 解析失败/未知工具回落不硬翻 + kindLabel 与逐条描述同一张嘴 + Windows 大小写/分隔符归一
   'test-scroll-map.js',  // 滚动控制（拆 app.js 第十二刀，scroll-map.js 模块本体直测；此前只有 e2e/perf 覆盖）：isPinned 80px 开区间 + followBottom 指数趋近/整像素/24px 吸附 + maybeScroll(false) 绝不排 rAF（每帧重启缓动=钉死事故正反两向）+ 动画中 followBottom 交权 + 缓动钳制/打断/<2px 直落（原小地图两组断言随功能 2026-12 删除）
   'test-send-anchor.js', // 发送接线级（2026-12 四修，用户三报「还是不会到顶」的真根因）：真跑 send()，锚挂上流 + 垫片垫出余量；负例复现旧顺序「锚定时流未出生」现场，证明判据对该病敏感
-  'test-sb-sweep.js',    // 自绘滚动条收编扫描（2026-12 gap13~17 探针链：500ms 周期长任务=向上滑卡顿）：候选选择器收编/正文标签零 computed/裸 div 诚实边界/分片跨帧收齐/定向扫子树+根/静态护栏不许写回 querySelectorAll('*')
+  'test-sb-sweep.js',    // 自绘滚动条收编扫描（2026-12 gap13~17 探针链：500ms 周期长任务=向上滑卡顿）：候选选择器收编/正文标签零 computed/裸 div 诚实边界/分片跨帧收齐/定向扫子树+根/静态护栏不许写回 querySelectorAll('*') + 读写分批（2026-12 掉帧第三线：一帧内所有几何读先于所有 style 写，measure/apply 两遍不许写回旧 sync）
+  'test-typing-path.js', // 打字路径去强制布局（2026-12 掉帧第三线）：autoResize 只在行数可能变时量高（值没变/纯追加装得下/封顶态零几何读写，删字/换行/装不下必重量）+ syncComposerLine 同值不写 + fitMessagesPadding 读写合并进 rAF 一帧一次/同值不写/rAF 缺席回落同步
   'test-cv-exemption.js', // 末轮 cv 豁免选择器（2026-12 白屏回归钉，blank5-probe 实锤）：真 Chromium 加载真 styles.css，[round×3, sb-bar] 事故现场断言豁免只命中末轮 + 旧 :last-child 变异对照必须红 + 额外非 round 兄弟/单轮不回归 + 静态护栏（不许写回 :last-child/:last-of-type）
   'test-msg-search.js', // 会话内检索（2026-12「单个对话很长不好检索」，msg-search.js 模块本体直测）：取词/归一与 shared/session-search 同源（只认 text part 不假命中）+ 思考/工具输出可搜且带 kind + 片段三段 textContent 无注入面 + 封顶 200 计数如实 + 跳转临时展开不写偏好/高亮挂 wrap 定时摘 + Enter/Shift+Enter 循环（输入法回车不算）+ Esc 关闭清高亮 + 换会话列表作废 + Ctrl+F dialog 让路 + html/app.js 接线静态护栏
   'test-settings-core.js', // 设置窗核心（拆 app.js 第十三刀，settings-core.js 模块本体直测；此前全仓 0 条断言只有 e2e）：切接口串号（写回旧 id）+ 留空=不改动（Key/模型）+ 增删立即落盘拒绝说话 + 分段控件值语义（白名单回落/隐藏输入真源/对不上当场喊）+ 期限承诺与事实两句 + 权限失败弹回只重画一行 + 明文 http 回环不警告每 URL 一次 + 密钥三态 + 模型获取/过滤/点选/空态 + clampPenalty + saveSettings 载荷归一（clamp/默认/封顶/抹 Key/被拒退回）+ 导航定位/反向高亮/滚轮转发 + openSettings 回填口径
@@ -58,8 +59,7 @@ const NODE_TESTS = [
   'test-sensitive.js', // 敏感只读真源（src/shared/sensitive.js，批次 31 收口）：逐条钉正例/反例 + 「合并成一条 == 逐条跑 RULES」一致性 + argsPath 取路径口径
   'test-doctype-guard.js', // 「哪些路径一律不读」写死规则（src/shared/doctype-guard.js）：工作文档/软件本体/系统目录该拦、本仓真实文件与 %TEMP% 不许误伤、run_command 启发式只拦点名的、文案说清三件事 + 六个工具真调 executeTool 都被挡住
   'test-doc-extract.js', // 「文档目录」方案 B（写死规则唯一例外通道）：合成 zip 夹具钉 docx/xlsx/pptx 提取正确性（store/deflate 双压缩法）+ 拒绝面（加密 CFB/zip 炸弹/改后缀老格式）+ 截断不静默 + 豁免边界（write/edit 不吃豁免、禁碰名单优先、提取只读）
-  'test-userdata-pin.js', // userData 目录钉死（2026-12-04「开发版接口全缺失/打包版打不开」事故）：开发期与打包版共用 sancho 一个库（钉死不分 isPackaged）+ --user-data-dir 豁免（e2e profile）+ 复制迁移不许回来（两个活库的根因）
-  'test-userdata-migrate.js', // userData 改名搬迁（2026-12-15 四修，三修「残留空壳骗过不存在判定」事故）：真文件+真 SQLite 造 8 场景 —— 无残留/空壳残留/目标有真数据/加密态/JSON 有会话/源不存在/被占用回退/陌生库保守停手
+  'test-userdata-pin.js', // userData 目录钉死（2026-12-04「开发版接口全缺失/打包版打不开」事故）：开发期与打包版共用 sancho 一个库（钉死不分 isPackaged）+ --user-data-dir 豁免（e2e profile）+ 目录搬迁/复制不许出现（两个活库的根因；曾配套的 mini-chat→sancho 搬迁模块已在公开前删除）
 
 
   'test-blob-url.js', // 渲染层取址 displaySrcOfPart 双读 + 主进程反解

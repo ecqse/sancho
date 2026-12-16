@@ -213,4 +213,51 @@ ok('静态护栏：sweep 不许 querySelectorAll(\'*\')', () => {
   assert.ok(/SWEEP_SLICE_MS/.test(code), '分片预算必须在');
 });
 
+/* ⑦ 读写分批（2026-12 掉帧第三线）：一帧内先读完所有容器几何，再统一写 style。
+   判据：给每个元素挂「读/写探针」（scrollHeight/clientHeight/getBoundingClientRect 记 R，
+   style 写记 W），泵一帧 schedule —— 事件序列里最后一个 R 必须早于第一个 W。
+   旧版 sync 逐容器「读→写→读 rect」交错，第二个容器起 R 落在 W 之后 = 强制重排，此判据必红。 */
+ok('读写分批：一帧内所有几何读先于所有 style 写', () => {
+  const { doc, win, pump } = makeEnv();
+  const events = [];
+  const boxes = [];
+  for (let i = 0; i < 3; i++) {
+    const b = makeEl('div', { id: 'box' + i, class: 'sc', overflow: 'auto', scrollHeight: 500, clientHeight: 100 });
+    doc.body.appendChild(b); boxes.push(b);
+  }
+  const sb = createSb(doc, win);
+  sb.start();
+  while (pump()) {} // 先收编（收编期的读写不算：adopt 是一次性结构操作）
+  // 挂探针：几何读记 R；style 用 Proxy 记 W（bar/thumb 是 sb 建的，从 rec 里拿）
+  const watch = (el, tag) => {
+    for (const k of ['scrollHeight', 'clientHeight', 'scrollTop']) {
+      let v = el[k];
+      Object.defineProperty(el, k, { get() { events.push('R:' + tag); return v; }, set(x) { v = x; }, configurable: true });
+    }
+    const rect = el.getBoundingClientRect;
+    el.getBoundingClientRect = () => { events.push('R:' + tag); return rect(); };
+    el.style = new Proxy(el.style, { set(t, k, v) { events.push('W:' + tag); t[k] = v; return true; } });
+  };
+  boxes.forEach((b, i) => {
+    watch(b, 'box' + i);
+    const rec = sb.recs.get(b);
+    watch(rec.bar, 'bar' + i); watch(rec.thumb, 'thumb' + i);
+  });
+  sb.schedule();
+  pump(); // 这一帧只跑 schedule（sweep 已收完，无别的 rAF）
+  const firstW = events.indexOf(events.find((e) => e.startsWith('W:')));
+  let lastR = -1;
+  events.forEach((e, i) => { if (e.startsWith('R:')) lastR = i; });
+  assert.ok(firstW >= 0 && lastR >= 0, '这一帧必须既有读又有写：' + events.join(','));
+  assert.ok(lastR < firstW, '所有读必须先于所有写（读写交错=强制重排回归）：' + events.join(','));
+});
+
+/* ⑧ 静态护栏：sync 不许再回来（读写分批后唯一出口是 measure/apply） */
+ok('静态护栏：schedule 走 measure/apply 两遍，不许逐容器读写交错', () => {
+  const src = fs.readFileSync(path.join(root, 'src', 'renderer', 'sb.js'), 'utf8');
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
+  assert.ok(/function measure\(/.test(code) && /function apply\(/.test(code), 'measure/apply 必须在');
+  assert.ok(!/function sync\(/.test(code), '旧 sync（读写交错）不许写回');
+});
+
 console.log('test-sb-sweep: ALL PASS (' + pass + ' 组)');

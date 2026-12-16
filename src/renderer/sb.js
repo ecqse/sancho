@@ -19,7 +19,7 @@ const SB_MIN_THUMB = 40; // 与旧原生 min-height 同：长文里也抓得住
 const SB_MAX_THUMB = 160; // 上限（2026-12 四修，用户「滑块也太长了吧」）：纯比例 ch²/sh 在
 // 稍长会话（sh≈2.5ch）给出 ~215px 长条（sb-thumb-len-probe 实锤）。封顶后长会话统一短滑块；
 // 拖拽手感不受损：映射用同一份 h，拖满轨道仍走完全程（探针 [5]）。
-// ⚠ sync 与 onMove 两处必须同一份算法 —— 只封一处 = 拖动脱靶（显示位置与映射比例对不上）。
+// ⚠ measure 与 onMove 两处必须同一份算法 —— 只封一处 = 拖动脱靶（显示位置与映射比例对不上）。
 const thumbHOf = (ch, sh) => Math.min(SB_MAX_THUMB, Math.max(SB_MIN_THUMB, Math.round(ch * ch / sh)));
 
 function createSb(doc, win) {
@@ -89,43 +89,64 @@ function createSb(doc, win) {
     recs.delete(rec.el);
   }
 
-  function sync(rec) {
+  /* 读写分批（2026-12 掉帧第三线）：旧版 sync 是「读几何 → 写 style → 再读 rect」交错 ——
+     写把布局标脏后，下一次读（本容器的 getBoundingClientRect / 下一个容器的 scrollHeight）
+     都变成强制同步重排，N 个收编容器 = N 趟。现在拆成 measure（只读）/ apply（只写），
+     schedule 里先把所有容器读完，再统一写 —— 一帧至多一趟布局。几何/三态/拖动算法一字未动。 */
+
+  // 只读：量出这一帧该画什么（不碰任何 style/class）
+  function measure(rec) {
     const el = rec.el;
     const visible = isScrollableY(el) && el.clientHeight > 0;
-    rec.bar.style.display = visible ? '' : 'none';
-    if (!visible) return;
+    if (!visible) return { rec, visible: false };
     const ch = el.clientHeight, sh = el.scrollHeight;
     const h = thumbHOf(ch, sh);
     const maxTop = ch - h;
-    const top = sh > ch ? Math.round((el.scrollTop / (sh - ch)) * maxTop) : 0;
+    const st = el.scrollTop;
+    const top = sh > ch ? Math.round((st / (sh - ch)) * maxTop) : 0;
+    // ③ 槽带判定（含条自身宽度；鼠标在 thumb 上时 target 是 thumb，rect 用容器右缘算不受影响）
+    const r = el.getBoundingClientRect();
+    const inV = mouse.x >= r.right - rec.gutter && mouse.x <= r.right && mouse.y >= r.top && mouse.y <= r.bottom;
+    return { rec, visible: true, ch, st, h, top, near: inV || !!(drag && drag.rec === rec) };
+  }
+
+  // 只写：把 measure 的结果落到 DOM（同值不写 —— 不标脏布局，别的读家跟着受益）
+  function apply(m) {
+    const rec = m.rec;
+    const wantDisplay = m.visible ? '' : 'none';
+    if (rec.bar.style.display !== wantDisplay) rec.bar.style.display = wantDisplay;
+    if (!m.visible) return;
     // 条钉可视盒：**top 恒 0 + 整条 transform 抵消 scrollTop**。
     // 探针实锤两条死路：absolute 子元素包含块 = 内容顶 padding box（top:0 会随内容滚出屏）；
     // 而改 top 跟随 scrollTop 又会让**命中区停在滚前布局位**（paint 与 hit 脱节，点不到）。
     // transform 是唯一 paint/hit 同步跟随的形状。thumb 自己的 translateY 在条内坐标系，比例映射不变。
-    rec.bar.style.top = '0px';
-    rec.bar.style.transform = 'translateY(' + el.scrollTop + 'px)';
-    rec.bar.style.height = ch + 'px';
-    rec.bar.style.right = '0px';
-    if (h !== rec.lastH) { rec.thumb.style.height = h + 'px'; rec.lastH = h; }
-    if (top !== rec.lastTop) { rec.thumb.style.transform = 'translateY(' + top + 'px)'; rec.lastTop = top; }
-    // ③ 槽带判定（含条自身宽度；鼠标在 thumb 上时 target 是 thumb，rect 用容器右缘算不受影响）
-    const r = el.getBoundingClientRect();
-    const inV = mouse.x >= r.right - rec.gutter && mouse.x <= r.right && mouse.y >= r.top && mouse.y <= r.bottom;
-    rec.bar.classList.toggle('sb-near', inV || (drag && drag.rec === rec));
+    if (rec.bar.style.top !== '0px') rec.bar.style.top = '0px';
+    const barTf = 'translateY(' + m.st + 'px)';
+    if (rec.bar.style.transform !== barTf) rec.bar.style.transform = barTf;
+    const barH = m.ch + 'px';
+    if (rec.bar.style.height !== barH) rec.bar.style.height = barH;
+    if (rec.bar.style.right !== '0px') rec.bar.style.right = '0px';
+    if (m.h !== rec.lastH) { rec.thumb.style.height = m.h + 'px'; rec.lastH = m.h; }
+    if (m.top !== rec.lastTop) { rec.thumb.style.transform = 'translateY(' + m.top + 'px)'; rec.lastTop = m.top; }
+    if (rec.bar.classList.contains('sb-near') !== m.near) rec.bar.classList.toggle('sb-near', m.near);
   }
 
   function schedule() {
     if (raf) return;
     raf = win.requestAnimationFrame(() => {
       raf = 0;
+      // 第一遍：结构对账（补挂/释放是 DOM 增删，必须先于几何读做完）+ 只读量几何
+      const ms = [];
       recs.forEach((rec) => {
         if (!rec.el.isConnected) { release(rec); return; }
         // 宿主 innerHTML='' 会把条一起抹掉（renderMessages 切会话 / renderSidebar 重画都是这形状），
         // 而 el 还连在文档上、recs 还认着它 → sweep 永远跳过 = 条永不回来（sb-wipe-probe 实锤）。
         // 这里发现条不在宿主里就原位补挂（监听器都在 bar/thumb 上，跟着节点走，无需重绑）。
         if (rec.bar.parentNode !== rec.el) { rec.el.appendChild(rec.bar); rec.lastTop = -1; rec.lastH = -1; }
-        sync(rec);
+        ms.push(measure(rec));
       });
+      // 第二遍：统一写。读全部做完才开始写 ⇒ 写脏的布局不会在本帧再被读到
+      for (const m of ms) apply(m);
     });
   }
 
@@ -137,7 +158,7 @@ function createSb(doc, win) {
      —— 这就是「用着掉帧」的主因。滚动容器的出现是低频事件（切会话/开弹层/学习视图），
      不配每帧找一遍。三条低频入口：
        ① MutationObserver 只对**新增元素子树**做定向扫（querySelectorAll 限定在 addedNodes 内，
-          流式追加的是文本节点 ⇒ 零扫描）；attributes 变更不再触发扫描（sync 自己写 style
+          流式追加的是文本节点 ⇒ 零扫描）；attributes 变更不再触发扫描（apply 自己写 style
           引发的自激风暴就此断根），只 schedule 同步已收编容器；
        ② 500ms 兜底轮询：抓「内容后来才长高」的容器（childList 看不见 textContent 撑高），
           全树扫每 500ms 至多一次，且只在没有定向扫覆盖时做；

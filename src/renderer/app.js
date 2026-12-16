@@ -1257,19 +1257,28 @@ function syncComposerLine() {
   const warned = !!warn && !warn.hidden;
   const hasDraft = !!($('#input') && $('#input').value.trim()) || state.attachments.length > 0;
   const open = composerOpen || busy || warned;
-  row.hidden = !open;
-  line.hidden = open;
+  // 同值不写（2026-12 打字路径小刀）：本函数在打字/流式对账里高频走到，hidden/height/class
+  // 逐项先比后写 —— 值没变就一个字节都不碰 DOM。旧版每次全量重写，把布局标脏之后
+  // 下游任何几何读（fitMessagesPadding 的 offsetHeight）都变成整页强制重排。
+  if (row.hidden !== !open) row.hidden = !open;
+  if (line.hidden !== open) line.hidden = open;
   // 2026-12「无感」：收起态把 textarea 内联 height 复位成单行（**值不动**，草稿留着）。
   // 不复位的话长草稿会把流内的 row 撑到 200px，线钮 inset:0 跟着铺满 → 文案飘半空、橙线掉页底
   // （上一轮 bug）；复位后收起态自然高 = 展开态空框自然高 ⇒ 开合零位移。展开沿由 autoResize 恢复。
-  if (!open) { const ta = $('#input'); if (ta) ta.style.height = ''; }
+  if (!open) {
+    const ta = $('#input');
+    if (ta && ta.style.height !== '') { ta.style.height = ''; invalidateInputFit(); }
+  }
   // 线尾风车：流式中且收起态才亮（展开态有自己的 #send-btn 风车，别转两颗）。
   // 停流/收尾/切会话都经重渲染或 disableInput 走到这里，不用另挂时钟。
   const stopBtn = line.querySelector('.cl-stop');
-  if (stopBtn) stopBtn.hidden = !(streaming && !open);
+  if (stopBtn) {
+    const wantStopHidden = !(streaming && !open);
+    if (stopBtn.hidden !== wantStopHidden) stopBtn.hidden = wantStopHidden;
+  }
   // 小圆点退役（2026-12 用户「右边有个点很污染」）：草稿信号不再画点，草稿保留在框里点开即见。
   // hasDraft 仍**不**强制展开（Escape/点空白收回要留得住草稿）。
-  line.classList.toggle('has-draft', hasDraft);
+  if (line.classList.contains('has-draft') !== hasDraft) line.classList.toggle('has-draft', hasDraft);
 }
 
 /* 渲染的节点复用 / 最小 DOM 变更（性能批次 32）。这一整块是**量出来的结论**，不是猜的：
@@ -3899,13 +3908,50 @@ function removeStallInd() {
 
 /* ---------------- 输入区 ---------------- */
 
-function autoResize() {
+/* 打字路径去强制布局（2026-12 掉帧第三线，「打字路径」小刀）。旧版 autoResize 每个 input
+   事件都「写 height:auto → 读 scrollHeight → 写 height」：读夹在两次写中间 = 每次按键两趟
+   强制同步布局，长会话里这一趟要重排整页（~90ms 下界，perf-probe 批次 33）。改法：
+   ① **只在行数可能变时量高**：缓存「上次量高时的值/高/宽」。值没变 → 不动；
+      **纯尾部追加且不带换行**（打字的主形状）→ 行数只可能因「末行折行」而变，问一句
+      scrollHeight ≤ 现高（装得下 = 没折行；此刻布局是干净的，读不触发重排）就零写入返回；
+      已顶到 200px 封顶的追加连问都不用（高度钳死，追加不可能缩）。
+      删字/中间编辑/带换行的粘贴 → 行数真可能变，走重量路。
+   ② 宽度/开合等外因不逐键核对（clientWidth 也是几何读）：窗 resize / 开合输入条
+      （syncComposerLine）把缓存作废，下次必重量 —— 宽度变了折行数就变了。
+      侧栏开合这类不改窗宽的事件靠「装得下」判定兜住：真折行了 scrollHeight > 现高，必进重量路。
+   ③ 重量路仍是「auto → 量 → 写」那对读写（行数真变了，这趟省不掉）。
+      发送钮状态（updateSendState）不依赖几何，留在事件当拍。
+   ⚠ 别把「装得下」快路放宽到删字/中间编辑：内容变**短**时 scrollHeight ≤ 现高恒真，
+      放行 = 盒子永不缩回（下方留一截空白）。快路只认纯追加，方向是安全的。
+   ⚠ 快路命中后若随后发生**非 autoResize 路径**的高度复位（收起态复位 ''），缓存必须作废
+      （invalidateInputFit）—— 否则下次追加对着一个已不存在的现高做判定。 */
+let inputFit = { value: null, height: 0, valid: false };
+function invalidateInputFit() { inputFit.valid = false; }
+function autoResize(force) {
   const el = $('#input');
+  if (!el) return;
+  updateSendState();
+  const v = el.value;
+  if (!v) { // 空值复位 ''（自然高 37.5 与收起态同参，开合零位移）；已是 '' 就不写
+    if (el.style.height !== '') el.style.height = '';
+    inputFit = { value: '', height: 0, valid: inputFit.valid };
+    return;
+  }
+  if (!force && inputFit.valid && inputFit.value !== null) {
+    const prev = inputFit.value;
+    if (v === prev) return; // 值没变（程序化 input 事件）：高度不可能变
+    const pureAppend = v.length > prev.length && v.startsWith(prev) && v.indexOf('\n', prev.length) < 0;
+    if (pureAppend) {
+      if (inputFit.height >= 200) { inputFit.value = v; return; } // 封顶态：追加只会更满，高度恒 200
+      if (el.scrollHeight <= inputFit.height) { inputFit.value = v; return; } // 装得下 = 没折行
+    }
+  }
   el.style.height = 'auto';
   // 2026-12「无感」：空内容时**不写内联 height**（留 ''）—— 自然高 37.5 与收起态复位后的值同参，
   // 开合零位移。旧版把 scrollHeight 取整成 38 写进去，比自然高多 0.5px，点开那一下整条长 0.5（探针实锤）。
-  el.style.height = el.value ? Math.min(el.scrollHeight, 200) + 'px' : '';
-  updateSendState();
+  const h = Math.min(el.scrollHeight, 200);
+  el.style.height = h + 'px';
+  inputFit = { value: v, height: h, valid: true };
 }
 
 /* 附件预览与三条来路（renderAttachRow / maxImageBytes / onPasteImage / attachImage）：
@@ -4597,13 +4643,28 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
   // 落底时可见空白 = 本余量 + .msg-ai 轮间呼吸 28px（margin 不计入 rect，旧探针看不见它），
   // 24+28=52px 读起来像断开；8+28=36px 与轮间节奏同档。避让语义不变：末行仍在输入条上方 8px。
   // 挂到 globalThis：tool-confirm.js 挂确认条后要当场对账一次（不等 ResizeObserver 下一帧）。
+  // 2026-12 打字路径小刀：读（offsetHeight）与写（paddingBottom）合进 rAF，一帧至多一次 ——
+  // ResizeObserver / resize / 确认条挂摘可能同拍触发多次，旧写法每次都「读→写」，
+  // 第二次起读到的都是被前一次写脏的布局 = 每次一趟整页强制重排。合并后一帧只付一次；
+  // 同值不写：padding 没变就不碰 style（不标脏布局，scroll-map 的几何读跟着受益）。
+  let fitRaf = 0;
+  const fitMessagesPaddingNow = () => {
+    const want = $('#composer').offsetHeight + 8 + 'px';
+    const box = $('#messages');
+    if (box.style.paddingBottom !== want) box.style.paddingBottom = want;
+  };
   const fitMessagesPadding = () => {
-    $('#messages').style.paddingBottom = $('#composer').offsetHeight + 8 + 'px';
+    if (fitRaf) return;
+    // rAF 缺席（vm 沙箱桩）时同步落：语义退回旧版「当场对账」，不许静默丢一次避让
+    if (typeof requestAnimationFrame !== 'function') { fitMessagesPaddingNow(); return; }
+    fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitMessagesPaddingNow(); });
   };
   globalThis.fitMessagesPadding = fitMessagesPadding;
   new ResizeObserver(fitMessagesPadding).observe($('#composer'));
-  window.addEventListener('resize', fitMessagesPadding);
-  fitMessagesPadding();
+  window.addEventListener('resize', () => { invalidateInputFit(); fitMessagesPadding(); });
+  // 侧栏开合不改窗宽、不触发 resize，但 #input 宽度变了折行数就变 —— 缓存必须作废
+  $('#rail-toggle').addEventListener('click', invalidateInputFit);
+  fitMessagesPaddingNow(); // 首帧同步垫好：boot 后第一次 renderMessages 的落底判定要用真避让值
   initImageViewer(); // 大图查看器：翻页钮/底栏/键盘（←/→/Esc）都在里面绑
 
 }
