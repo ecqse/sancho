@@ -2191,6 +2191,11 @@ body.is-ephemeral #composer-row, body.is-ephemeral #composer-line { border-botto
 .pricing-del { border: none; background: transparent; color: var(--dim); cursor: pointer; border-radius: 50%; width: 24px; height: 24px; font-size: 12px; }
 .pricing-del:hover { color: var(--danger); }
 #pricing-editor .pricing-row.add input { border-color: var(--hairline); }
+/* 没用过的键折叠区（2026-12 计量第三刀）：默认收起，主列表只留用过的；行样式复用 pricing-row */
+.pricing-fold { margin: 4px 0; }
+.pricing-fold > summary { cursor: pointer; color: var(--dim); font-size: 12.5px; padding: 6px 2px; user-select: none; }
+.pricing-fold > summary:hover { color: var(--ink); }
+.pricing-fold[open] > summary { border-bottom: 1px solid var(--hairline); }
 .pricing-add { border: none; background: transparent; color: var(--accent); cursor: pointer; font-size: 12.5px; padding: 4px 6px; }
 .pricing-add:hover { color: var(--accent-hi); }
 .pricing-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 10px; }

@@ -266,6 +266,39 @@ async function main() {
   assert.strictEqual(abortDone.usage.completion_tokens, 45);
   uSrv.close();
 
+  /* 10. 缓存命中归一（2026-12 计量第二刀）：DeepSeek prompt_cache_hit_tokens /
+     OpenAI 系 prompt_tokens_details.cached_tokens → cache_prompt_tokens 一个字段。
+     纯函数直测 + 真流端到端（usage chunk 带命中数 → chat:done 的 usage 必须有归一字段）。 */
+  const nu = chat.normalizeUsage;
+  assert.strictEqual(nu(null), null, 'null 原样');
+  const plain = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+  assert.strictEqual(nu(plain), plain, '没有命中字段 → 原对象原样（老口径不变）');
+  const ds = nu({ prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050, prompt_cache_hit_tokens: 800, prompt_cache_miss_tokens: 200 });
+  assert.strictEqual(ds.cache_prompt_tokens, 800, 'DeepSeek 命中数归一');
+  assert.strictEqual(ds.prompt_tokens, 1000, '总输入不改（含命中，与官方语义一致）');
+  const oa = nu({ prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050, prompt_tokens_details: { cached_tokens: 600 } });
+  assert.strictEqual(oa.cache_prompt_tokens, 600, 'OpenAI 系 cached_tokens 归一');
+  const clamp = nu({ prompt_tokens: 100, completion_tokens: 0, total_tokens: 100, prompt_cache_hit_tokens: 999 });
+  assert.strictEqual(clamp.cache_prompt_tokens, 100, '命中数钳住（不超过总输入）');
+  const zero = nu({ prompt_tokens: 100, completion_tokens: 0, total_tokens: 100, prompt_cache_hit_tokens: 0 });
+  assert.strictEqual(zero.cache_prompt_tokens, undefined, '命中 0 → 不加字段（与没有该字段的服务商同形）');
+  // 真流：usage chunk 带 DeepSeek 命中数 → chat:done 归一
+  const cSrv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"答"}}]}\n\n');
+    res.write('data: {"choices":[],"usage":{"prompt_tokens":2000,"completion_tokens":100,"total_tokens":2100,"prompt_cache_hit_tokens":1500,"prompt_cache_miss_tokens":500}}\n\n');
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  await new Promise((r) => cSrv.listen(0, '127.0.0.1', r));
+  events.length = 0;
+  chat.startChat(fakeWin, { requestId: 'rc1', baseUrl: `http://127.0.0.1:${cSrv.address().port}`, apiKey: 'k', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+  await waitFor(() => events.some(([ch]) => ch === 'chat:done'));
+  const cDone = events.find(([ch]) => ch === 'chat:done')[1];
+  assert.strictEqual(cDone.usage.cache_prompt_tokens, 1500, '真流 chat:done 的 usage 带归一命中数');
+  assert.strictEqual(cDone.usage.prompt_tokens, 2000, '总输入原样');
+  cSrv.close();
+
   server.close();
   console.log('SSE TESTS PASS');
   process.exit(0);

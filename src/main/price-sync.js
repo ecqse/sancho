@@ -16,6 +16,7 @@
 const { httpFetch } = require('./http-fetch');
 const egress = require('./egress');
 const { PAGE_URL, parseAliyunPricing } = require('../shared/aliyun-pricing');
+const { isSnapshotKey } = require('../shared/pricing');
 
 const TIMEOUT_MS = 20000;
 const MAX_BYTES = 8 * 1024 * 1024; // 页面 ~1.7MB；8MB 封顶防异常响应把内存吃穿
@@ -56,13 +57,19 @@ async function syncPricing(store, fetchImpl) {
   const table = settings.pricing && typeof settings.pricing === 'object' ? settings.pricing : {};
   const merged = { ...table };
   const added = [];
+  let skippedSnapshots = 0;
   for (const key of Object.keys(got.prices)) {
     if (Object.prototype.hasOwnProperty.call(merged, key)) continue; // 只补缺键（纪律①）
+    /* 纪律④（2026-12 计量第三刀，用户「不还是一堆我用都没用过的模型摆着」）：
+       带日期的快照版本默认**不补** —— 官方页把每个主力型号的历史快照全列出来，
+       全补 = 往用户表里灌几十个他从没碰过的键。真在用某个快照的用户会自己加键
+       （或先用起来：账本记了 tokens，编辑器把用过的快照照摆）。 */
+    if (isSnapshotKey(key)) { skippedSnapshots++; continue; }
     merged[key] = got.prices[key];
     added.push(key);
   }
   if (added.length) store.setSettings({ pricing: merged });
-  return { ok: true, added, skipped: got.count - added.length, total: got.count };
+  return { ok: true, added, skipped: got.count - added.length - skippedSnapshots, skippedSnapshots, total: got.count };
 }
 
 module.exports = { fetchOfficialPricing, syncPricing, PAGE_URL, TIMEOUT_MS };

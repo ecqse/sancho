@@ -590,9 +590,11 @@
     const costLabel = $('#usage-total-cost-label');
     if (costLabel) {
       const unpriced = (stats.unpricedInput || 0) + (stats.unpricedOutput || 0);
-      costLabel.textContent = unpriced > 0
+      const cacheHit = stats.cacheHitInput || 0;
+      const cacheNote = cacheHit > 0 ? ` · 含 ${formatTokens(cacheHit)} 缓存命中输入（按折扣价计）` : '';
+      costLabel.textContent = (unpriced > 0
         ? `已计价部分估算（元）· 另有 ${formatTokens(unpriced)} tokens 未配价`
-        : '估算总费用（元）· 按单价估，阶梯/缓存折扣未计';
+        : '估算总费用（元）· 按单价估，阶梯折扣未计') + cacheNote;
     }
 
     // 每日花费柱：只看最近 14 天，柱高 = 当日花费 / 最高日。看板要一眼看出「最近在不在花钱」，
@@ -641,11 +643,18 @@
         : '<div class="usage-empty">还没有用量记录</div>';
     }
 
+    lastByModel = stats.byModel || null;
     renderPricingEditor(stats.pricing, stats.byModel);
     const st = $('#pricing-status');
     if (st) st.textContent = '';
     renderUsageBalance(stats.usageBalance);
     $('#usage-dialog').showModal();
+    /* 自动查余额（2026-12 计量第二刀，用户「一样的废」：余额卡要手点刷新才有数=废）。
+       开看板即后台查一轮，但**快照新鲜（5 分钟内）就不查** —— 反复开关看板不该反复出网。
+       不 await：看板先开（快照秒显），查完只重画余额卡。失败要说话（refreshUsageBalance 内建）。 */
+    const snaps = stats.usageBalance || {};
+    const newest = Math.max(0, ...Object.values(snaps).map((s) => (s && s.at) || 0));
+    if (Date.now() - newest > 5 * 60 * 1000) refreshUsageBalance();
   }
 
   /* ---------------- 官方账户余额（2026-12 计量面板重做） ----------------
@@ -661,9 +670,21 @@
     if (pid === '(settings)') return '当前接口';
     return pid;
   }
+  /* 快照键判定与主进程共用 shared/pricing.js（2026-12 计量第三刀）：
+     浏览器走 window.SanchoPricing（index.html 先加载）；node require 本模块时走 require；
+     vm 沙箱测试（test-send-anchor 等）两者都没有 —— 回落一份同正则的本地判定。
+     正则只有一行，与 shared 的 SNAPSHOT_RE 逐字相同（test-privacy-usage [7d] 钉着
+     PU.isSnapshotKey 与 shared 判定一致，分叉会红）。 */
+  const pricingLib = (typeof window !== 'undefined' && window.SanchoPricing)
+    ? window.SanchoPricing
+    : (typeof require === 'function' ? require('../shared/pricing') : { isSnapshotKey: (k) => /-\d{4}-\d{2}-\d{2}$/.test(String(k).split('::').pop()) });
+
+  let lastByModel = null; // 开看板时的用量分桶（保存价目后重画编辑器的折叠判定用）
+  let lastBalanceSnaps = {}; // 最近一次画过的快照（刷新后本地合并用，不整库重读）
   function renderUsageBalance(snaps) {
     const box = $('#usage-balance');
     if (!box) return;
+    lastBalanceSnaps = snaps || {};
     const entries = Object.entries(snaps || {});
     if (!entries.length) {
       box.innerHTML = '<div class="usage-empty">还没有官方余额记录 —— 点「刷新」向官网查一次（DeepSeek 用 API Key，阿里云用 AccessKey）</div>';
@@ -691,18 +712,27 @@
     const providers = (state && state.settings && state.settings.providers) || [];
     const pids = providers.length ? providers.map((p) => p.id) : [''];
     let anyOk = false;
+    const results = [];
     for (const pid of pids) {
       let r;
       try { r = await api.fetchBalance({ providerId: pid }); }
       catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+      results.push(r || { ok: false, error: '主进程没有返回有效数据' });
       if (r && r.ok) anyOk = true;
     }
     if (btn) { btn.disabled = false; btn.textContent = '刷新'; }
-    // 重读统计拿最新快照（主进程 balance:fetch 已落盘）；读不回就保留原样
-    let stats;
-    try { stats = await api.getUsageStats(); } catch { stats = null; }
-    if (stats && stats.usageBalance) renderUsageBalance(stats.usageBalance);
-    else if (box && !anyOk) box.innerHTML = '<div class="usage-empty balance-err">余额查询失败，请检查接口的 API Key / AccessKey 是否已填</div>';
+    /* 查完只重画余额卡：主进程 balance:fetch 已把快照落盘，但这里**不再整库重读**
+       （getUsageStats 在 v1 是整库重聚合 —— 刷个余额卡把全库读一遍正是「卡」的来源之一）。
+       快照形状与 fetchBalance 返回值一致（ok/available/currency/cash/error），本地拼 at 即可；
+       失败要说话，不清已有快照。 */
+    const merged = Object.assign({}, lastBalanceSnaps);
+    for (let i = 0; i < pids.length; i++) {
+      const pid = pids[i] || '(settings)';
+      const r = results[i];
+      merged[pid] = Object.assign({}, r, { at: Date.now() });
+    }
+    renderUsageBalance(merged);
+    if (box && !anyOk && !Object.keys(merged).length) box.innerHTML = '<div class="usage-empty balance-err">余额查询失败，请检查接口的 API Key / AccessKey 是否已填</div>';
   }
 
   function formatTokens(n) {
@@ -719,13 +749,16 @@
     if (del) del.addEventListener('click', () => row.remove());
   }
 
-  function pricingRow(model, inp, out, note) {
+  function pricingRow(model, inp, out, note, cacheInp) {
     const row = doc.createElement('div');
     row.className = 'pricing-row';
     row.dataset.model = model;
+    /* 三价（2026-12 计量第二刀）：输入（缓存未命中）/ 输入（缓存命中，可空=按输入价计）/ 输出。
+       DeepSeek 命中价约为未命中 1/10 —— 没有这一格，命中账全按全价计，费用虚高几倍。 */
+    const ci = cacheInp != null ? cacheInp : '';
     row.innerHTML =
       `<span class="pricing-model">${escapeHtml(model)}</span>` +
-      `<span class="pricing-nums"><input type="number" step="0.01" value="${inp}" data-field="input" aria-label="输入价" /><span class="slash">/</span><input type="number" step="0.01" value="${out}" data-field="output" aria-label="输出价" /></span>` +
+      `<span class="pricing-nums"><input type="number" step="0.01" value="${inp}" data-field="input" aria-label="输入价（缓存未命中）" title="输入价（缓存未命中），元/百万 tokens" /><span class="slash">/</span><input type="number" step="0.01" value="${ci}" data-field="cacheInput" aria-label="输入价（缓存命中）" title="输入价（缓存命中），留空=按输入价计" placeholder="命中" /><span class="slash">/</span><input type="number" step="0.01" value="${out}" data-field="output" aria-label="输出价" title="输出价，元/百万 tokens" /></span>` +
       `<input type="text" value="${escapeHtml(note)}" data-field="note" placeholder="一句话注解（可选）" />` +
       `<button class="pricing-del" type="button" aria-label="删除此模型">✕</button>`;
     bindPricingRow(row);
@@ -756,9 +789,40 @@
   function renderPricingEditor(pricing, byModel) {
     const editor = $('#pricing-editor');
     editor.innerHTML = '';
-    for (const model of pricingUsageRank(pricing, byModel)) {
+    /* 折叠（2026-12 计量第三刀，用户「不还是一堆我用都没用过的模型摆着，什么用的都没有」）：
+       上一刀只做「用过的排前、没用过的沉底」—— 几十个没用过的键还是全摆着，等于没治。
+       这一刀：没用过的键收进「其他模型」折叠区（默认收起），主列表只留用过的。
+       **不删任何键**：折叠区的行仍在 DOM 里，savePricing 按文档序全量读 —— 账本一分不丢。
+       没有 byModel（老调用方/单测）时不折叠，行为逐字不变。 */
+    const ranked = pricingUsageRank(pricing, byModel);
+    let main = ranked, folded = [];
+    if (byModel && typeof byModel === 'object') {
+      const usedTokens = (k) => {
+        let sum = 0;
+        for (const [mk, mv] of Object.entries(byModel)) {
+          if (mk === k || mk.endsWith('::' + k)) sum += (mv.input || 0) + (mv.output || 0);
+        }
+        return sum;
+      };
+      main = ranked.filter((k) => usedTokens(k) > 0);
+      folded = ranked.filter((k) => usedTokens(k) === 0);
+    }
+    for (const model of main) {
       const p = pricing[model];
-      editor.appendChild(pricingRow(model, p.input, p.output, p.note || ''));
+      editor.appendChild(pricingRow(model, p.input, p.output, p.note || '', p.cacheInput));
+    }
+    if (folded.length) {
+      const snapN = folded.filter((k) => pricingLib.isSnapshotKey(k)).length;
+      const det = doc.createElement('details');
+      det.className = 'pricing-fold';
+      const sum = doc.createElement('summary');
+      sum.textContent = `其他模型 · ${folded.length} 个没用过${snapN ? `（含 ${snapN} 个带日期的历史快照版本）` : ''} —— 点开可改价/删除`;
+      det.appendChild(sum);
+      for (const model of folded) {
+        const p = pricing[model];
+        det.appendChild(pricingRow(model, p.input, p.output, p.note || '', p.cacheInput));
+      }
+      editor.appendChild(det);
     }
     const add = doc.createElement('div');
     add.className = 'pricing-row add';
@@ -782,10 +846,18 @@
       const input = parseFloat(row.querySelector('[data-field="input"]').value) || 0;
       const output = parseFloat(row.querySelector('[data-field="output"]').value) || 0;
       const note = (row.querySelector('[data-field="note"]').value || '').trim();
-      pricing[model] = { input, output, currency: 'CNY', note };
+      const entry = { input, output, currency: 'CNY', note };
+      /* 缓存命中价：留空 = 不写字段（记账回落输入价，与老行为逐分相同）；填 0 是合法价（免费） */
+      const ciEl = row.querySelector('[data-field="cacheInput"]');
+      const ciRaw = ciEl ? String(ciEl.value).trim() : '';
+      if (ciRaw !== '' && isFinite(parseFloat(ciRaw))) entry.cacheInput = parseFloat(ciRaw);
+      pricing[model] = entry;
     });
     await api.updatePricing(pricing);
     state.settings.pricing = pricing;
+    /* 保存后重画（2026-12 计量第三刀）：删掉的键立即从界面消失 —— 否则用户点了 ✕ 又保存，
+       行还摆着，以为没删掉。lastByModel 是开看板时那份用量（保存不动用量，无需重读整库）。 */
+    renderPricingEditor(pricing, lastByModel);
     // 不用 alert（系统方框）：底行小字确认，1.6 秒后自灭
     const st = $('#pricing-status');
     if (st) {
@@ -823,9 +895,10 @@
     const n = Array.isArray(res.added) ? res.added.length : 0;
     await openUsageDialog(); // 重读统计 + 重画编辑器（历史账按新价重算）；openUsageDialog 会清状态行
     const st2 = $('#pricing-status');
-    if (st2) st2.textContent = n
+    const snapNote = res.skippedSnapshots ? `；跳过 ${res.skippedSnapshots} 个带日期的历史快照版本（不往表里灌没用的键）` : '';
+    if (st2) st2.textContent = (n
       ? `已补 ${n} 个模型的官方价（华北2原价首档；你已有的价一分未动），历史账已重算`
-      : '官方价都已在表里，没有新增（你已有的价一分未动）';
+      : '官方价都已在表里，没有新增（你已有的价一分未动）') + snapNote;
   }
 
   /* 破坏性按钮的接线入口（app.js 的 bind 调它）：每个 id 包一层两段式确认。
@@ -861,7 +934,7 @@
     clearDebugLogs, clearToolOutputs, gcOrphanBlobs, clearDataBackups, clearRunLogs, clearSavedKeys,
     clearEverythingAndQuit, clearAllSessions,
     openUsageDialog, formatTokens, bindPricingRow, pricingRow, renderPricingEditor, savePricing, syncOfficialPricing,
-    renderUsageBalance, refreshUsageBalance, pricingUsageRank,
+    renderUsageBalance, refreshUsageBalance, pricingUsageRank, isSnapshotKey: pricingLib.isSnapshotKey,
     bindEgressViewer, refreshEgress, loadEgressVolume, renderEgressRows, renderEgressVolumes, egressRowEl, setEgressStatus,
   };
 });

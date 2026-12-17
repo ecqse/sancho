@@ -152,8 +152,14 @@ const DEFAULT_PRICING = {
   'qwen3.8-max': { input: 12, output: 36, currency: 'CNY', note: '综合推理最强，复杂任务与长链思考' },
   'qwen-plus': { input: 2, output: 6, currency: 'CNY', note: '均衡性价比，日常通用' },
   'qwen-flash': { input: 0, output: 0, currency: 'CNY', note: '响应极快近乎免费，简单问答' },
-  'deepseek-chat': { input: 1, output: 2, currency: 'CNY', note: 'DeepSeek V3，代码与中文写作高性价比' },
-  'deepseek-reasoner': { input: 2, output: 8, currency: 'CNY', note: 'DeepSeek R1，深度推理' },
+  /* DeepSeek 官方价订正（2026-12 计量面板重做第二刀，用户「一样的卡和废」的「废」）：
+     旧值 1/2、2/8 是拍的 —— 官方价目（api-docs.deepseek.com/quick_start/pricing，元/百万 tokens）
+     两个模型同价：输入缓存命中 0.2 / 未命中 2 / 输出 3。缓存命中价必须单列：agent 长对话的
+     输入大头是命中（约为未命中 1/10），全按未命中计费用直接虚高几倍 —— 那数就没有参考价值。
+     cacheInput 只对**带缓存计数的新消息**生效（usage.cache_prompt_tokens，chat-service 记）；
+     老消息没这个字段，仍按 input 全价计（估高不估低，看板标签明说）。 */
+  'deepseek-chat': { input: 2, cacheInput: 0.2, output: 3, currency: 'CNY', note: 'DeepSeek V3，官方 2/0.2/3（入未命中/入命中/出）' },
+  'deepseek-reasoner': { input: 2, cacheInput: 0.2, output: 3, currency: 'CNY', note: 'DeepSeek R1，官方与 V3 同价 2/0.2/3' },
   'qwen3.8-max-prime': { input: 24, output: 72, currency: 'CNY', note: '' },
   'qwen3.7-max': { input: 12, output: 36, currency: 'CNY', note: '' },
   'qwen-turbo': { input: 0.3, output: 0.6, currency: 'CNY', note: '' },
@@ -175,11 +181,24 @@ const DEFAULT_PRICING = {
    用户改过价的键一概不动（改过的价是用户的账，不许被内置价冲掉）。
    语义边界：用户「删掉内置键」与「老快照没有该键」在数据上分不开，删了下次加载还会补回来 ——
    所以内置键的语义是**删不掉、只能改价**；不想计价把两栏改 0（0 是合法价，显示 ¥0.00）。 */
+/* 旧内置错价的一次性订正（2026-12）：deepseek 两键的旧内置值（1/2、2/8）是拍的，官方是 2/0.2/3。
+   只认「与旧内置逐字段全等」的快照值 —— 用户改过任何一个字段都不动（改过的价是用户的账）。
+   订正后与 DEFAULT_PRICING 不再全等 → 天然幂等，不需要迁移标记。 */
+const LEGACY_BUILTIN_PRICING = {
+  'deepseek-chat': { input: 1, output: 2, currency: 'CNY', note: 'DeepSeek V3，代码与中文写作高性价比' },
+  'deepseek-reasoner': { input: 2, output: 8, currency: 'CNY', note: 'DeepSeek R1，深度推理' },
+};
+function samePriceEntry(a, b) {
+  return !!a && typeof a === 'object' && a.input === b.input && a.output === b.output
+    && (a.currency || 'CNY') === b.currency && (a.note || '') === b.note && a.cacheInput == null;
+}
 function fillBuiltinPricing(settings) {
   const table = settings && settings.pricing;
   if (!table || typeof table !== 'object') return; // 没表不造表（pricing 缺字段走 DEFAULTS 整表）
   for (const key of Object.keys(DEFAULT_PRICING)) {
-    if (!Object.prototype.hasOwnProperty.call(table, key)) table[key] = { ...DEFAULT_PRICING[key] };
+    if (!Object.prototype.hasOwnProperty.call(table, key)) { table[key] = { ...DEFAULT_PRICING[key] }; continue; }
+    const legacy = LEGACY_BUILTIN_PRICING[key];
+    if (legacy && samePriceEntry(table[key], legacy)) table[key] = { ...DEFAULT_PRICING[key] };
   }
 }
 
@@ -618,8 +637,7 @@ function get() {
 
 function setSettings(patch) {
   const encFlip = dbPrimary && patch && typeof patch.encryptSessions === 'boolean' && patch.encryptSessions !== !!state.settings.encryptSessions; // ②b：db 真源下加密开关翻转 = 行格式变更，当场全量重写（不等防抖）
-  // 价目表变了 → 用量聚合作废（费用按价算，改价必须重算；其余设置改动不影响聚合维度）
-  if (patch && Object.prototype.hasOwnProperty.call(patch, 'pricing')) invalidateUsageCache();
+  // 用量缓存 v2：改价不用作废 —— 桶里只有 tokens，钱每次按现表现算（改价立即生效）
   state.settings = { ...state.settings, ...patch };
   if (encFlip) { settingsOnlySave = false; saveNow(); return; } // ②b：加密开关翻转当场落盘
   settingsOnlySave = true; settingsDirty = true; // 只动了设置：防抖走 settings-only 快路径；退出增量账记一笔（flush 必须补 settings 行）
@@ -709,7 +727,8 @@ function upsertSession(id, session) {
     state.sessions.push(session);
     if (!dbPrimary) pendingFull = true;
   }
-  invalidateUsageCache(); // 这条会话内容变了：用量聚合作废
+  // 用量缓存 v2：不整体作废 —— 这条会话的指纹（对象身份/行 len）变了自然失效，
+  // 其余会话的桶照用（每发一条消息不再连坐全库重读，这正是治「卡」的关键）。
   settingsOnlySave = false; // 会话变了：防抖窗口里的 settings-only 标记作废（否则快路径会漏写这条会话）
   if (dbPrimary) { const okRow = saveSessionRow(id, session); if (okRow) dirtyRows.delete(String(id)); else dirtyRows.add(String(id)); return true; } // ②a：只写这一行（6ms 级）；退出增量账：落盘失败的那行 flush 必须补
   scheduleSave();
@@ -728,7 +747,7 @@ function removeSession(id) {
   const i = state.sessions.findIndex((s) => s && s.id === id);
   if (i < 0) return false;
   state.sessions.splice(i, 1);
-  invalidateUsageCache(); // 会话删了：用量聚合作废
+  // 用量缓存 v2：不整体作废 —— getUsageStats 的 liveIds 对账会把这条的桶清掉
   settingsOnlySave = false;
   if (sessionsLocked) return true; // 锁定态：内存摘了（界面已经删了），磁盘一字不动（saveNow 同款纪律）
   if (dbPrimary) {
@@ -1419,139 +1438,153 @@ function setBalanceSnapshot(providerId, snap) {
   setSettings({ usageBalance: table });
 }
 
-// 用量聚合缓存（2026-12 计量面板重做，用户「数据不准还卡」的「卡」那半截）：
-// 每次开看板都整库重聚合（占位行逐条从 SQLite 借读 + 逐消息查价），库越大越慢。
-// 缓存**只存聚合结果**（byDay/bySession/byModel/总额），不缓存会话正文；
-// 失效靠写入口主动作废（setSessions/upsertSession/removeSession/init）——
-// 不做「比内容判脏」：那是第二把尺（陷阱 32），写入口就是唯一真源。
-// pricing/usageBalance 每次现取（设置改动不走会话写入口，缓存里那份会过期）。
-let usageAggCache = null;
-function invalidateUsageCache() { usageAggCache = null; }
-/* 懒路缓存的行指纹（2026-12 计量面板重做）：占位行的正文在 db 里，缓存跳过逐行借读才治「卡」；
-   但外部直接改 db（删行/损坏，store 写入口感知不到）必须能说话 —— 命中前用 readRowMeta
-   （轻量：只取 id + length(payload)，不拉正文）重算「id:len」指纹比对，变了就作废重算。
-   非懒路（全真行）没有占位行，指纹恒为空串，直接命中。这是「校验行还在/没变」不是「比内容判脏」：
-   内容真源仍是写入口，这里只防 db 被外部动过（与 loadFromDb 的 hasInvalidPayloadRows 同一条防线）。 */
-function usageMetaSig() {
-  if (!lazyRows) return '';
+// 用量聚合缓存 v2（2026-12 计量面板重做第二刀，用户「一样的卡和废」）：
+// v1 缓存**整库聚合结果**、任一会话写入就整体作废 —— 真实用法是「聊几句→开看板」，
+// 每次打开都撞上作废 → 整库 486M tokens 的正文逐行借读重算，命中率≈0，等于没缓存。
+// v2 改**按会话增量**：缓存每会话的 token 分桶（raw，不含钱）+ 行指纹；开看板只重读
+// 「指纹变了的」那几条会话（通常=刚聊的那条），其余直接用缓存桶合并。
+// · 钱不缓存：每次按现价目表现算（改价立即生效，历史账重算）；
+// · 指纹 = 占位行 id:len（readRowMeta 轻量查询，不拉正文）；真行（已加载）用对象身份 ——
+//   写入口一律整对象替换（upsertSession 的 state.sessions[i]=session），身份变了就是内容变了；
+//   外部直接改 db 由 len 兜住（与 v1 同一条防线：读不回/删行要能说话，不掩盖损坏）；
+// · setSessions/init 仍整体作废（整库替换/换库，旧桶不可信）；upsert/remove 不作废 ——
+//   靠指纹自然失效，这正是治「卡」的关键（每发一条消息不再连坐全库）。
+let usageSessionCache = null; // Map<sessionId, { sig, raw }>；raw = aggregateSessionRaw 的产物
+function invalidateUsageCache() { usageSessionCache = null; }
+/* 行指纹表：懒路用 readRowMeta（id → len），真行没有占位行不需要 len。
+   读不回返回 null → 本次不作任何命中（宁可重算，重算时借读会抛错说话）。 */
+function usageRowLens() {
+  if (!lazyRows) return new Map();
   const meta = storeDb.readRowMeta();
-  if (!Array.isArray(meta)) return '\u0000invalid'; // 读不回 → 与任何缓存指纹都不等 → 作废重算（重算时借读会抛错说话）
-  return meta.map((r) => r.id + ':' + r.len).sort().join('|');
+  if (!Array.isArray(meta)) return null;
+  const m = new Map();
+  for (const r of meta) m.set(String(r.id), r.len);
+  return m;
+}
+function usageSigOf(session, lens) {
+  if (session && session.metaOnly === true) return 'meta:' + (lens ? lens.get(String(session.id)) : '?');
+  return session; // 真行：对象身份即指纹（写入口整对象替换；同对象=内容没经写入口变过）
 }
 
-// 用量聚合：按天/按会话统计 tokens 和估算费用
+// 用量聚合：按天/按会话统计 tokens 和估算费用（v2：按会话增量 + 现价重算）
+
 function getUsageStats() {
-  /* 阶段④：占位行的 messages 是 []，直接聚合 = 把用量算成 0（撒谎）。先读回真行；
-     读不回就抛给调用方（ipc 的 usage handler 有 try/catch 回 {ok:false}），绝不报假账。
-     2026-12「开设置慢」第二刀：撤掉 materializeAll（整库正文常驻内存 = 秒级同步读 + 百 MB
-     驻留，且此后整库保存全变全量重写）。占位行改循环内**逐行借读**：readRow 取临时真行
-     只用于聚合，用完即弃，内存占位行原样（懒路保持）。 */
-  /* materializeAll 已撤（见上）：直接取价目表，占位行循环内借读 */
-  /* 借读循环见下 */
+  /* 占位行的 messages 是 []，直接聚合 = 把用量算成 0（撒谎）。指纹没变的会话用缓存桶
+     （不读正文）；变了的才借读重算；读不回就抛给调用方（ipc 收住回 {ok:false}），绝不报假账。 */
   const table = state.settings.pricing || DEFAULT_PRICING;
-  if (usageAggCache && usageAggCache.metaSig === usageMetaSig()) {
-    // 命中：聚合结果**深拷贝**复用（渲染层改 stats.byDay/bySession 不许污染缓存本体），
-    // pricing/usageBalance 现取（设置可能刚改过）。structuredClone 只拷聚合维度（小对象，KB 级）。
-    const hit = structuredClone(usageAggCache);
-    hit.pricing = table;
-    hit.usageBalance = state.settings.usageBalance || {};
-    return hit;
-  }
-  const stats = {
-    byDay: {},
-    bySession: {},
-    /* 按模型聚合（2026-12「计量面板一点也不准，千问的数据一点也没在里面」）：
-       旧看板只有总额/按天/按会话三个维度，「某个模型用了多少、花了多少」无处可看；
-       价目表里没有的模型按 0 元计、又被 Top5 的 cost>0 过滤整行藏掉 —— 用户看到的就是
-       「这个模型的账根本不存在」。这里按 pk（providerId::model）分桶，tokens 与费用分开摆，
-       没配价的照实显示 tokens + 未计价标记（宁可说「没配价」，不许把账藏起来）。 */
-    byModel: {},
-    totalInput: 0,
-    totalOutput: 0,
-    totalCost: 0,
-    /* 未计价账（2026-12「用量和费用合计和官方界面的出入很大」）：查不到价的 tokens 单列。
-       总费用只是**已计价部分**的估算 —— 旧看板把它标成「总费用」，用户拿去对官方账单
-       必然对不上还以为账记错了。这里把「有多少账根本算不出钱」明说，看板摆出来。 */
-    unpricedInput: 0,
-    unpricedOutput: 0,
-    pricing: table,
-    usageBalance: state.settings.usageBalance || {}, // 官方余额快照（setBalanceSnapshot 写；开看板秒显）
-  };
+  const lens = usageRowLens(); // null = 元数据读不回：本次全部重算（借读会抛错说话）
+  if (!usageSessionCache) usageSessionCache = new Map();
+  const cache = usageSessionCache;
+  const liveIds = new Set();
+  const raws = [];
   for (const placeholder of state.sessions) {
+    if (!placeholder || !placeholder.id) continue;
+    const id = String(placeholder.id);
+    liveIds.add(id);
+    const sig = usageSigOf(placeholder, lens);
+    const hit = lens && cache.get(id);
+    if (hit && hit.sig === sig) { raws.push(hit.raw); continue; } // 指纹没变：不读正文
     let session = placeholder;
-    if (placeholder && placeholder.metaOnly === true) {
+    if (placeholder.metaOnly === true) {
       session = storeDb.readRow(placeholder.id);
       if (!session || typeof session !== 'object') throw new Error('占位行读回失败（id=' + placeholder.id + '）：' + (storeDb.lastError() || '行不存在或已损坏'));
       if (String(placeholder.title || '').trim()) session.title = placeholder.title;
     }
-    aggregateUsageSession(session, stats, table);
+    const raw = aggregateSessionRaw(session);
+    cache.set(id, { sig: usageSigOf(placeholder, lens), raw });
+    raws.push(raw);
   }
-  // 写缓存：只存聚合维度 + 行指纹，pricing/usageBalance 不存（每次现取，见命中分支）
-  usageAggCache = {
-    metaSig: usageMetaSig(),
-    byDay: stats.byDay, bySession: stats.bySession, byModel: stats.byModel,
-    totalInput: stats.totalInput, totalOutput: stats.totalOutput, totalCost: stats.totalCost,
-    unpricedInput: stats.unpricedInput, unpricedOutput: stats.unpricedOutput,
-  };
-  return stats;
+  for (const id of cache.keys()) if (!liveIds.has(id)) cache.delete(id); // 删掉的会话不留桶
+  return priceUsageRaws(raws, table);
 }
 
-/* getUsageStats 的旧循环体（保留原样，仅包成函数）：聚合一条会话进 stats。
-   拆出来只为让「借读版 getUsageStats」能在旧实现之前完整落位（编辑工具的 CRLF 匹配限制）。 */
-function aggregateUsageSession(session, stats, table) {
-  const sessionId = session.id;
-  const sessionTitle = session.title || '未命名';
-  stats.bySession[sessionId] = { title: sessionTitle, input: 0, output: 0, cost: 0, messages: 0, priced: false };
-  /* 一条账进全部维度（2026-12「用量和费用合计和官方界面的出入很大」重构：消息账与标题账
-     共用同一段聚合，不许各写一份 —— 两份迟早分叉）。date 用**本地时区**：官方账单按北京时间
-     的自然日切，旧实现 toISOString 是 UTC，晚上 8 点后的账全记到「明天」，跨日对账必错位。 */
-  const addEntry = (usage, model, pid, timestamp, countAsMessage) => {
+/* 一条会话的原始账（raw，不含钱）：逐条 usage 记 {mkey, date, input, output, cache, isMsg}。
+   钱每次现算（priceUsageRaws）—— 缓存桶里若存钱，改价就得作废全部桶（v1 的死法）。
+   entries 是**唯一一份账**：天/会话/模型三个维度都从它投影，不另攒平行桶（两份迟早分叉）。
+   cache = 缓存命中输入 tokens（usage.cache_prompt_tokens，chat-service 归一 DeepSeek
+   prompt_cache_hit_tokens / OpenAI 系 prompt_tokens_details.cached_tokens）；老消息没有 → 0，
+   全按 input 价计（估高不估低）。date 用本地时区（官方账单按北京时间自然日切）。 */
+function aggregateSessionRaw(session) {
+  const raw = { id: session.id, title: session.title || '未命名', entries: [] };
+  const addEntry = (usage, model, pid, timestamp, isMsg) => {
     const input = usage.prompt_tokens || 0;
     const output = usage.completion_tokens || 0;
+    if (!input && !output) return;
+    const cache = Math.min(input, usage.cache_prompt_tokens || 0); // 钳住：命中不可能超过总输入
     const d = new Date(timestamp || 0);
     const date = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-    if (!stats.byDay[date]) stats.byDay[date] = { input: 0, output: 0, cost: 0 };
-    stats.byDay[date].input += input;
-    stats.byDay[date].output += output;
-    stats.bySession[sessionId].input += input;
-    stats.bySession[sessionId].output += output;
-    if (countAsMessage) stats.bySession[sessionId].messages++;
-    stats.totalInput += input;
-    stats.totalOutput += output;
-    // 费用估算：有接口章就按「哪个接口的哪个模型」查（同名模型在两条接口上是两个价），
-    // 没章、或该接口没配 pk，都回落裸模型键 —— 老价目表与既有的老消息因此与升级前逐分相同。
-    const hit = priceBook.resolvePrice(table, model, pid);
-    const price = (hit && hit.price) || { input: 0, output: 0, currency: 'CNY' };
-    const cost = (input / 1000000) * price.input + (output / 1000000) * price.output;
-    if (!hit) { stats.unpricedInput += input; stats.unpricedOutput += output; } // 算不出钱的账单列（看板明说，不冒充总费用）
-    stats.byDay[date].cost += cost;
-    stats.bySession[sessionId].cost += cost;
-    if (hit) stats.bySession[sessionId].priced = true; // 会话里只要有一条查到价就算「已计价」（免费模型 0 价也算）
-    stats.totalCost += cost;
-    /* 按模型分桶：键与查价同一条回落链 —— 命中 pk 就用 pk，回落裸键就用裸键，
-       连模型章都没有的老消息归「(未知模型)」（不冒充当前设置的模型：那是猜的账）。
-       priced 以**查价命中**为准而不是 cost>0：配了 0 价（免费模型）也是「已计价」。 */
-    const mkey = hit ? hit.key : (model || '(未知模型)');
-    if (!stats.byModel[mkey]) stats.byModel[mkey] = { model: model || '', providerId: pid, input: 0, output: 0, cost: 0, messages: 0, priced: !!hit };
-    const mb = stats.byModel[mkey];
-    mb.input += input;
-    mb.output += output;
-    mb.cost += cost;
-    if (countAsMessage) mb.messages++;
-    if (hit) mb.priced = true; // 同键下混有带章/不带章的消息：只要有一条查到价就不算未计价
+    raw.entries.push({
+      mkey: priceBook.pkOf(pid, model) || '(未知模型)',
+      model: model || '', providerId: pid || '',
+      modelFallback: !model, // 消息没模型章、回落了「当前设置的模型」：桶键不固化，计价时按现设置解析
+      date, input, output, cache, isMsg: !!isMsg,
+    });
   };
-  for (const msg of session.messages) {
+  for (const msg of (session.messages || [])) {
     if (!msg.usage) continue;
     addEntry(msg.usage, msg.model || state.settings.model || '', msg.providerId || '', msg.createdAt || 0, true);
   }
-  /* 标题请求的账（2026-12 对账修复）：自动/手动总结标题是真实计费调用，渲染层记在
-     sess.titleUsage（会话级，多次手动累加）。聚进全部维度但不算「消息数」——它不是对话消息。 */
+  /* 标题请求的账：真实计费调用，聚进全部维度但不算「消息数」。 */
   const tu = session.titleUsage;
   if (tu && (tu.prompt_tokens || tu.completion_tokens)) {
     addEntry(tu, tu.model || state.settings.model || '', tu.providerId || '', tu.at || session.updatedAt || 0, false);
   }
+  return raw;
 }
 
+/* raw 账 + 现价目表 → 看板 stats。每次现算（改价立即生效，历史账重算）。
+   查价键回落与旧口径逐分相同：有章查 pk、pk 没配回落裸键；没章只剩裸键。
+   费用 = 未命中输入×input + 命中输入×cacheInput（没配 cacheInput 回落 input 价）+ 输出×output。
+   每条 entry 的钱只算一次，天/会话/模型/总额四处记同一个数（不许各算各的）。 */
+function priceUsageRaws(raws, table) {
+  const stats = {
+    byDay: {}, bySession: {}, byModel: {},
+    totalInput: 0, totalOutput: 0, totalCost: 0,
+    unpricedInput: 0, unpricedOutput: 0,
+    cacheHitInput: 0, // 命中缓存的输入 tokens（看板明说：这部分按折扣价计）
+    pricing: table,
+    usageBalance: state.settings.usageBalance || {},
+  };
+  for (const raw of raws) {
+    const sb = { title: raw.title, input: 0, output: 0, cost: 0, messages: 0, priced: false };
+    stats.bySession[raw.id] = sb;
+    for (const e of raw.entries) {
+      /* 没模型章的老消息：桶键记的是聚合那一刻的回落值 —— 缓存桶若固化它，之后改
+         settings.model 就对不上账（test-store-lazy [19] 抓到的真回归）。这里按现设置重解析，
+         与旧实现（每次聚合现回落）逐字一致。有章的消息不受影响。 */
+      const model = e.modelFallback ? (state.settings.model || '') : e.model;
+      const mkey = e.modelFallback ? (priceBook.pkOf(e.providerId, model) || '(未知模型)') : e.mkey;
+      const { providerId, model: km } = priceBook.splitKey(mkey);
+      const hit = priceBook.resolvePrice(table, km, providerId);
+      const price = (hit && hit.price) || { input: 0, output: 0, currency: 'CNY' };
+      const ci = price.cacheInput != null ? price.cacheInput : (price.input || 0);
+      const cost = ((e.input - e.cache) / 1000000) * (price.input || 0)
+        + (e.cache / 1000000) * ci
+        + (e.output / 1000000) * (price.output || 0);
+      // 天
+      if (!stats.byDay[e.date]) stats.byDay[e.date] = { input: 0, output: 0, cost: 0 };
+      stats.byDay[e.date].input += e.input;
+      stats.byDay[e.date].output += e.output;
+      stats.byDay[e.date].cost += cost;
+      // 会话
+      sb.input += e.input; sb.output += e.output; sb.cost += cost;
+      if (e.isMsg) sb.messages++;
+      if (hit) sb.priced = true; // 查到价就算已计价（免费模型 0 价也算）
+      // 模型（键与查价同一条回落链：命中 pk 用 pk，回落裸键用裸键，没模型归「(未知模型)」）
+      const key = hit ? hit.key : (model || '(未知模型)');
+      if (!stats.byModel[key]) stats.byModel[key] = { model, providerId: e.providerId, input: 0, output: 0, cost: 0, messages: 0, priced: false };
+      const mb = stats.byModel[key];
+      mb.input += e.input; mb.output += e.output; mb.cost += cost;
+      if (e.isMsg) mb.messages++;
+      if (hit) mb.priced = true;
+      // 总额
+      stats.totalInput += e.input; stats.totalOutput += e.output; stats.totalCost += cost;
+      stats.cacheHitInput += e.cache;
+      if (!hit) { stats.unpricedInput += e.input; stats.unpricedOutput += e.output; }
+    }
+  }
+  return stats;
+}
 
 module.exports = { init, get, setSettings, setSessions, upsertSession, removeSession, scheduleSave, saveNow, flush, clearSecrets, getUsageStats, getMigrationStatus, externalizeForImport, isSecure: encryptionAvailable, hasAnySecret, plaintextRefusal, checkSecretsStorable,
   getSessionFull, sessionsFull, sessionCountsLite, // 阶段④：占位行按需读回（session-load 懒路 / 全正文消费方）；Lite = 总览计数快路径（2026-12「开设置慢」第三刀）

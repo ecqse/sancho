@@ -706,7 +706,7 @@ async function startChat(win, params) {
               send('chat:done', { aborted: false, finishReason, usage, model: respModel || '' });
               return;
             }
-            if (j.usage && j.usage.total_tokens != null) usage = j.usage;
+            if (j.usage && j.usage.total_tokens != null) usage = normalizeUsage(j.usage);
             // 服务器盖章：与我们请求的 model 未必相同（网关改路由），记账以它为准
             if (!respModel && typeof j.model === 'string' && j.model.trim()) respModel = j.model;
             const choice = j.choices && j.choices[0];
@@ -937,9 +937,24 @@ async function maybeGenerateTitle(win, params, answer, manual) {
        计费调用（非流式、几百 tokens），旧实现只取标题把 usage 扔了 —— 每个新会话漏一笔，
        官方账单里有、本地看板里没有。随 session:title 下发，渲染层记进 sess.titleUsage
        （会话级字段，不混进消息列表），store.getUsageStats 一并聚合。失败/无 usage 不带字段。 */
-    const tu = (j.usage && j.usage.total_tokens != null) ? j.usage : null;
+    const tu = (j.usage && j.usage.total_tokens != null) ? normalizeUsage(j.usage) : null;
     if (win && !win.isDestroyed()) win.webContents.send('session:title', { sessionId: params.sessionId, title: t, manual: !!manual, usage: tu, model: respModelOf(j, params), providerId: params.providerId || '' });
   } catch {} // 静默：失败保留截断标题，不重试
+}
+
+/* 缓存命中 tokens 归一（2026-12 计量面板重做第二刀，用户「数据不准」的最大来源）：
+   DeepSeek 的 usage 带 prompt_cache_hit_tokens / prompt_cache_miss_tokens —— agent 长对话的
+   输入大头是缓存命中（官方价约为未命中的 1/10），旧实现整个 usage 原样透传、记账只读
+   prompt_tokens 全按未命中价计 → 费用虚高几倍。OpenAI 系（含千问兼容模式）在
+   prompt_tokens_details.cached_tokens。这里归一成 cache_prompt_tokens 一个字段，
+   store 记账按它拆「命中×折扣价 + 未命中×全价」。没有该字段的服务商 → 不加字段（老口径不变）。
+   只加字段不改原值：prompt_tokens 仍是总输入（含命中），与官方 usage 语义一致。 */
+function normalizeUsage(u) {
+  if (!u || typeof u !== 'object') return u;
+  const hit = u.prompt_cache_hit_tokens != null ? u.prompt_cache_hit_tokens
+    : (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens != null ? u.prompt_tokens_details.cached_tokens : null);
+  if (hit == null || !(Number(hit) > 0)) return u;
+  return Object.assign({}, u, { cache_prompt_tokens: Math.min(Number(u.prompt_tokens) || 0, Number(hit)) });
 }
 
 // 标题响应的模型章：服务器盖章优先（网关可能改写），没有回落发起时的模型（与 finalizeStream 同一条纪律）
@@ -953,5 +968,5 @@ function summarizeTitle(win, params, answer) {
   return maybeGenerateTitle(win, params, answer, true);
 }
 
-module.exports = { startChat, resumeChat, stopChat, abortAll, isIdle, paramsOf, fetchModels, summarizeTitle, maybeGenerateTitle, roundLimit, toWireMessages, hydrateMessages, titleExcerpt, trimDebugContent, trimDebugMessage, clipDebugText, clipDebugBody, debugLimitOf, writeDebugResponse, debugFileName,
+module.exports = { startChat, resumeChat, stopChat, abortAll, isIdle, paramsOf, fetchModels, summarizeTitle, maybeGenerateTitle, roundLimit, toWireMessages, hydrateMessages, titleExcerpt, trimDebugContent, trimDebugMessage, clipDebugText, clipDebugBody, debugLimitOf, writeDebugResponse, debugFileName, normalizeUsage,
   countImageParts, idleWindowMs, IDLE_FIRST_MS, IDLE_MID_MS, DEBUG_TEXT_MAX, DEBUG_RESPONSE_MAX, DEBUG_URL_MAX, MAX_TOOL_ROUNDS, MAX_ROUNDS_CEILING };

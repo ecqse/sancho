@@ -85,5 +85,14 @@
     return out;
   }
 
-  return { SEP, pkOf, splitKey, keysFor, resolvePrice, noteOf, prefOrder };
+  /* 带日期的快照版本判定（2026-12 计量第三刀，用户「不还是一堆我用都没用过的模型摆着」）：
+     官方定价页把每个主力型号的历史快照全列出来（qwen-plus-2025-01-25 / qwen3.6-plus-2026-04-02…），
+     「同步官方价」按缺键全补 → 用户表里灌进几十个从没碰过的快照键。
+     形状 = 名字以 -YYYY-MM-DD 结尾（阿里云快照命名纪律）。两处共用这一份判定：
+     price-sync 同步时默认不补快照键；价目编辑器把没用过的快照键折叠进「其他」。
+     注意：**用过的快照键不受影响**（用户真在用某个固定快照，那是他的账，照摆照算）。 */
+  const SNAPSHOT_RE = /-\d{4}-\d{2}-\d{2}$/;
+  function isSnapshotKey(key) { return SNAPSHOT_RE.test(splitKey(key).model); }
+
+  return { SEP, pkOf, splitKey, keysFor, resolvePrice, noteOf, prefOrder, isSnapshotKey };
 });

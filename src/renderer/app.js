@@ -3073,7 +3073,9 @@ function finalizeStream(payload, isError) {
           prompt_tokens: (a.prompt_tokens || 0) + (b.prompt_tokens || 0),
           completion_tokens: (a.completion_tokens || 0) + (b.completion_tokens || 0),
           total_tokens: (a.total_tokens || 0) + (b.total_tokens || 0),
-        }), { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
+          // 缓存命中数逐轮累加（2026-12 计量第二刀）：丢掉它 = 命中部分全按未命中价计，费用虚高几倍
+          cache_prompt_tokens: (a.cache_prompt_tokens || 0) + (b.cache_prompt_tokens || 0),
+        }), { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_prompt_tokens: 0 });
       }
     }
     // 消息级模型盖章：来源三态，猜的不许冒充真的
@@ -3330,6 +3332,7 @@ window.api.onSessionTitle((p) => {
       prompt_tokens: ((prev && prev.prompt_tokens) || 0) + (p.usage.prompt_tokens || 0),
       completion_tokens: ((prev && prev.completion_tokens) || 0) + (p.usage.completion_tokens || 0),
       total_tokens: ((prev && prev.total_tokens) || 0) + (p.usage.total_tokens || 0),
+      cache_prompt_tokens: ((prev && prev.cache_prompt_tokens) || 0) + (p.usage.cache_prompt_tokens || 0),
       model: p.model || (prev && prev.model) || '',
       providerId: p.providerId || (prev && prev.providerId) || '',
       at: Date.now(),

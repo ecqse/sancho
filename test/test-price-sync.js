@@ -112,6 +112,20 @@ function fakeStore(pricing) {
     ok(st.state.saved === 0, '零新增不落盘（不空写一遍 settings）', st.state.saved);
   }
   {
+    /* 快照过滤（2026-12 计量第三刀，用户「不还是一堆我用都没用过的模型摆着」）：
+       官方页把每个主力型号的历史快照全列出来，旧「只补缺键」把它们全灌进用户表。
+       新纪律：带日期的快照键默认不补；用户表里已有的快照键（真在用）一分不动。 */
+    const SNAP_FIXTURE = FIXTURE.replace('<tr><td><p>qwen-free</p>',
+      '<tr><td><p>qwen-plus-2025-01-25</p></td><td><p>中国内地</p></td><td><p>0&lt;Token≤1M</p></td><td><p>0.8元</p></td><td><p>2元</p></td><td><p>2元</p></td><td><p>-</p></td></tr>\n<tr><td><p>qwen-free</p>');
+    const st = fakeStore({ 'qwen-plus-2025-07-14': { input: 0.8, output: 2, currency: 'CNY', note: '我真在用这个快照' } });
+    const r = await PS.syncPricing(st, async () => resOf(SNAP_FIXTURE));
+    ok(r.ok === true && !r.added.includes('qwen-plus-2025-01-25'), '带日期的快照键默认不补（不往表里灌没用的键）', r.added);
+    ok(r.skippedSnapshots === 1, 'skippedSnapshots 单列报数（状态行要说话）', r);
+    ok(r.added.includes('qwen4-max') && r.added.includes('qwen3.7-plus'), '主力型号照补（过滤只认日期尾巴，不误伤）', r.added);
+    ok(st.state.settings.pricing['qwen-plus-2025-07-14'].note === '我真在用这个快照', '表里已有的快照键一分不动（用户真在用的账）', st.state.settings.pricing['qwen-plus-2025-07-14']);
+    ok(!st.state.settings.pricing['qwen-plus-2025-01-25'], '没补的快照键确实没进表', Object.keys(st.state.settings.pricing));
+  }
+  {
     const st = fakeStore({});
     const r = await PS.syncPricing(st, async () => { throw new Error('fetch failed'); });
     ok(r.ok === false && /fetch failed/.test(r.error) && st.state.saved === 0, '网络错 → ok:false 带原因，价目表一字不动', r);

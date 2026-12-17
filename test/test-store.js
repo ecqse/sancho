@@ -549,6 +549,76 @@ injectCase('rename', 'injrename');
     check('[15] setSessions 作废缓存：整库替换后按新库聚合', f.totalInput === 1000000 && f.bySession['s-cache2'], f.totalInput);
   }
 
+  /* 缓存 v2（2026-12 计量第二刀「一样的卡」）：按会话增量 —— upsert 一条不连坐全库。
+     钉法：两条会话，upsert 其中一条后另一条的桶必须原样（v1 会整体作废重算，结果虽同但全库重读）。
+     这里用「另一条会话对象被就地改坏也不影响缓存桶」来证明它没被重读 —— 桶命中=不读正文。 */
+  {
+    store.setSettings({ pricing: { 'm-inc': { input: 1, output: 1, currency: 'CNY' } }, model: 'm-inc', activeProviderId: '' });
+    const sA = { id: 's-inc-a', title: 'A', createdAt: 1, updatedAt: 1, messages: [msg('ia1', 'm-inc', '')] };
+    const sB = { id: 's-inc-b', title: 'B', createdAt: 1, updatedAt: 1, messages: [msg('ib1', 'm-inc', '')] };
+    store.setSessions([sA, sB]);
+    const g1 = store.getUsageStats();
+    check('[15] 增量前置：两条各 1M 入', g1.totalInput === 2000000, g1.totalInput);
+    // upsert A（加一条消息）：B 的桶不许被连坐重算 —— 把 B 的内存正文改坏，若 B 被重读账就变
+    store.upsertSession('s-inc-a', { id: 's-inc-a', title: 'A', createdAt: 1, updatedAt: 2, messages: [msg('ia1', 'm-inc', ''), msg('ia2', 'm-inc', '')] });
+    sB.messages[0].usage.prompt_tokens = 999999999; // 故意改坏：桶命中就不该读到它
+    const g2 = store.getUsageStats();
+    check('[15] 增量：upsert A 后总额 3M（A 2M + B 1M）', g2.totalInput === 3000000, g2.totalInput);
+    check('[15] 增量：B 的桶原样（没被连坐重读 —— 改坏的内存正文没进账）', g2.bySession['s-inc-b'].input === 1000000, g2.bySession['s-inc-b']);
+    // 改价不作废桶：钱现算（B 的桶仍是缓存那份，价按新表）
+    store.setSettings({ pricing: { 'm-inc': { input: 10, output: 10, currency: 'CNY' } } });
+    const g3 = store.getUsageStats();
+    check('[15] 增量：改价后钱按新价（3M 入×10 + 3M 出×10 = 60），桶不作废', Math.abs(g3.totalCost - 60) < 1e-9, g3.totalCost);
+  }
+
+  /* 缓存命中价（2026-12 计量第二刀「数据不准」最大来源）：DeepSeek 输入大头是缓存命中
+     （官方价约为未命中 1/10）。usage.cache_prompt_tokens 拆「命中×cacheInput + 未命中×input」。 */
+  {
+    store.setSettings({ pricing: { 'm-hit': { input: 2, cacheInput: 0.2, output: 3, currency: 'CNY' } }, model: 'm-hit', activeProviderId: '' });
+    const mHit = { id: 'h1', role: 'assistant', content: 'x', createdAt: Date.UTC(2026, 0, 2), model: 'm-hit', providerId: '',
+      usage: { prompt_tokens: 1000000, completion_tokens: 1000000, total_tokens: 2000000, cache_prompt_tokens: 800000 } };
+    store.setSessions([{ id: 's-hit', title: '命中', createdAt: 1, updatedAt: 1, messages: [mHit] }]);
+    const h = store.getUsageStats();
+    // 未命中 0.2M×2 + 命中 0.8M×0.2 + 出 1M×3 = 0.4 + 0.16 + 3 = 3.56
+    check('[15] 缓存命中价：0.2M×2 + 0.8M×0.2 + 1M×3 = 3.56（全按未命中算是 5 —— 虚高 40%）', Math.abs(h.totalCost - 3.56) < 1e-9, h.totalCost);
+    check('[15] 缓存命中价：cacheHitInput 单列（看板明说）', h.cacheHitInput === 800000, h.cacheHitInput);
+    check('[15] 缓存命中价：totalInput 仍是总输入 1M（含命中，与官方 usage 语义一致）', h.totalInput === 1000000, h.totalInput);
+    // 没配 cacheInput 的表：命中也按 input 价（老行为逐分相同）
+    store.setSettings({ pricing: { 'm-hit': { input: 2, output: 3, currency: 'CNY' } } });
+    const h2 = store.getUsageStats();
+    check('[15] 没配 cacheInput → 命中按 input 价（1M×2+1M×3=5，老口径）', Math.abs(h2.totalCost - 5) < 1e-9, h2.totalCost);
+    // 老消息没有 cache_prompt_tokens → 全按 input 价（估高不估低）
+    store.setSettings({ pricing: { 'm-hit': { input: 2, cacheInput: 0.2, output: 3, currency: 'CNY' } } });
+    store.setSessions([{ id: 's-old', title: '老', createdAt: 1, updatedAt: 1, messages: [msg('o1', 'm-hit', '')] }]);
+    const h3 = store.getUsageStats();
+    check('[15] 老消息无缓存字段 → 全按 input 价（1M×2+1M×3=5）', Math.abs(h3.totalCost - 5) < 1e-9 && h3.cacheHitInput === 0, { c: h3.totalCost, ch: h3.cacheHitInput });
+    // 命中数钳住：cache > prompt 时按 prompt 计（脏数据不造负钱）
+    const mBad = { id: 'h2', role: 'assistant', content: 'x', createdAt: Date.UTC(2026, 0, 2), model: 'm-hit', providerId: '',
+      usage: { prompt_tokens: 100, completion_tokens: 0, total_tokens: 100, cache_prompt_tokens: 999 } };
+    store.setSessions([{ id: 's-bad', title: '脏', createdAt: 1, updatedAt: 1, messages: [mBad] }]);
+    const h4 = store.getUsageStats();
+    check('[15] 命中数钳住（cache 999 > prompt 100 → 按 100 计，不造负钱）', h4.cacheHitInput === 100 && h4.totalCost >= 0, { ch: h4.cacheHitInput, c: h4.totalCost });
+  }
+
+  /* 内置 DeepSeek 价订正（2026-12）：旧内置 1/2、2/8 是拍的，官方 2/0.2/3。
+     只订正「与旧内置逐字段全等」的快照值；用户改过的价一分不动。走真加载路。 */
+  {
+    const d3 = fs.mkdtempSync(path.join(os.tmpdir(), 'minichat-dsprice-'));
+    tmpDirs.push(d3);
+    fs.writeFileSync(path.join(d3, 'store.json'), JSON.stringify({ version: 3, settings: { pricing: {
+      'deepseek-chat': { input: 1, output: 2, currency: 'CNY', note: 'DeepSeek V3，代码与中文写作高性价比' }, // 旧内置原样 → 订正
+      'deepseek-reasoner': { input: 5, output: 5, currency: 'CNY', note: '用户自配' }, // 用户改过 → 不动
+    } }, sessions: [] }), 'utf8');
+    store.init(d3);
+    const p3 = store.get().settings.pricing;
+    check('[15] DeepSeek 价订正：旧内置 1/2 → 官方 2/0.2/3', p3['deepseek-chat'].input === 2 && p3['deepseek-chat'].cacheInput === 0.2 && p3['deepseek-chat'].output === 3, p3['deepseek-chat']);
+    check('[15] DeepSeek 价订正：用户改过的 reasoner 5/5 原样（不被官方价冲掉）', p3['deepseek-reasoner'].input === 5 && p3['deepseek-reasoner'].output === 5 && p3['deepseek-reasoner'].note === '用户自配', p3['deepseek-reasoner']);
+    // 幂等：再 init 一次，订正过的值不再变（与 DEFAULT 全等 → 不匹配 legacy）
+    store.init(d3);
+    const p4 = store.get().settings.pricing;
+    check('[15] DeepSeek 价订正幂等：二次加载值不变', p4['deepseek-chat'].input === 2 && p4['deepseek-chat'].cacheInput === 0.2, p4['deepseek-chat']);
+  }
+
   /* 官方余额快照（2026-12 计量面板重做「把官网数据统计下来」）：setBalanceSnapshot 落 settings.usageBalance，
      getUsageStats 带出；只存余额数字/时间戳，不存密钥；失败也记（error+at）。 */
   {

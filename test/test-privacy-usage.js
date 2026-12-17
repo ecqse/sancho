@@ -714,6 +714,143 @@ console.log('\n[3] 总览与说明');
     check('pricingUsageRank：pk 键（ali::qwen-plus）匹配裸键 qwen-plus → 排前', rank[0] === 'qwen-plus' && rank[1] === 'x', rank);
   }
 
+  /* ---------------- [7c] 计量第二刀（2026-12「一样的卡和废」） ----------------
+     钉：① 开看板自动查余额（快照旧/无才查，新鲜不查 —— 反复开关不反复出网）；
+     ② 刷新后不整库重读（getUsageStats 只调一次）；③ 价目三价（命中价可空=回落输入价，填 0 合法）；
+     ④ 费用标签明说缓存命中账。 */
+  console.log('\n[7c] 自动余额 + 三价 + 命中标签');
+  {
+    // 无快照 → 开看板自动查（不等用户手点）
+    const dom = makeDom(); const st = baseState();
+    st.settings.providers = [{ id: 'ds', name: 'DeepSeek' }];
+    const { calls } = wire(dom, st, {
+      getUsageStats: () => Promise.resolve({ totalInput: 0, totalOutput: 0, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {}, usageBalance: {} }),
+      fetchBalance: () => Promise.resolve({ ok: true, available: '8.88', currency: 'CNY' }),
+    });
+    await PU.openUsageDialog();
+    await tick(); await tick();
+    check('自动余额：无快照开看板即查（不废）', names(calls).includes('fetchBalance'), names(calls));
+    check('自动余额：查完余额卡有数（¥8.88）', /8\.88/.test(dom.byId.get('usage-balance').innerHTML), dom.byId.get('usage-balance').innerHTML);
+    check('自动余额：不整库重读（getUsageStats 只调一次 —— 刷卡不连坐全库）', calls.filter((c) => c[0] === 'getUsageStats').length === 1, calls.filter((c) => c[0] === 'getUsageStats').length);
+  }
+  {
+    // 快照新鲜（5 分钟内）→ 不查（反复开关看板不反复出网）
+    const dom = makeDom(); const st = baseState();
+    st.settings.providers = [{ id: 'ds', name: 'DeepSeek' }];
+    const { calls } = wire(dom, st, {
+      getUsageStats: () => Promise.resolve({ totalInput: 0, totalOutput: 0, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {},
+        usageBalance: { ds: { ok: true, available: '1.00', currency: 'CNY', at: Date.now() - 60000 } } }),
+      fetchBalance: () => Promise.resolve({ ok: true }),
+    });
+    await PU.openUsageDialog();
+    await tick(); await tick();
+    check('自动余额：快照新鲜（1 分钟前）不查', !names(calls).includes('fetchBalance'), names(calls));
+    check('自动余额：新鲜快照秒显', /1\.00/.test(dom.byId.get('usage-balance').innerHTML));
+  }
+  {
+    // 快照旧（>5 分钟）→ 查
+    const dom = makeDom(); const st = baseState();
+    st.settings.providers = [{ id: 'ds', name: 'DeepSeek' }];
+    const { calls } = wire(dom, st, {
+      getUsageStats: () => Promise.resolve({ totalInput: 0, totalOutput: 0, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {},
+        usageBalance: { ds: { ok: true, available: '1.00', currency: 'CNY', at: Date.now() - 10 * 60000 } } }),
+      fetchBalance: () => Promise.resolve({ ok: true, available: '2.00', currency: 'CNY' }),
+    });
+    await PU.openUsageDialog();
+    await tick(); await tick();
+    check('自动余额：快照旧（10 分钟前）→ 查', names(calls).includes('fetchBalance'), names(calls));
+    check('自动余额：查完显示新数（2.00 覆盖旧快照 1.00）', /2\.00/.test(dom.byId.get('usage-balance').innerHTML), dom.byId.get('usage-balance').innerHTML);
+  }
+  {
+    // 三价编辑器：渲染带命中价、保存读第三格（空=不写字段，0 合法）
+    const dom = makeDom(); const st = baseState();
+    const { calls } = wire(dom, st, { updatePricing: (p) => { st._saved = p; return Promise.resolve({ ok: true }); } });
+    PU.renderPricingEditor({
+      'm-a': { input: 2, cacheInput: 0.2, output: 3, note: 'n' },
+      'm-b': { input: 1, output: 2, note: '' },
+    });
+    const rows = dom.byId.get('pricing-editor').querySelectorAll('.pricing-row[data-model]');
+    const ciA = rows[0].querySelector('[data-field="cacheInput"]');
+    const ciB = rows[1].querySelector('[data-field="cacheInput"]');
+    check('三价：有 cacheInput 的行第三格显示 0.2', ciA && ciA.value === '0.2', ciA && ciA.value);
+    check('三价：没配的行第三格空（回落输入价）', ciB && ciB.value === '', ciB && ciB.value);
+    // 保存：m-a 带 cacheInput，m-b 不带；再给 m-b 填 0（合法价）
+    ciB.value = '0';
+    await PU.savePricing();
+    check('三价保存：m-a 的 cacheInput 0.2 落表', st._saved['m-a'].cacheInput === 0.2, st._saved['m-a']);
+    check('三价保存：m-b 填 0 是合法价（免费命中）', st._saved['m-b'].cacheInput === 0, st._saved['m-b']);
+    // 清空第三格 → 不写字段（老口径）。注意：保存后编辑器重画（第三刀新语义），
+    // 旧行引用已脱离 DOM —— 必须重取活行再改，改孤儿节点等于没改。
+    const ciA2 = dom.byId.get('pricing-editor').querySelectorAll('.pricing-row[data-model]')[0].querySelector('[data-field="cacheInput"]');
+    ciA2.value = '';
+    await PU.savePricing();
+    check('三价保存：清空第三格 → 不写 cacheInput 字段（回落输入价）', !('cacheInput' in st._saved['m-a']), st._saved['m-a']);
+  }
+  {
+    // 费用标签：有缓存命中账时明说（含多少命中、按折扣价计）
+    const dom = makeDom(); const st = baseState();
+    wire(dom, st, {
+      getUsageStats: () => Promise.resolve({ totalInput: 1000000, totalOutput: 500000, totalCost: 3.56, byDay: {}, bySession: {}, byModel: {},
+        unpricedInput: 0, unpricedOutput: 0, cacheHitInput: 800000, pricing: {}, usageBalance: { ds: { ok: true, available: '1', at: Date.now() } } }),
+    });
+    await PU.openUsageDialog();
+    const label = dom.byId.get('usage-total-cost-label').textContent;
+    check('命中标签：明说含 800K 缓存命中输入（按折扣价计）', /800\.0K/.test(label) && /缓存命中/.test(label) && /折扣价/.test(label), label);
+  }
+
+  /* ---------------- [7d] 价目折叠（2026-12 计量第三刀「不还是一堆我用都没用过的模型摆着」） ----------------
+     钉：① 没用过的键收进折叠区（主列表只留用过的）；② 用过的快照键照摆（用户真在用的账）；
+     ③ 折叠区的行仍在 DOM（savePricing 全量读，账本一分不丢）；④ 保存后重画（删掉的键立即消失）；
+     ⑤ 不传 byModel 不折叠（老调用方行为逐字不变）。 */
+  console.log('\n[7d] 价目折叠：没用过的收进「其他模型」');
+  {
+    const dom = makeDom(); const st = baseState();
+    wire(dom, st, { updatePricing: (p) => { st._saved = p; return Promise.resolve({ ok: true }); } });
+    const pricing = {
+      'qwen-plus': { input: 0.8, output: 2, note: '' },
+      'qwen-plus-2025-01-25': { input: 0.8, output: 2, note: '' },
+      'qwen-plus-2025-07-14': { input: 0.8, output: 2, note: '' },
+      'qwen-max': { input: 2.4, output: 9.6, note: '' },
+    };
+    const byModel = {
+      'ali::qwen-plus': { input: 1000, output: 500 },
+      'ali::qwen-plus-2025-07-14': { input: 100, output: 50 }, // 用过的快照：照摆
+    };
+    PU.renderPricingEditor(pricing, byModel);
+    const editor = dom.byId.get('pricing-editor');
+    const det = editor.children.find((c) => c.tagName === 'DETAILS');
+    const mainRows = editor.children.filter((c) => c.classList.contains('pricing-row') && c.dataset.model);
+    check('折叠：主列表只留用过的 2 个（含用过的快照）', mainRows.length === 2 && mainRows.some((r) => r.dataset.model === 'qwen-plus-2025-07-14'), mainRows.map((r) => r.dataset.model));
+    check('折叠：存在「其他模型」折叠区', !!det && /其他模型/.test(det.children[0].textContent), det && det.children[0].textContent);
+    check('折叠：摘要报数（2 个没用过，含 1 个快照）', /2 个没用过/.test(det.children[0].textContent) && /1 个带日期/.test(det.children[0].textContent), det.children[0].textContent);
+    const foldedRows = det.querySelectorAll('.pricing-row[data-model]');
+    check('折叠：没用过的 2 个在折叠区里（不删，账本还在）', foldedRows.length === 2 && foldedRows.some((r) => r.dataset.model === 'qwen-plus-2025-01-25') && foldedRows.some((r) => r.dataset.model === 'qwen-max'), foldedRows.map((r) => r.dataset.model));
+    // 保存：折叠区的行也要进表（querySelectorAll 全量读，账本一分不丢）
+    await PU.savePricing();
+    check('折叠：保存把折叠区的键也落表（4 个键一个不少）', Object.keys(st._saved).length === 4 && st._saved['qwen-max'].input === 2.4, Object.keys(st._saved));
+    // 删掉折叠区里的一行再保存 → 重画后该键从界面消失。
+    // 保存后编辑器重画，foldedRows 里的引用已脱离 DOM —— 重取活行再删。
+    const maxRow = dom.byId.get('pricing-editor').querySelectorAll('.pricing-row[data-model]').find((r) => r.dataset.model === 'qwen-max');
+    maxRow.remove();
+    await PU.savePricing();
+    check('折叠：删除+保存后键从表里消失', !('qwen-max' in st._saved) && Object.keys(st._saved).length === 3, Object.keys(st._saved));
+    const allRowsAfter = dom.byId.get('pricing-editor').querySelectorAll('.pricing-row[data-model]');
+    check('折叠：保存后重画，删掉的行立即从界面消失（不摆着骗人）', !allRowsAfter.some((r) => r.dataset.model === 'qwen-max'), allRowsAfter.map((r) => r.dataset.model));
+  }
+  {
+    // 不传 byModel：不折叠（老调用方/单测行为逐字不变）
+    const dom = makeDom(); const st = baseState();
+    wire(dom, st, {});
+    PU.renderPricingEditor({ 'm-a': { input: 1, output: 2, note: '' }, 'm-b': { input: 3, output: 4, note: '' } });
+    const editor = dom.byId.get('pricing-editor');
+    check('折叠：不传 byModel 不折叠（原序全摆，老行为）', !editor.children.some((c) => c.tagName === 'DETAILS') && editor.querySelectorAll('.pricing-row[data-model]').length === 2);
+  }
+  {
+    // isSnapshotKey 判定（与主进程同一份真源）
+    check('isSnapshotKey：日期尾巴认快照', PU.isSnapshotKey('qwen-plus-2025-01-25') === true && PU.isSnapshotKey('ali::qwen3.6-plus-2026-04-02') === true);
+    check('isSnapshotKey：主力型号/-latest/preview 不误伤', PU.isSnapshotKey('qwen-plus') === false && PU.isSnapshotKey('qwen-plus-latest') === false && PU.isSnapshotKey('qwen3.7-max-preview') === false);
+  }
+
   /* ---------------- [7] 防误删：两段式确认（2026-12「我怕手滑点错」） ----------------
      钉五件事：① 第一次点零 IPC 且按钮变红说话；② 4 秒内再点同一下才执行（confirm 仍是第二道）；
      ③ 超时自动复原（复原后再点=重新武装，不是执行）；④ 点别处立刻解除；⑤ 同时只武装一个按钮。 */
