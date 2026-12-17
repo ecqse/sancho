@@ -14,6 +14,7 @@ Speaks three protocols — **OpenAI-compatible / Anthropic / Gemini** — so Das
 ## Features
 
 - 💬 **Chat**: streaming output, reasoning/thinking display, Markdown & code highlighting, multi-session history with in-session search, "continue generation" from where it stopped, stop anytime and keep what was generated
+- ⚡ **Parallel sessions**: each session can run its own stream — switching away doesn't interrupt it, switching back resumes the view; tool confirmations are per-session and never queue behind each other
 - 🖼 **Images**: paste / drag & drop / attach (png / jpg / webp / gif, ≤8MB each, requires a vision-capable model), full-size viewer, copy message with images
 - 🛠 **Local tools**: the model can read files, search content, write files and run commands — every mutating action **pops a confirmation bar**, and file operations are locked inside the configured "workspace" (path-prefix + realpath double validation; symlinks blocked too)
 - 🔒 **Privacy engineering**:
