@@ -448,7 +448,8 @@ console.log('\n[2] persistProviderChanges');
     wire(dom, st, {});
     const el = dom.byId.get('key-security');
     SC.renderKeySecurityNote();
-    check('系统加密可用：🔒 文案', /系统加密/.test(el.textContent) && !el.classList.contains('warn') && !/warn/.test(el.className));
+    // 🔒 2026-12 已删（用户「丑陋的锁图标删了」）：钉文案 + 反向钉 emoji 不复活
+    check('系统加密可用：文案无锁 emoji', /系统加密/.test(el.textContent) && !/🔒/.test(el.textContent) && !el.classList.contains('warn') && !/warn/.test(el.className));
     st.secureStorage = false;
     SC.renderKeySecurityNote();
     check('不可用且未允许明文：说明会被拒绝', /会被拒绝/.test(el.textContent) && /warn/.test(el.className));

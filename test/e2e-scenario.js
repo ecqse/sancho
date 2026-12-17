@@ -646,19 +646,16 @@
   // 这里刚发完一条且流已收尾（无 busy 强制展开可借），必须已收回 = 线在框藏。
   await wait(() => document.querySelector('#composer-row').hidden && !document.querySelector('#composer-line').hidden, 1000);
   report.composerCollapsesAfterSend = document.querySelector('#composer-row').hidden && !document.querySelector('#composer-line').hidden;
-  // Esc 收回：草稿必须留在框里、线尾小圆点亮；再点线，草稿原样还在。
+  // Esc + 有草稿：收不动（2026-12 拍板「框里有内容就保持输入形态」）—— 框仍亮、字原样在。
   ensureComposerOpen();
   input.value = '未发送的草稿';
   input.dispatchEvent(new Event('input'));
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  report.composerEscCollapseKeepsDraft = document.querySelector('#composer-row').hidden
-    && !document.querySelector('#composer-line').hidden
+  report.composerEscKeepsDraftOpen = !document.querySelector('#composer-row').hidden
+    && document.querySelector('#composer-line').hidden
     && input.value === '未发送的草稿';
-  ensureComposerOpen();
   report.composerReopenKeepsDraft = !document.querySelector('#composer-row').hidden && input.value === '未发送的草稿';
-  // 长草稿收起后槽高必须钉死单行（2026-12 bug：row 收起仍撑槽 → 线钮 inset:0 铺满 214px 高槽，
-  // 「说点什么…」飘半空、橙线掉页底；修法 = 收起时 textarea 内联 height 复位单行、row 留在流内）。
-  // 这里造 30 行草稿再 Esc 收回，量槽高：≤52（单行自然高 ~51 + 容差）。文案位另由「无感」键钉。
+  // 长草稿 + Esc：同样收不动，框按草稿撑高（旧「收起钉死单行」那套只在**空草稿**收起时生效）。
   ensureComposerOpen();
   input.value = Array(30).fill('一行草稿').join('\n');
   input.dispatchEvent(new Event('input'));
@@ -666,16 +663,20 @@
   await sleep(120);
   {
     const st = document.querySelector('.composer-stack').getBoundingClientRect();
-    report.composerLongDraftCollapsedSlot = Math.round(st.height) <= 52;
-    // 残留高度保险（2026-12「bug还在」）：收起态就算 textarea 内联 height 被写回 200px，
+    report.composerLongDraftStaysOpen = !document.querySelector('#composer-row').hidden && Math.round(st.height) > 52;
+    // 残留高度保险（2026-12「bug还在」）：**清空草稿**后收起，就算 textarea 内联 height 被写回 200px，
     // row[hidden] 的 height:51+overflow:hidden 也必须把槽钉死 ⇒ 分离态（文案顶/风车中/线底）不可能再现。
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await sleep(120);
     input.style.height = '200px';
     await sleep(30);
     report.composerCollapsedPinnedDespiteLeftover = Math.round(document.querySelector('.composer-stack').getBoundingClientRect().height) <= 52;
     input.style.height = '';
   }
   ensureComposerOpen();
-  report.composerLongDraftReopenKeeps = input.value.split('\n').length === 30;
+  report.composerEmptyReopenWorks = !document.querySelector('#composer-row').hidden && input.value === '';
   // 「无感」回归（2026-12 用户点名「字闪一下/像点了个按钮」）：空草稿下 收起⇄展开 两态几何逐像素同值、
   // 线文案与 placeholder 同位（≤0.6px）、光标 text、悬停不变色。任何一条破了 = 开合又有位移/按钮感。
   input.value = '';
@@ -698,14 +699,18 @@
   }
   input.value = '未发送的草稿';
   input.dispatchEvent(new Event('input'));
-  // 点框外空白处 → 回弹成线（2026-12 用户点名）：与 Esc 同口径，草稿保留、小圆点亮。
+  // 点框外空白处 + 有草稿：收不动（2026-12 拍板，与 Esc 同口径）—— 框仍亮、字原样在。
   document.querySelector('#messages').click();
-  report.composerOutsideClickCollapses = document.querySelector('#composer-row').hidden
-    && !document.querySelector('#composer-line').hidden
+  report.composerOutsideClickKeepsDraftOpen = !document.querySelector('#composer-row').hidden
+    && document.querySelector('#composer-line').hidden
     && input.value === '未发送的草稿';
   ensureComposerOpen();
   input.value = '';
   input.dispatchEvent(new Event('input'));
+  // 清空草稿后点框外才收得动（旧「点空白回弹」口径只对空草稿成立）。
+  document.querySelector('#messages').click();
+  report.composerOutsideClickCollapsesWhenEmpty = document.querySelector('#composer-row').hidden
+    && !document.querySelector('#composer-line').hidden;
   // 「说点什么…」不许因线尾风车显隐而跳位（2026-12 用户实锤「在思考的时候，想说的什么这几个字
   // 位置跳了一下」）：旧版 .cl-stop[hidden]{display:none} 让风车在流式起止时进出布局，槽高
   // 51.1⇄54 来回变 → fitMessagesPadding 改底部避让 → 整条输入区带着文案挪 ~3px。
@@ -821,16 +826,16 @@
   await sleep(60);
   report.themeDarkApplied = document.documentElement.dataset.theme === 'dark'
     && document.querySelector('#set-theme').value === 'dark'
-    && document.querySelector('#theme-toggle').textContent === '☾';
+    && document.querySelector('#theme-toggle').dataset.icon === 'dark';
   themeBtns[2].click(); // 跟随系统
   await sleep(60);
   report.themeSystemApplied = document.querySelector('#set-theme').value === 'system'
-    && document.querySelector('#theme-toggle').textContent === '◐'
+    && document.querySelector('#theme-toggle').dataset.icon === 'system'
     && /^(dark|light)$/.test(document.documentElement.dataset.theme);
   themeBtns[0].click(); // 回到浅色（后面的断言按浅色看）
   await sleep(60);
   report.themeLightApplied = document.documentElement.dataset.theme === 'light'
-    && document.querySelector('#theme-toggle').textContent === '☀';
+    && document.querySelector('#theme-toggle').dataset.icon === 'light';
 
   document.querySelector('#settings-cancel').click();
   await wait(() => !document.querySelector('#settings-dialog').open);
@@ -841,12 +846,12 @@
   const cyc1 = document.documentElement.dataset.theme;
   document.querySelector('#theme-toggle').click();
   await sleep(60);
-  const cyc2 = document.querySelector('#theme-toggle').textContent;
+  const cyc2 = document.querySelector('#theme-toggle').dataset.icon;
   document.querySelector('#theme-toggle').click();
   await sleep(90);
-  report.themeCycleOk = cyc1 === 'dark' && cyc2 === '◐'
+  report.themeCycleOk = cyc1 === 'dark' && cyc2 === 'system'
     && document.documentElement.dataset.theme === 'light'
-    && document.querySelector('#theme-toggle').textContent === '☀';
+    && document.querySelector('#theme-toggle').dataset.icon === 'light';
 
   // 输入框模型 pill：点击弹出下拉，方向键移动高亮，Enter 选中
   document.querySelector('#composer-model').click();

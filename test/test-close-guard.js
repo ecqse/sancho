@@ -94,7 +94,9 @@ check('默认焦点在「取消」（#quit-cancel.focus）', /\$\('#quit-cancel'
 check('Escape = 取消退出（cancel 事件 preventDefault + closeQuitDialog(false)）', /addEventListener\('cancel'[\s\S]{0,120}?closeQuitDialog\(false\)/.test(appSrc));
 check('点遮罩 = 取消退出', /e\.target === e\.currentTarget[\s\S]{0,60}?closeQuitDialog\(false\)/.test(appSrc));
 check('HTML 有 #quit-dialog（标题/说明/两钮）', /id="quit-dialog"/.test(html) && /id="quit-confirm"/.test(html) && /id="quit-cancel"/.test(html));
-check('退出钮是危险实心红（danger-solid）', /id="quit-confirm" class="danger-solid"/.test(html) && /#quit-confirm\.danger-solid \{ background: var\(--danger\)/.test(css));
+// 2026-12 用户「这两个按钮也不要色块，改成线条」：实心红退役，钉线条红（红边红字透明底）+ 反向钉旧类不复活
+check('退出钮是危险线条红（danger-line：红边红字、无填色）', /id="quit-confirm" class="danger-line"/.test(html) && /#quit-confirm\.danger-line \{ border-color: var\(--danger\); color: var\(--danger\)/.test(css));
+check('v3 残留已清：danger-solid 红底白字不复活', !/danger-solid/.test(html) && !/danger-solid/.test(css));
 // v1 残留反向钉
 check('v1 残留已清：close handler 不再 minimize 拦关（e2e 探针的 minimize 是另一回事）', !/win\.on\('close'[\s\S]{0,2400}?win\.minimize\(\)/.test(mainSrc));
 check('v1 残留已清：不再推 app:close-guard', !/app:close-guard/.test(mainSrc));

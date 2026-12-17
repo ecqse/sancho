@@ -617,8 +617,10 @@
     // 勾选「允许明文保存」时立即改文案：用户要能当场看见「我刚同意了什么」
     const allowPlain = allowPlainOverride === undefined ? !!state.settings.allowPlaintextKeys : !!allowPlainOverride;
     el.className = 'security-note' + (secure ? '' : ' warn');
+    // 🔒 emoji 已删（2026-12 用户「这个丑陋的锁图标，那么就删了」）：系统 emoji 字体彩色块
+    // 与应用单色线条语言两回事；安全语义靠文案本身 + warn 态红字，不靠图标。
     el.textContent = secure
-      ? '🔒 密钥已由系统加密后保存在本机'
+      ? '密钥已由系统加密后保存在本机'
       : (allowPlain
         ? '⚠ 系统加密不可用：你已允许明文保存，密钥会以明文写入本机'
         : '⚠ 系统加密不可用：带密钥的保存会被拒绝（需勾选下面「允许明文保存」）');

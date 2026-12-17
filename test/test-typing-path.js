@@ -10,7 +10,7 @@
 //       删字 / 换行 / 装不下 → 走重量路且高度正确（快路不许把「该缩不缩」放进来）；
 //       空值复位 ''（开合零位移口径）；invalidateInputFit 后必重量。
 //   [2] syncComposerLine：状态没变时第二次调用**零 DOM 写**（hidden/height/class 逐项先比后写）；
-//       状态真变了照常落（收起复位 height + 作废缓存）。
+//       有草稿时收不动（2026-12 拍板「框里有内容就保持输入形态」）；清空后收回照常落（复位 height + 作废缓存）。
 //   [3] fitMessagesPadding：多次触发合并进一帧 rAF（读一次写一次）；同值不写。
 //       rAF 缺席（沙箱桩）回落同步，不静默丢避让。
 //
@@ -246,8 +246,12 @@ const run = (ctx, code) => vm.runInContext(code, ctx);
     input._scrollHeight = 120;
     input.value = '草稿'.repeat(30);
     run(ctx, 'autoResize(true)');
-    run(ctx, 'setComposerOpen(false)'); // 收回：复位 height + 作废缓存
-    check('收起 → height 复位 \'\'（值保留）', input.style.height === '' && input.value.length > 0);
+    run(ctx, 'setComposerOpen(false)'); // 有草稿：收不动（2026-12 拍板「框里有内容就保持输入形态」）
+    check('有草稿时收回被撑住 → row 仍亮 / line 仍藏', row.hidden === false && line.hidden === true);
+    check('撑住时不复位 height（草稿还在框里显示）', input.style.height === '120px', input.style.height);
+    input.value = ''; // 清空草稿才收得动
+    run(ctx, 'setComposerOpen(false)');
+    check('草稿清空后收回 → height 复位 \'\'', input.style.height === '' && row.hidden === true && line.hidden === false);
     dom.log.length = 0;
     run(ctx, 'syncComposerLine()');
     check('复位后再对账 → 零写（缓存已作废但状态没变）', dom.log.length === 0, dom.log);

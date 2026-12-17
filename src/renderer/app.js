@@ -423,7 +423,9 @@ function highlightIn(container) {
   container.querySelectorAll('pre code').forEach((el) => hljs.highlightElement(el));
 }
 
-// 排版后处理：加粗通胀治理（每段仅留首个加粗，其余降为赭橙 mark）+ 标题序号染色 + 表格外套滚动容器
+// 排版后处理：标题序号染色 + 表格外套滚动容器 + 选项芯片
+// （加粗通胀治理 2026-12 退役，用户拍板「颜色去掉还是用加粗标识重点」：每段第 2 个起的加粗
+//   曾降为赭橙 mark，现全部加粗原样保留、统一走 .md strong 的 500 字重，正文不再出现彩色强调字）
 function refineMarkdown(container) {
   // 选项芯片：```choices 围栏块 → 可点 chip 组（点击=直接发送该选项）；流式期间也渲染但点击被守卫
   container.querySelectorAll('.code-block').forEach((blk) => {
@@ -459,14 +461,6 @@ function refineMarkdown(container) {
     w.className = 'table-wrap';
     t.replaceWith(w);
     w.appendChild(t);
-  });
-  container.querySelectorAll('p, li').forEach((block) => {
-    block.querySelectorAll('strong').forEach((s, i) => {
-      if (i === 0) return;
-      const mk = document.createElement('mark');
-      mk.textContent = s.textContent;
-      s.replaceWith(mk);
-    });
   });
   container.querySelectorAll('h1, h2, h3, h4').forEach((h) => {
     const first = h.firstChild;
@@ -1019,6 +1013,16 @@ function buildMessageNode(msg) {
   // 元信息：消息下方一行小字；时间 + token 常显（不用原生 title，避免系统小方框）
   const meta = document.createElement('div');
   meta.className = 'msg-meta';
+  /* 流式期间整行让位（2026-12「文字后面跟着时间签跳动」）：这行小字是**收尾才齐**的账 ——
+     时间是发起时刻（不是完成时刻）、模型收尾才盖章、tokens 收尾才有。输出期间它挂在
+     生长中的正文正下方，每吐一行就被往下推一格，用户看到的就是「时间签跟着字跳」。
+     判据用 state.streamsById（与 finalizeStream 同一把尺）：这条消息有流在跑 → 先不挂；
+     收尾 renderMessages / repaintFinishedMessage 重建节点时流已摘 ⇒ 自然补上，无需另写恢复路。 */
+  if (msg.role === 'assistant' && state.streamsById && state.streamsById.size) {
+    for (const s of state.streamsById.values()) {
+      if (s.messageId === msg.id) { meta.hidden = true; break; }
+    }
+  }
   const t = document.createElement('span');
   t.className = 'meta-time';
   t.textContent = timeLabel(msg.createdAt || Date.now());
@@ -1223,9 +1227,10 @@ function roundSet(sid, kind) {
         停止钮不能藏的安全底线换了个住法：线尾那颗风车（.cl-stop，与 #send-btn 同一张 SVG、同一套旋转），
         点它 = 点停止（stopSend），点线身 = 展开成框（框里那颗风车照旧）。流收尾经重渲染摘风车；
      ② 待确认条/警告条挂着时强制展开 —— 那是正在等用户处理的事，不能藏进线里；
-        草稿/附件不强制展开（Escape/点空白收回要留得住草稿，点开即见，不画额外信号）；
+        **有草稿（文字或附件）也强制展开**（2026-12 用户拍板「框里有内容时点外面还要保持输入形态」——
+        旧口径「草稿不强制展开、收回留字点开即见」退役：草稿在，框就在，Esc/点空白都收不动）；
      ③ 发送成功后收回（send() 里显式 setComposerOpen(false)，那时输入已清空）。
-   Escape 也收回但**保留草稿**；点框外空白处也收回（2026-12 用户点名要「回弹」）—— 同样保草稿。 */
+   Escape 也收回、点框外空白处也收回 —— **但只在没草稿时**（有草稿 = 保持输入形态，见②）。 */
 let composerOpen = false; // 默认线态：打开/切到一条会话，不输入时就是一条线（用户原话「输入框在不输入时还是常在的」—— 初值 true 等于永远先见到框）
 function setComposerOpen(open) {
   const wasOpen = composerOpen;
@@ -1259,7 +1264,9 @@ function syncComposerLine() {
   const warn = $('#composer-warn');
   const warned = !!warn && !warn.hidden;
   const hasDraft = !!($('#input') && $('#input').value.trim()) || state.attachments.length > 0;
-  const open = composerOpen || busy || warned;
+  // 有草稿就保持输入形态（2026-12 用户拍板「框里有内容的话，点外面我还是想保持它是输入的形态」）：
+  // 与 busy/warned 同档进 open —— Esc/点空白只是把 composerOpen 置 false，这里照样撑着不收。
+  const open = composerOpen || busy || warned || hasDraft;
   // 同值不写（2026-12 打字路径小刀）：本函数在打字/流式对账里高频走到，hidden/height/class
   // 逐项先比后写 —— 值没变就一个字节都不碰 DOM。旧版每次全量重写，把布局标脏之后
   // 下游任何几何读（fitMessagesPadding 的 offsetHeight）都变成整页强制重排。
@@ -1279,8 +1286,9 @@ function syncComposerLine() {
     const wantStopHidden = !(streaming && !open);
     if (stopBtn.hidden !== wantStopHidden) stopBtn.hidden = wantStopHidden;
   }
-  // 小圆点退役（2026-12 用户「右边有个点很污染」）：草稿信号不再画点，草稿保留在框里点开即见。
-  // hasDraft 仍**不**强制展开（Escape/点空白收回要留得住草稿）。
+  // 小圆点退役（2026-12 用户「右边有个点很污染」）：草稿信号不再画点。
+  // hasDraft 现在**强制展开**（上面 open 那一行）—— 有草稿时根本收不起来，线态自然看不到草稿，
+  // 不需要额外信号；这个 class 只在「草稿刚被清空、线态露出来」那一拍短暂为假，留着不碍事。
   if (line.classList.contains('has-draft') !== hasDraft) line.classList.toggle('has-draft', hasDraft);
 }
 
@@ -1816,37 +1824,145 @@ function splitBlocks(text) {
   return blocks;
 }
 
+/* 尾段「追加式快路」的准入判定（纯函数，test-stream-append 直测）。
+   为什么要有这条快路（2026-12「Word 的就是看着丝滑」）：旧实现尾段每变一次就
+   marked.parse + DOMPurify + innerHTML 整段重建 —— 断行点每帧重算，长段落每帧全量重排，
+   屏上文字「微微抖」；Word 打字是往已有 text run 里**插入**，已排好的行永远不动。
+   快路就是那个「插入」：新文本是旧文本的纯延长、且整段是**单行纯散文**时，
+   只往末位文本节点追加增量（nodeValue +=），不 parse、不 sanitize、不重建节点。
+   准入必须保守（宁可回落全量，不许画错）：
+   · 旧/新任一含 markdown 结构记号（围栏/表格/标题/列表/引用/强调/链接/反引号/HTML 尖括号/换行）
+     → 不走快路。marked 对单行散文的输出恒为 <p>原文</p>（无行内记号时），追加文本节点与
+     全量重渲染逐字等价；有记号就可能出现「半个 ** / 未闭合围栏」这类中间态，必须交给全量路径。
+   · 空串不走（首帧要建 <p> 骨架）；非纯延长不走（看门狗补绘/切会话后 liveText 置 null 也落这里）。 */
+function canFastAppend(prev, next) {
+  if (typeof prev !== 'string' || typeof next !== 'string') return false;
+  if (!prev.length || next.length <= prev.length || !next.startsWith(prev)) return false;
+  // 结构记号黑名单：任何一个出现都回落全量。反引号/星号/下划线连「单个」都拦 ——
+  // 半个强调记号的中间态正是全量路径存在的意义。
+  if (/[\\`*_#|<>~\[\]\n\r]/.test(next)) return false;
+  if (/^\s*[-+]/.test(next) || /^\s*\d+\./.test(next)) return false;
+  // marked 会把「行尾 ≥2 空格」画成 <br>、「4 空格起头」画成代码块 —— 追加文本节点表达不了，回落
+  if (/[ \t]{2,}$/.test(next) || /^\s{4,}/.test(next)) return false;
+  return true;
+}
+
+/* 纯散文骨架：一个 <p> 一个文本节点 —— 与 renderMarkdown 对「无记号单行散文」的输出逐字一致
+   （marked 输出 <p>原文</p>，sanitize/decorate/refine 对纯文本都不动手）。
+   全量路径画完后若文本是纯散文，就用这个骨架**替换**刚画的 DOM：下一帧起快路才进得去
+   （首帧全量建骨架、第二帧起纯追加，正是 Word「插入」的形状）。 */
+function isPlainProse(text) {
+  return typeof text === 'string' && !!text.length && canFastAppend(text, text + 'x');
+}
+
+/* 光标入行（2026-12 P0-3）：把常驻光标塞进末块的**行尾** —— 沿「最后一个元素孩子」下钻
+   （p / strong / li / h1…），钻到没有元素孩子为止，append 在那个容器末尾（末位文本节点之后）。
+   Word 的光标贴着最后一个字随字走；挂块外则被块级排版挤到下一行（用户实锤「不像 Word」）。
+   下钻路上撞见 UL/OL/TABLE/… 这类「span 进去不合法或会另起行」的容器 → 回落挂 .md 直下（块外），
+   宁可单独一行也不画坏 HTML。
+   ⚠ 位置已对就**绝不动 DOM**：appendChild 一个已在正确位置的节点也会触发「移动」，
+   CSS 动画随之重启 —— 每帧重挂 = 又造一根僵竖条（P0-1 的病根换个姿势复发）。 */
+function placeCursor(node, liveEl, cur) {
+  let host = liveEl;
+  let guard = 0;
+  while (host && guard++ < 64) {
+    let last = null;
+    for (const c of host.children) if (c !== cur) last = c;
+    if (!last) break; // 没有元素孩子了：host 就是行尾容器（p 里只剩文本节点）
+    if (/^(UL|OL|TABLE|THEAD|TBODY|TR|TD|TH|HR|BR|IMG|PRE)$/.test(last.tagName)) { host = null; break; }
+    host = last;
+  }
+  if (!host) host = node; // 容器块回落：挂 .md 直下、所有块之后
+  if (cur.parentNode === host && host.lastChild === cur) return; // 已在行尾：零 DOM 操作
+  host.appendChild(cur);
+}
+
 // 增量渲染：已完成块只渲染一次不再触碰；每帧只重渲染最后一段
 // → 每帧成本与尾段成正比、与全文长度无关，长回答也稳 60fps
+// 2026-12 追加式快路：尾段是纯散文延长时只 append 文本（见 canFastAppend），
+// 每帧成本进一步降到 O(增量)；光标由 placeCursor 挂在末块行尾（贴末字、同 line），
+// 常驻节点不随 innerHTML 重建（P0-1 治僵竖条、P0-3 治「光标吊在段落下一行」）。
 function renderStreamingMarkdown(node, st) {
+  /* 找光标必须在**一切 innerHTML 重建之前**并持有引用（2026-12 P0-3 补刀，g2 实锤）：
+     光标住在尾块 <p> 里；跨段落那一帧旧尾块变 done 块，renderMarkdown 重建它的 innerHTML
+     ⇒ 光标作为子孙被一起销毁（MutationObserver 的 removedNodes 是那个 <p> 不是 span，极误导）。
+     事后再找只能找到 null ⇒ 每跨段新建节点 ⇒ 身份断言红 + 每段闪烁重置一次。
+     先持引用：节点哪怕离树，帧末 appendChild 即**同节点复活**。树只十几个节点，遍历可忽略。 */
+  let cur = null;
+  {
+    const stack = [node];
+    while (stack.length && !cur) {
+      const el = stack.pop();
+      for (const c of el.children) {
+        if (c.classList.contains('stream-cursor')) { cur = c; break; }
+        stack.push(c);
+      }
+    }
+  }
   const blocks = splitBlocks(st.shown);
-  while (node.children.length > blocks.length) node.removeChild(node.lastChild);
-  while (node.children.length < blocks.length) {
+  /* 块孩子按位置取、跳过光标（光标可能挂在 .md 直下，也可能在末块**里面**——
+     后者不是 node 的孩子，天然不占位）。不许用 filter 重建数组再按下标取：
+     块数变少那一帧 filter 结果与真实孩子错位，会拿错节点。 */
+  const blockKids = () => Array.prototype.filter.call(node.children, (c) => !c.classList.contains('stream-cursor'));
+  while (blockKids().length > blocks.length) {
+    const kids = blockKids();
+    node.removeChild(kids[kids.length - 1]);
+  }
+  while (blockKids().length < blocks.length) {
     const d = document.createElement('div');
     d.className = 'md-block';
-    node.appendChild(d);
+    const cur0 = node.querySelector(':scope > .stream-cursor');
+    if (cur0) node.insertBefore(d, cur0); else node.appendChild(d); // 光标挂块外时新块插它之前
   }
+  const kids = blockKids();
   for (let i = 0; i < blocks.length - 1; i++) {
-    const el = node.children[i];
+    const el = kids[i];
     if (!el.dataset.done) {
       renderMarkdown(el, blocks[i], false);
       el.dataset.done = '1';
     }
   }
-  const liveEl = node.children[blocks.length - 1];
+  const liveEl = kids[blocks.length - 1];
   const liveText = blocks[blocks.length - 1];
   if (st.liveText !== liveText) {
+    const prev = st.liveText;
     st.liveText = liveText;
-    renderMarkdown(liveEl, liveText, false);
+    /* 快路：单行纯散文的纯延长 → 只追加末位文本节点。liveEl 里必须是「恰好一个 <p>、
+       p 里恰好一个文本节点」的骨架（上一次全量渲染留下的）；形状对不上就回落全量。
+       光标若已入行（p 的末孩子），p.childNodes.length===2 且 firstChild 仍是文本节点 ——
+       准入形状要认这两种（见下）。st.fastAppends 是命中计数（尺子：改前恒 0）。 */
+    const p = liveEl.childElementCount === 1 && liveEl.firstElementChild;
+    const tn = p && p.tagName === 'P' && p.firstChild;
+    const shapeOk = tn && tn.nodeType === 3 &&
+      (p.childNodes.length === 1 || (p.childNodes.length === 2 && p.lastChild.classList && p.lastChild.classList.contains('stream-cursor')));
+    if (canFastAppend(prev, liveText) && shapeOk && tn.nodeValue === prev) {
+      tn.nodeValue = liveText; // 光标是 tn 的兄弟，nodeValue 赋值不碰它 → 不重排光标、动画不重启
+      st.fastAppends = (st.fastAppends || 0) + 1;
+    } else {
+      renderMarkdown(liveEl, liveText, false);
+      st.tailRebuilds = (st.tailRebuilds || 0) + 1;
+      // 纯散文 → 换成可追加骨架（见 isPlainProse）；有记号的中间态原样留给下一帧全量重画
+      if (isPlainProse(liveText)) {
+        liveEl.textContent = '';
+        const np = document.createElement('p');
+        np.textContent = liveText;
+        liveEl.appendChild(np);
+      }
+    }
   }
-  // 流式光标：仅正文期挂载（思考期的思考文字本身即活信号，挂光标属重复）；
-  // 静默三点指示在场时光标让位隐藏——任何时刻屏上只保留一种活信号
-  const cur = liveEl.querySelector('.stream-cursor');
+  /* 流式光标：仅正文期挂载（思考期的思考文字本身即活信号，挂光标属重复）；
+     静默三点指示在场时光标让位隐藏——任何时刻屏上只保留一种活信号。
+     挂载位置见 placeCursor：末块行尾贴末字（Word 式），容器块回落块外。
+     cur 是函数开头（重建前）持有的引用；被 innerHTML 销毁离树也同节点复活。 */
   if (st.phase === 'answer' && !document.querySelector('.stall-ind')) {
     if (!cur) {
-      const c = document.createElement('span');
-      c.className = 'stream-cursor';
-      liveEl.appendChild(c);
+      cur = document.createElement('span');
+      cur.className = 'stream-cursor';
+    }
+    placeCursor(node, liveEl, cur);
+    // 入行后 .md 直下不留匿名行盒（否则表格/代码块回落后再入行会多一条空行）
+    for (const c of Array.from(node.childNodes)) {
+      if (c.nodeType === 3 && !c.nodeValue.trim()) node.removeChild(c);
     }
   } else if (cur) {
     cur.remove();
@@ -2546,7 +2662,7 @@ async function openModelMenu() {
   const provider = (state.settings.providers || []).find(p => p.id === pid);
   if (!provider) {
     // 同 send() 的口径（2026-12）：不弹设置大窗，就地说话（模型 pill 点击与发送共用这条路）
-    showComposerWarn('⚠ 还没有可用的接口 —— 点侧栏 ⚙ 打开设置添加后再选模型。');
+    showComposerWarn('⚠ 还没有可用的接口 —— 点侧栏齿轮（API 设置）打开设置添加后再选模型。');
     return;
   }
   if (!state.providerModels[pid]) {
@@ -2646,12 +2762,12 @@ async function send() {
   const provider = (s.providers || []).find(p => p.id === s.activeProviderId);
   if (!provider || !provider.baseUrl || !providerHasKey(provider)) {
     // 「点发送弹设置」修复（2026-12 用户报）：配置**不完整**不再把人拽进设置大窗 ——
-    // 就地黄条说清缺哪一样（与联网关闭/单轮超窗同一套说话方式），设置窗只从 ⚙ 进。
+    // 就地黄条说清缺哪一样（与联网关闭/单轮超窗同一套说话方式），设置窗只从齿轮钮进。
     // 真没配过任何接口的新用户：黄条同样指路，不再未经点击就弹一整面设置。
     const why = !provider ? '还没有可用的接口'
       : !provider.baseUrl ? '当前接口没填 Base URL'
       : '当前接口没保存 API Key';
-    showComposerWarn(`⚠ ${why} —— 这一条没有发出去。点侧栏 ⚙ 打开设置补全后再发。`);
+    showComposerWarn(`⚠ ${why} —— 这一条没有发出去。点侧栏齿轮（API 设置）打开设置补全后再发。`);
     return;
   }
   if (!activeModel()) {
@@ -2897,6 +3013,12 @@ function beginStream(sess, aiMsgId, prefix, opts) {
   setSendMode('stop');
   syncComposerLine(); // 线尾风车当场亮（2026-12 流式线态）：重试/续写不经 send() 的收回，这里自己对账
   renderSidebar(); // 侧栏立刻亮起该会话的运行指示
+  /* meta 小字流式让位（2026-12「时间签跟着字跳」）：send() 路径建节点时流已登记、天然隐藏；
+     重试/续写复用旧节点（上一轮收尾时 meta 是可见的），这里补一刀。收尾重建自然恢复，无需对称摘。 */
+  {
+    const w = document.querySelector(`[data-mid="${aiMsgId}"] .msg-meta`);
+    if (w) w.hidden = true;
+  }
 
   // 历史带工具痕迹；滤空回合与字段映射都走 wireHistoryOf —— 与 routeEstTokens 同一份口径：
   // 路由器判「窗口装不装得下」用的就是这个列表，两边各写一遍 = 两把尺（P0.5-3 的根因）。
@@ -3992,6 +4114,15 @@ function resolvedTheme(mode) {
 // 把模式落到界面：页面 dataset（CSS 看它）/ 高亮主题 / 侧栏图标 / 同步设置里的分段控件 /
 // 把模式告诉主进程（窗体标题栏）。**纯展示**：不写 state.settings，落盘由调用点决定
 // （点侧栏钮会存盘；boot 只读）。老 preload 没有 setThemeSource 也不能因此抛错。
+/* 主题钮三态图标（2026-12 字符→SVG 线性版）：规格与 rail 其余钮一致（24 / 1.8 / round）。
+   半圆 half = 跟随系统（原 ◐ 的语义原样：左半实心=暗、右半描线=亮）。
+   data-icon 是观测点（e2e 从逐字 textContent 断言改钉它）；innerHTML 只进这三个常量，无用户输入。 */
+const THEME_ICONS = {
+  light: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/></svg>',
+  dark: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13.5A8 8 0 0 1 10.5 4 8 8 0 1 0 20 13.5Z"/></svg>',
+  system: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16Z" fill="currentColor" stroke="none"/></svg>',
+};
+
 function applyTheme(mode) {
   const m = THEME_MODES.indexOf(mode) >= 0 ? mode : 'system';
   const eff = resolvedTheme(m);
@@ -4016,8 +4147,10 @@ function applyTheme(mode) {
   $('#hljs-light').disabled = eff !== 'light';
   const btn = $('#theme-toggle');
   if (btn) {
-    // ◐ = 跟随系统（半明半暗），☀/☾ 与原来一致；一档轮换比两个开关少一次「我这是哪一档」的心算
-    btn.textContent = m === 'system' ? '◐' : m === 'dark' ? '☾' : '☀';
+    // 半圆 = 跟随系统（原 ◐ 语义），日/月与原来一致；一档轮换比两个开关少一次「我这是哪一档」的心算。
+    // 字符版退役（2026-12 SVG 化）：innerHTML 换整颗图标 + dataset.icon 供观测（e2e 钉它，不再逐字比）。
+    const icon = m === 'system' ? 'system' : m === 'dark' ? 'dark' : 'light';
+    if (btn.dataset.icon !== icon) { btn.dataset.icon = icon; btn.innerHTML = THEME_ICONS[icon]; }
     btn.setAttribute('aria-label', m === 'system' ? '主题：跟随系统（点击切到浅色）'
       : m === 'dark' ? '主题：深色（点击切到跟随系统）' : '主题：浅色（点击切到深色）');
   }
@@ -4499,13 +4632,20 @@ function bind() {
   });
   initFilePreview();
   $('#send-btn').addEventListener('click', () => (state.streaming ? stopSend() : send()));
-  $('#input').addEventListener('input', () => {
+  $('#input').addEventListener('input', (e) => {
     // 2026-12「bug还在」：收起态打字（IME 候选/程序化 input/焦点漏到隐藏框）必须**当场展开**。
     // 旧版只 autoResize 把 textarea 撑高、row 却仍 hidden ⇒ 文案飘顶/风车居中/橙线掉底的分离态。
     // 有字就开框，让草稿永远落在看得见的框里，而不是撑高一个隐藏的槽。
     if ($('#input').value && !composerOpen) setComposerOpen(true);
+    // Word 手感批：IME 组合中（拼音候选未上屏）**不量几何**。候选串每拍都变，逐拍读
+    // scrollHeight 会在流式脏布局上强制整页重排；且候选长度来回抖 ⇒ 框高跟着抖（Word 里
+    // 候选窗浮动、页面几何纹丝不动）。组合中只刷发送钮（不碰几何），上屏那拍统一量。
+    if (e.isComposing) { updateSendState(); return; }
     autoResize(); syncComposerLine();
   });
+  // 上屏沿补量：compositionend 后 Chromium 还会派一条 isComposing=false 的 input，
+  // 两条路都走 autoResize（幂等、同值不写），谁先到谁量，后到的被 inputFit 快路挡掉。
+  $('#input').addEventListener('compositionend', () => { autoResize(); syncComposerLine(); });
   $('#input').addEventListener('paste', onPasteImage);
   $('#input').addEventListener('keydown', (e) => {
     // Escape 收回成线，但**保留草稿**（线上小圆点提示有未发送内容，再点开原样还在）。

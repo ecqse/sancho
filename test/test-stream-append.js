@@ -1,0 +1,256 @@
+// test/test-stream-append.js — 流式尾段「追加式快路 + 光标常驻」真浏览器验证（2026-12「Word 丝滑」P0）
+//
+// 为什么必须真引擎（同 test-cv-exemption 的理由）：这两刀改的全是**DOM 节点身份与生命周期**——
+//   ① 光标旧实现挂在 liveEl 里，liveEl.innerHTML 每帧重建 ⇒ 光标节点每帧新建 ⇒ CSS 闪烁动画
+//      每帧从 0 重启（屏上僵竖条）。P0-1 修后节点常驻；P0-3 再把它塞进末块行尾贴末字
+//      （Word 式），节点身份仍须跨帧不变、且快路帧零 DOM 操作。
+//   ② 快路只 append 文本节点：断行不再每帧重算。命中/回落的判定是纯函数，但「骨架形状对不对、
+//      追加后 DOM 与全量渲染是否逐字等价」只有真 marked + 真 DOMPurify + 真 DOM 说了算。
+// 纯文本断言钉不住节点身份（语法全合法，错在生命周期），必须真引擎跑。
+//
+// 手法：Electron 隐藏窗加载真 marked/purify/table-repair + 真 styles.css，从 app.js 源码里
+// **切出真函数**（splitBlocks / canFastAppend / isPlainProse / renderStreamingMarkdown /
+// renderMarkdown 及其依赖 decorateCodeBlocks / refineMarkdown / showTableWarn）注入执行 ——
+// 不复制实现，改坏产品代码这里必红。
+// 注入代码用普通字符串数组拼（不用模板串：两层转义会把 \n 变成真换行劈断字符串字面量）。
+'use strict';
+const path = require('path');
+const fs = require('fs');
+const { execFileSync } = require('child_process');
+
+const root = path.join(__dirname, '..');
+const appSrc = fs.readFileSync(path.join(root, 'src', 'renderer', 'app.js'), 'utf8');
+
+// 从 app.js 切函数体：**花括号配平**切到函数自己的闭括号。
+// 旧版「切到第一个顶格 }」会被函数体内顶格的循环闭括号劈断（placeCursor 的 for(;;){} 实锤过：
+// 后半段变游离代码，子进程 ReferenceError，光标挂载逻辑只跑一半 —— 症状极其误导）。
+function cutFn(name) {
+  const start = appSrc.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error('app.js 里找不到 function ' + name);
+  const open = appSrc.indexOf('{', start);
+  let depth = 0;
+  for (let i = open; i < appSrc.length; i++) {
+    const ch = appSrc[i];
+    if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) return appSrc.slice(start, i + 1); }
+  }
+  throw new Error('function ' + name + ' 花括号不配平');
+}
+
+// —— 子进程模式：Electron 里跑真 DOM 断言 ——
+if (process.env.STREAM_APPEND_CHILD) {
+  const { app, BrowserWindow } = require('electron');
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  app.whenReady().then(async () => {
+    const win = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: false, offscreen: false } });
+    await win.loadURL('about:blank');
+    const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+    const payload = {
+      marked: read('node_modules/marked/marked.min.js'),
+      purify: read('node_modules/dompurify/dist/purify.min.js'),
+      tableRepair: read('src/renderer/table-repair.js'),
+      css: read('src/renderer/styles.css'),
+      fns: ['splitBlocks', 'canFastAppend', 'isPlainProse', 'placeCursor', 'decorateCodeBlocks', 'refineMarkdown',
+        'showTableWarn', 'renderMarkdown', 'renderStreamingMarkdown'].map(cutFn).join('\n'),
+    };
+    // 换行记号：在页面侧用 String.fromCharCode(10) 造，绕开两层字符串转义
+    const L = [];
+    L.push('(() => {');
+    L.push('const P = ' + JSON.stringify(payload) + ';');
+    L.push('const out = {}; const notes = [];');
+    L.push('const NL = String.fromCharCode(10);');
+    L.push('try {');
+    L.push('(new Function(P.marked))();');
+    L.push('(new Function(P.purify))();');
+    L.push('(new Function(P.tableRepair))();');
+    L.push('const style = document.createElement("style"); style.textContent = P.css; document.head.appendChild(style);');
+    L.push('const state = { streaming: null, sessions: [] };');
+    L.push('(new Function("state", "marked", "DOMPurify", "TableRepair", "hljs",');
+    L.push('  P.fns + NL + "this.splitBlocks=splitBlocks;this.canFastAppend=canFastAppend;this.isPlainProse=isPlainProse;" +');
+    L.push('  "this.renderMarkdown=renderMarkdown;this.renderStreamingMarkdown=renderStreamingMarkdown;"');
+    L.push(')).call(window, state, window.marked, window.DOMPurify, window.TableRepair, { highlightElement() {} });');
+    L.push('const mk = () => { for (const old of Array.from(document.body.querySelectorAll(".md"))) old.remove(); const d = document.createElement("div"); d.className = "md"; document.body.appendChild(d); return d; };');
+    L.push('const st0 = () => ({ shown: "", liveText: null, phase: "answer", fastAppends: 0, tailRebuilds: 0 });');
+    L.push('const feed = (node, st, text) => { st.shown = text; renderStreamingMarkdown(node, st); };');
+    L.push('const cursorOf = (node) => node.querySelector(".stream-cursor");');
+    L.push('const liveBlock = (node) => { const bs = node.querySelectorAll(":scope > .md-block"); return bs[bs.length - 1]; };');
+    // 组 1：canFastAppend 纯函数正反例
+    L.push('out.g1 = {');
+    L.push('  plainExtend: canFastAppend("你好世界", "你好世界啊") === true,');
+    L.push('  notExtend: canFastAppend("你好世界", "你好") === false,');
+    L.push('  rewritten: canFastAppend("你好世界", "你好地球啊") === false,');
+    L.push('  emptyPrev: canFastAppend("", "x") === false,');
+    L.push('  nullPrev: canFastAppend(null, "x") === false,');
+    L.push('  starMid: canFastAppend("你好", "你好**加粗") === false,');
+    L.push('  backtick: canFastAppend("你好", "你好" + String.fromCharCode(96) + "code") === false,');
+    L.push('  pipe: canFastAppend("你好", "你好|表格") === false,');
+    L.push('  newline: canFastAppend("你好", "你好" + NL + "下一行") === false,');
+    L.push('  heading: canFastAppend("你好", "你好# 标题") === false,');
+    L.push('  listStart: canFastAppend("- 项", "- 项目") === false,');
+    L.push('  orderedStart: canFastAppend("1. 项", "1. 项目") === false,');
+    L.push('  html: canFastAppend("你好", "你好<b>") === false,');
+    L.push('  trailingSpaces: canFastAppend("你好", "你好  ") === false,');
+    L.push('  indent4: canFastAppend("    代", "    代码") === false,');
+    L.push('  prose: isPlainProse("一段没有任何记号的中文散文。") === true,');
+    L.push('  proseNotStar: isPlainProse("带**记号") === false,');
+    L.push('};');
+    // 组 2：光标节点身份跨帧不变（P0-1 的核心断言）
+    L.push('{');
+    L.push('  const node = mk(); const st = st0();');
+    L.push('  feed(node, st, "第一段话");');
+    L.push('  const c1 = cursorOf(node);');
+    L.push('  feed(node, st, "第一段话继续长");');
+    L.push('  const c2 = cursorOf(node);');
+    L.push('  feed(node, st, "第一段话继续长" + NL + NL + "第二段");');
+    L.push('  const c3 = cursorOf(node);');
+    L.push('  out.g2 = {');
+    L.push('    exists: !!c1,');
+    L.push('    sameNodeAcrossFrames: c1 === c2 && c2 === c3,');
+    L.push('    insideLastP: !!c3 && c3.parentNode === liveBlock(node).querySelector("p"),');
+    L.push('    isLastOfP: !!c3 && c3.parentNode.lastChild === c3,');
+    L.push('    thinkPhaseRemoved: (() => { st.phase = "think"; feed(node, st, st.shown + "x"); const ok = !cursorOf(node); st.phase = "answer"; return ok; })(),');
+    L.push('    animationName: (() => { feed(node, st, st.shown + "y"); const c = cursorOf(node); return getComputedStyle(c).animationName === "cursor-blink"; })(),');
+    L.push('  };');
+    L.push('}');
+    // 组 3：快路命中 + DOM 与全量渲染逐字等价
+    L.push('{');
+    L.push('  const node = mk(); const st = st0();');
+    L.push('  const prose = "这是一段很长的纯中文散文没有任何结构记号它应当走追加式快路而不是每帧重建";');
+    L.push('  feed(node, st, prose.slice(0, 10));');
+    L.push('  const p1 = liveBlock(node).querySelector("p");');
+    L.push('  const tn1 = p1 && p1.firstChild;');
+    L.push('  let same = true;');
+    L.push('  for (let i = 11; i <= prose.length; i++) {');
+    L.push('    feed(node, st, prose.slice(0, i));');
+    L.push('    const p = liveBlock(node).querySelector("p");');
+    L.push('    if (!p || p.firstChild !== tn1) same = false;');
+    L.push('  }');
+    L.push('  const ref = mk();');
+    L.push('  const refBlock = document.createElement("div"); refBlock.className = "md-block"; ref.appendChild(refBlock);');
+    L.push('  renderMarkdown(refBlock, prose, false);');
+    L.push('  out.g3 = {');
+    L.push('    textNodeIdentity: same,');
+    L.push('    hitsExpected: st.fastAppends >= prose.length - 11,');
+    L.push('    rebuildsBounded: st.tailRebuilds <= 2,');
+    L.push('    equalsFullRender: (() => { const cl = liveBlock(node).cloneNode(true); const cc = cl.querySelector(".stream-cursor"); if (cc) cc.remove(); return cl.innerHTML.trim() === refBlock.innerHTML.trim(); })(),');
+    L.push('    paintedLen: node.dataset.paintedLen === String(prose.length),');
+    L.push('  };');
+    L.push('  notes.push("g3 fast=" + st.fastAppends + " rebuild=" + st.tailRebuilds);');
+    L.push('}');
+    // 组 4：结构记号出现 → 回落全量，画出来的必须是对的
+    L.push('{');
+    L.push('  const node = mk(); const st = st0();');
+    L.push('  feed(node, st, "前面是散文");');
+    L.push('  feed(node, st, "前面是散文，后面**加粗**");');
+    L.push('  const strong = liveBlock(node).querySelector("strong");');
+    L.push('  feed(node, st, "前面是散文，后面**加粗**" + NL + NL + "| a | b |" + NL + "| --- | --- |" + NL + "| 1 | 2 |");');
+    L.push('  const table = node.querySelector("table");');
+    L.push('  const fence = String.fromCharCode(96, 96, 96);');
+    L.push('  feed(node, st, st.shown + NL + NL + fence + "js" + NL + "const a = 1;");');
+    L.push('  out.g4 = {');
+    L.push('    strongRendered: !!strong && strong.textContent === "加粗",');
+    L.push('    tableRendered: !!table,');
+    L.push('    fenceNoThrow: true,');
+    L.push('    cursorStillThere: !!cursorOf(node),');
+    L.push('    cursorFallbackOutside: cursorOf(node).parentNode === node,');
+    L.push('  };');
+    L.push('}');
+    // 组 5：块数增减 + 看门狗清缓存（liveText=null）不画错
+    L.push('{');
+    L.push('  const node = mk(); const st = st0();');
+    L.push('  feed(node, st, "甲");');
+    L.push('  feed(node, st, "甲" + NL + NL + "乙");');
+    L.push('  feed(node, st, "甲" + NL + NL + "乙" + NL + NL + "丙");');
+    L.push('  const n3 = node.querySelectorAll(":scope > .md-block").length;');
+    L.push('  st.liveText = null;');
+    L.push('  feed(node, st, "甲" + NL + NL + "乙" + NL + NL + "丙丁");');
+    L.push('  const last = liveBlock(node);');
+    L.push('  out.g5 = {');
+    L.push('    threeBlocks: n3 === 3,');
+    L.push('    afterReset: last.textContent.indexOf("丙丁") >= 0,');
+    L.push('    cursorInLastP: cursorOf(node).parentNode === last.querySelector("p"),');
+    L.push('    doneBlocksUntouched: node.children[0].textContent.indexOf("甲") >= 0 && node.children[1].textContent.indexOf("乙") >= 0,');
+    L.push('  };');
+    L.push('}');
+    // 组 6：CSS 末块 margin 收口（光标在场/缺席两种形状）
+    L.push('{');
+    L.push('  const node = mk(); const st = st0();');
+    L.push('  feed(node, st, "只有一段");');
+    L.push('  const p = liveBlock(node).querySelector("p");');
+    L.push('  const withCursor = getComputedStyle(p).marginBottom === "0px";');
+    L.push('  cursorOf(node).remove();');
+    L.push('  const withoutCursor = getComputedStyle(p).marginBottom === "0px";');
+    L.push('  out.g6 = { withCursor, withoutCursor };');
+    L.push('}');
+    // 组 7：P0-3 光标入行 —— 与末字同一行（Word 验收判据）+ 快路帧零 DOM 操作
+    L.push('{');
+    L.push('  const node = mk(); const st = st0();');
+    L.push('  feed(node, st, "光标要贴着最后一个字");');
+    L.push('  const p = liveBlock(node).querySelector("p");');
+    L.push('  const range = document.createRange();');
+    L.push('  range.selectNodeContents(p.firstChild);');
+    L.push('  const tr = range.getBoundingClientRect();');
+    L.push('  const cr = cursorOf(node).getBoundingClientRect();');
+    L.push('  const sameLine = cr.top >= tr.top - 1 && cr.bottom <= tr.bottom + 1 && cr.left >= tr.right - 2;');
+    L.push('  let muts = 0;');
+    L.push('  const mo = new MutationObserver((ms) => { muts += ms.length; });');
+    L.push('  mo.observe(node, { childList: true, subtree: true, characterData: true });');
+    L.push('  feed(node, st, "光标要贴着最后一个字继续长");');
+    L.push('  feed(node, st, "光标要贴着最后一个字继续长啊");');
+    L.push('  mo.takeRecords();');
+    L.push('  mo.disconnect();');
+    L.push('  out.g7 = { sameLineAsLastChar: sameLine, fastFrameNoDomChurn: muts === 0 };');
+    L.push('}');
+    L.push('} catch (e) { out.fatal = String((e && e.stack) || e); }');
+    L.push('out.notes = notes;');
+    L.push('return out;');
+    L.push('})()');
+    const result = await win.webContents.executeJavaScript(L.join('\n')).catch((e) => ({ fatal: 'EXEC-REJECT ' + String((e && e.stack) || e) }));
+    console.log('STREAM-APPEND-RESULT ' + JSON.stringify(result));
+    const groups = ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7'];
+    const allOk = !result.fatal && groups.every((g) => result[g] && Object.values(result[g]).every(Boolean));
+    app.exit(allOk ? 0 : 1);
+  });
+} else {
+  // —— 父进程：静态护栏 + 派 Electron 子进程 ——
+  const assert = require('assert');
+  // 护栏 1：光标不许写回 liveEl.appendChild（那正是「每帧重建动画重启」的病根）；
+  // 入行由 placeCursor 统一负责（行尾贴末字；容器块回落块外），且位置已对时零 DOM 操作
+  assert.ok(!/liveEl\.appendChild\(c\)/.test(appSrc), '光标不许再挂进 liveEl（innerHTML 重建区）');
+  assert.ok(/function placeCursor\(/.test(appSrc), 'placeCursor 必须在（光标入行）');
+  assert.ok(cutFn('placeCursor').includes('cur.parentNode === host && host.lastChild === cur'), 'placeCursor 位置已对必须零 DOM 操作（防动画重启复发）');
+  assert.ok(cutFn('renderStreamingMarkdown').includes('const stack = [node]'), '找光标必须用确定性树遍历（querySelector 隐藏窗偶发漏报实锤）');
+  // 护栏 2：快路判定必须存在且被 renderStreamingMarkdown 调用
+  assert.ok(/function canFastAppend\(/.test(appSrc), 'canFastAppend 必须在');
+  const rsm = cutFn('renderStreamingMarkdown');
+  assert.ok(rsm.includes('canFastAppend(prev, liveText)'), '快路必须真接在尾段渲染上');
+  assert.ok(rsm.includes('nodeValue = liveText'), '快路必须是文本节点追加，不是 innerHTML');
+  // 护栏 3：CSS 末块规则必须跳过光标（:last-child 会认到光标 span 上）
+  const css = fs.readFileSync(path.join(root, 'src', 'renderer', 'styles.css'), 'utf8');
+  assert.ok(css.includes('.md-block:not(:has(~ .md-block))'), '末块 margin 收口必须用 :not(:has(~ .md-block))（跳过光标）');
+  console.log('ok   静态护栏：光标位置 / 快路接线 / CSS 末块规则');
+
+  const electronPath = require('electron');
+  const env = Object.assign({}, process.env, { STREAM_APPEND_CHILD: '1' });
+  delete env.ELECTRON_RUN_AS_NODE;
+  let out;
+  try {
+    out = execFileSync(electronPath, [__filename], { env, encoding: 'utf8', timeout: 90000 });
+  } catch (e) {
+    console.error((e.stdout || '') + (e.stderr || ''));
+    throw new Error('真浏览器流式快路断言失败（exit ' + e.status + '）');
+  }
+  const m = /STREAM-APPEND-RESULT (\{[\s\S]*?\})\r?\n/.exec(out);
+  assert.ok(m, '子进程必须打出 STREAM-APPEND-RESULT');
+  const r = JSON.parse(m[1]);
+  assert.ok(!r.fatal, '子进程抛错：' + r.fatal);
+  let pass = 0, fail = 0;
+  for (const g of ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7']) {
+    for (const [k, v] of Object.entries(r[g] || {})) {
+      if (v === true) { pass++; console.log('  ok  ' + g + '.' + k); }
+      else { fail++; const line = 'FAIL  ' + g + '.' + k + ' :: ' + JSON.stringify(v); console.log(line); console.error(line); }
+    }
+  }
+  console.log('\nstream-append: ' + pass + ' 过 / ' + fail + ' 挂' + (r.notes && r.notes.length ? '（' + r.notes.join('；') + '）' : ''));
+  process.exit(fail ? 1 : 0);
+}

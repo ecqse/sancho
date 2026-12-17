@@ -19,11 +19,12 @@
   <div id="app">
     <aside id="sidebar">
       <div id="rail">
-        <!-- rail 图标字符版（2026-12 用户拍板「这几个按钮我还是要原来的样子，不要手绘风」；
-             随后启动画整体退役，描线联动一并撤）。用量看板的折线 SVG 是**老版原样**
-             （线条化之前它就是 SVG），原样保留。主题钮字符由 applyTheme 写 textContent
-             （☀/☾/◐，e2e 逐字断言钉着）。 -->
-        <button id="new-chat" class="rail-btn" aria-label="新对话">＋</button>
+        <!-- rail 图标 SVG 线性版（2026-12 二次拍板：字符版「跨字体粗细不一、基线不齐，和正文真 SVG
+             放一起露怯」→ 全钮统一 SVG，规格照用量看板那颗老原样：viewBox 24 / 17px / stroke 1.8 /
+             round cap+join / currentColor —— hover 变色、按下沉 1px 全走原 .rail-btn 规则，零新增 CSS。
+             「不要手绘风」的拍板仍然有效：这批是标准几何线性图标，不是手绘描线。
+             主题钮三态由 applyTheme 写 innerHTML（THEME_ICONS，e2e 改钉 dataset.icon）。 -->
+        <button id="new-chat" class="rail-btn" aria-label="新对话"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
         <!-- 🕶 临时会话入口已砍（2026-12 用户拍板「很少去点」，方案 A：砍入口留管线）。
              底层管线**原样保留**：newChat(true)、store.diskPayload 落盘过滤、图片 inline 通道、
              isEphemeralSession 的「宁可误判成临时」安全不对称、eph-note/虚线形态 —— 一个都不动。
@@ -31,12 +32,19 @@
              图标曾四修（墨镜→圆框眼镜→气泡时钟），结论是「这个位置不该有按钮」而非「画什么」。 -->
         <!-- 🎓 学习目录入口已删（2026-12 学习功能整体退役，用户拍板「半残功能我想砍了」）：
              老库 mode:'study' 会话由 store.migrateStudyMode 摘标降级，规矩保留为自定义提示词。 -->
-        <button id="rail-toggle" class="rail-btn" aria-label="展开/收起会话列表">☰</button>
+        <button id="rail-toggle" class="rail-btn" aria-label="展开/收起会话列表"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></button>
         <!-- 📖 CPA 备考入口已删（2026-12 备考模块整体退役，用户拍板「先去掉，有时间再做」）：
              模块/IPC/markup/CSS 同批清走；工作目录 cpa/ 的题库与作答数据原样保留。 -->
         <button id="open-usage" class="rail-btn" aria-label="用量看板"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="20" x2="20" y2="20"/><polyline points="6 16 10 10 14 13 18 6"/></svg></button>
-        <button id="open-settings" class="rail-btn" aria-label="API 设置">⚙</button>
-        <button id="theme-toggle" class="rail-btn" aria-label="切换主题">☀</button>
+        <!-- 扳手式设置图标·实心版（2026-12 用户四修「现在还看着差不多」）：
+             前三版（滑杆/头盔/线稿扳手）都淹在全排 1.8 线宽空心线稿里 —— 问题不是物件是画法。
+             改**实心填充剪影**：rail 本有实心字符（＋ ☰ ◉），填充与字符同族，且是唯一实心
+             图标 ⇒ 一眼跳出来。开口画真方口 U 槽（feather 的 C 形圆头读作通用工具，弃），
+             柄尾挂孔 evenodd 挖空。考据仍成立：16–17 世纪枪匠/钟匠的固定口扳手/上弦钥匙
+             （spanner 本义），不画 19 世纪才有的调节蜗杆。hover/active 走 .rail-btn 的
+             currentColor，零新增 CSS。 -->
+        <button id="open-settings" class="rail-btn" aria-label="API 设置"><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" stroke="none" aria-hidden="true"><path fill-rule="evenodd" d="M21.6 6.1a5.6 5.6 0 0 1-7.5 6.9l-7.6 7.6a2.3 2.3 0 0 1-3.2-3.2l7.6-7.6a5.6 5.6 0 0 1 6.9-7.5l-3 3 .5 2.9 2.9.5 3-3c.3.8.4 1.6.4 2.4zM5.4 18.6a1.1 1.1 0 1 0 2.2 0 1.1 1.1 0 1 0-2.2 0z"/></svg></button>
+        <button id="theme-toggle" class="rail-btn" data-icon="sun" aria-label="切换主题"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/></svg></button>
       </div>
       <div id="session-panel">
         <div id="session-search-wrap">
@@ -115,7 +123,9 @@
             <button type="button" id="attach-menu-image">🖼 图片（粘贴/截图也可）</button>
             <button type="button" id="attach-menu-file">📄 文件（可预览，模型按路径读取）</button>
           </div>
-          <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+          <!-- spellcheck=false（Word 手感批）：Chromium 对 textarea 默认开拼写检查 —— 中文/代码混排时
+     逐键跑检查 + 画红波浪线，既是每键额外开销，也是「不像 Word」的视觉噪点（Word 的波浪线可关，这里直接关）。 -->
+<textarea id="input" rows="1" placeholder="说点什么…" spellcheck="false"></textarea>
           <button id="composer-auto" type="button" aria-label="自动选模型" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3l5.8 1.9-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z"/></svg></button>
           <button id="composer-model" type="button" aria-label="切换模型"></button>
           <button id="send-btn" class="primary" aria-label="发送">↑</button>
@@ -537,7 +547,10 @@
       <div class="quit-desc">正在生成的回答会中断；对话历史已保存的部分不受影响。</div>
       <div class="row end">
         <button type="button" id="quit-cancel">取消</button>
-        <button type="button" id="quit-confirm" class="danger-solid">退出 Sancho</button>
+        <!-- 2026-12 用户「这两个按钮也不要色块，改成线条」：旧版红底白字退役，
+             改 dialog 主钮同族线条（danger-line：红边红字透明底），危险语义靠红字不靠填色。
+             旧类名一个字不留（test-close-guard 反向钉全文搜不到），沿革见 styles.css 该规则注释 -->
+        <button type="button" id="quit-confirm" class="danger-line">退出 Sancho</button>
       </div>
     </div>
   </dialog>

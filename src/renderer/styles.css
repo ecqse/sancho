@@ -302,6 +302,8 @@ body.rail-only #session-panel {
 }
 .session-item:hover { color: var(--accent); }
 .session-item.active { color: var(--accent); font-weight: 600; }
+/* 选中态只靠字色 + 字重（2026-12 用户拍板「下划线取消…留字变色就行」）：
+   「线条而不是色块」批加的左侧 2px 竖线与设置侧栏竖钩同批退役，两处保持一致。 */
 .session-item .menu-btn {
   position: absolute;
   right: 4px;
@@ -825,8 +827,14 @@ body.no-msgs #nav-bar { display: none; }
 }
 .msg-continue:hover { background: var(--accent-soft); }
 .msg-continue:active { transform: translateY(1px); opacity: 0.7; }
-.stream-cursor { display: inline-block; width: 3px; height: 1em; margin-left: 2px; vertical-align: -0.15em; background: var(--accent); animation: cursor-blink .9s steps(2, start) infinite; }
-@keyframes cursor-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+/* 光标（2026-12 P0-1 常驻节点 + P0-3 入行）：placeCursor 把它塞进**最后一个块的行尾**
+   （末位文本节点之后）—— Word 的光标贴着最后一个字、随字走；旧形态挂在块外，块级容器
+   必然给它另起一行（「一段字下面孤零零一根竖条」，用户实锤不像 Word）。
+   快路只改文本节点 nodeValue，光标作为兄弟纹丝不动、动画不重启；全量重建帧重挂行尾。
+   末块是 ul/ol/table 等容器时回落挂块外（span 进去不合法/会另起行，宁可单独一行也不画坏）。
+   软闪烁：ease-in-out 淡入淡出（Word/VS Code 式 caret 呼吸），旧 steps 硬跳变是终端味。 */
+.stream-cursor { display: inline-block; width: 3px; height: 1em; margin-left: 2px; vertical-align: -0.15em; background: var(--accent); animation: cursor-blink 1.06s ease-in-out infinite; }
+@keyframes cursor-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
 .msg-error {
   margin-top: 8px;
   padding: 9px 13px;
@@ -1038,24 +1046,42 @@ body.no-msgs #composer {
    greet-art.js、boot-draw/boot-line-grow 两组 keyframes、.hello-art/.composer-frame/.sr-only
    全部删除。问候语一律走上面的逐字彩文本，空态没有任何动画。 */
 
-/* 主题钮 mask 线条图已整体退役（2026-12 用户拍板「这几个按钮我还是要原来的样子，不要手绘风」）：
-   ::before 覆盖 / 字符透明 / 三张 data-URI 主题图变量全撤，字符本体（applyTheme 写
-   textContent ☀/☾/◐）直接可见，hover 变色走 .rail-btn 通用规则。root.dataset.themeMode 保留 ——
-   它不再是 mask 的开关，但留着无害且是「当前档位」的现成观测点。 */
+/* 主题钮 mask 线条图已整体退役（2026-12「不要手绘风」）；随后字符本体（☀/☾/◐）也退役
+   （2026-12 二次拍板：字符跨字体粗细不一 → rail 全钮 SVG 线性化，applyTheme 写 innerHTML +
+   dataset.icon）。图标是标准几何线性（非手绘描线），hover 变色走 .rail-btn 通用规则。
+   root.dataset.themeMode 保留 —— 「当前档位」的现成观测点。 */
 
 /* Markdown 排版尺度：铺满阅读栏（880px）。
-   段距 2026-12 收紧（用户报「工具输出框和正文之间有很大的空隙」）：原规格 2.8em（1.6× 行高 ≈ 42px）
-   在正文 ↔ 工具卡片接缝处与 .tool-card 的 margin(6px) 相加 ≈ 52px，读起来像断开。
-   现在段距 0.9em（≈13.5px，与列表段距同档），接缝 ≈ 23px。
+   段距沿革：原规格 2.8em 太散 → 2026-12 一修砍到 0.9em 收工具卡片接缝（收过头，正文挤）→
+   二修回 1.4em（见下方 .md p 处注释，两笔账拆开）。
    ⚠ 两条旧规则只清了 .md 首尾孩子的 margin —— 流式渲染把正文切成 .md-block（div 包 p），
    p 不再是 .md 的直接孩子，**块与块之间**的 margin 从未被清过（42px 叠 42px = 84px 段距，
    比规格还大一倍）。这里补上相邻块的首 p 上边距清零：块间距 = 单份段距，不再翻倍。 */
 .md { min-width: 0; max-width: 100%; line-height: 1.75; }
 .md > :first-child, .md > .md-block:first-child > :first-child { margin-top: 0; }
-.md > :last-child, .md > .md-block:last-child > :last-child { margin-bottom: 0; }
+/* 末块判定要跳过流式光标（2026-12 光标搬出 .md-block 后它是 .md 的常驻末孩子）：
+   :last-child 会认到光标 span 上，末块的 margin-bottom 收不掉。
+   用 :has(> .md-block) 反选「后面没有别的块」的块 = 真末块，光标在/不在都命中
+   （:has Chromium 105+；nth-last-child(An+B of S) 的 "1 or 2" 写法实测本引擎不认，弃）。 */
+.md > :last-child, .md > .md-block:not(:has(~ .md-block)) > :last-child { margin-bottom: 0; }
 .md > .md-block + .md-block > :first-child { margin-top: 0; }
-.md p { margin: 0.9em 0; }
-.md ul, .md ol { margin: 0.9em 0; }
+/* 段距 2026-12 二修（用户截图「内容一挤看着就不好看」）：上一版为收工具卡片接缝把段距一刀砍到
+   0.9em（≈13.5px，比行距 25.5px 还小）—— 接缝紧了，普通段落之间也挤成一团，是被连坐的。
+   回 1.4em（≈21px，接近行距，段落重新透气）。接缝不会跟着回弹：.md 首尾孩子 margin 清零
+   那两条（上面）管着正文↔工具卡片的边界，段距只影响正文内部。 */
+.md p { margin: 1.4em 0; }
+/* 加粗档位（两笔用户反馈的中间档）：默认 bolder 在 400 正文上解析成 700，
+   十几个加粗时「黑压压」（2026-12 截图）→ 曾一刀收到 500；随后用户再反馈
+   「加粗的地方看着有点怪，再黑一点或粗一点」—— 500 与 400 正文只差一档，
+   在微软雅黑/PingFang 这类只有 Regular/Bold 两档实体字重的中文字体上，
+   500 常被就近解析回 Regular，加粗几乎不可见。
+   现取 600：比 500 明显立得住，又不回到 700 的黑疙瘩；颜色显式钉 var(--ink)
+   （最深墨色），不吃任何继承的浅色。只动 .md 正文，
+   工具卡片（.tool-args/.tool-result strong 本就 500）与标题（600）不连坐。 */
+.md strong { font-weight: 600; color: var(--ink); }
+/* 列表跟涨半档（0.9→1.1em）：列表与上下正文之间也留出一口气，但比段距略紧 ——
+   列表项本身有行距，块间不需要段落那么宽。 */
+.md ul, .md ol { margin: 1.1em 0; }
 .md h1, .md h2, .md h3, .md h4 {
   font-size: 17px; /* 正文 +2 */
   font-weight: 600;
@@ -1063,12 +1089,10 @@ body.no-msgs #composer {
 }
 .md h1 { font-size: 19px; }
 .h-num { color: var(--accent); } /* 序号染赭橙 */
-.md mark {
-  background: var(--accent-soft); /* 加粗通胀治理：次要强调用赭橙底色 */
-  color: inherit;
-  padding: 0 4px;
-  border-radius: 4px;
-}
+/* 正文 mark 着色已退役（2026-12 用户拍板「颜色去掉还是用加粗标识重点」）：
+   加粗降级管线（refineMarkdown 每段第 2 个起的 strong 换 mark）同批删除，正文强调统一走
+   .md strong 的 500 字重。沿革留档：软赭底块 → 赭橙下划线 → 赭橙字色 → 全退役。
+   搜索面板的命中高亮是另一套（.ms-snip mark，见上），不受影响。 */
 .md pre {
   background: var(--code-bg);
   border: 1px solid var(--hairline);
@@ -1079,12 +1103,17 @@ body.no-msgs #composer {
   font-family: var(--font-mono);
   line-height: 1.7;
 }
-.md code { font-family: var(--font-mono); font-size: 13px; }
+/* 行内代码字号跟正文走比例（0.9em≈13.5px）：旧版固定 13px 与 15px 正文差两档，
+   混排时基线节奏忽大忽小；比例值随正文字号自动跟涨。 */
+.md code { font-family: var(--font-mono); font-size: 0.9em; }
+/* 行内代码降噪（2026-12 用户截图「这些字怎么那么乱」）：旧版底色+一圈 hairline 描边+6px 内边距，
+   一段里三五个代码词就是三五个小方框，和加粗两路强调打架，满屏碎块。
+   描边退役、内边距收到 4px：只留极淡底 tint（--code-bg 与页面底色本就只差一档），
+   靠等宽字体本身区分代码，不再画框。nowrap 保留（折成两截更乱，宁可整体换行）。 */
 .md :not(pre) > code {
   background: var(--code-bg);
-  border: 1px solid var(--hairline);
   border-radius: var(--radius-1);
-  padding: 1px 6px;
+  padding: 0 4px;
   white-space: nowrap; /* 行内代码不折成两截，宁可整体换行 */
 }
 /* 代码高亮收编为两档灰：关键字/标题加粗墨色，其余淡灰——不引入 github 主题的杂色 */
@@ -1322,8 +1351,11 @@ body.is-ephemeral #composer-row { border-style: dashed; }
 #file-preview-body.fp-error { color: var(--danger); background: var(--danger-bg); }
 #file-preview-note { margin-top: 8px; font-size: 12px; color: var(--warn); }
 
-/* 拖放落点提示（批次 22）：只接管文件拖拽（见 app.js bindDropUpload），拖进来时给个「放这儿」的信号 */
-#composer.drop-on { background: var(--accent-soft); }
+/* 拖放落点提示（批次 22）：只接管文件拖拽（见 app.js bindDropUpload），拖进来时给个「放这儿」的信号。
+   2026-12「线条而不是色块」批：整块软赭底退役 —— 信号改由输入条自己的底线承担（加粗到 2px + 提亮半档），
+   两颗（展开 row / 收起 line）的 ::before 一起变，开合形态不跳。
+   ⚠ 本段必须放在 ::before 定义**之后**（文件尾「拖放信号」段）：同优先级靠顺序取胜，
+   写在这里会被后面那条 border-bottom 简写盖掉。临时会话虚线态同理，见那段。 */
 #composer-row {
   position: relative; /* 模型下拉的定位锚：菜单贴着输入条右上角弹出 */
   pointer-events: auto;
@@ -1349,9 +1381,11 @@ body.is-ephemeral #composer-row { border-style: dashed; }
   padding: 6px 6px 6px 10px;
   transition: border-color .18s ease;
 }
-/* 空会话页：整圈灰细线（无正文可读，输入框是页面主角，要一眼找得到）；底线仍归 ::before 的常驻赭橙。
-   收起态例外：线态只留底边（v3 同槽几何，整圈描边会把它变回一颗框）。 */
-body.no-msgs #composer-row { border-color: var(--hairline); border-bottom-color: transparent; }
+/* 上半框线整体退役（2026-12 用户拍板「点击之后上半的框线取消掉，只留下半的线条」）：
+   空会话页旧版给整圈灰细线（「输入框是页面主角要一眼找得到」），现在两态都只剩 ::before 那条
+   常驻赭橙底线 —— 点击前后形态一致，没有「上半圈淡入」这回事。border 四边全透明（底边让位 ::before）。
+   下面 1576 行对话页那条同口径（两处一起改，别只改一处 —— 同优先级靠顺序取胜，漏一处就还剩半圈）。 */
+body.no-msgs #composer-row { border-color: transparent; }
 body.no-msgs #composer-row[hidden] { border-color: transparent; }
 /* 点亮态：聚焦 / 悬停 / 框里有字（草稿不因失焦而「消失」—— :has 判 textarea 非空）。
    底线本来就常驻赭橙（2026-12 用户拍板），交互时的增量只剩 ::after 那道扫线（accent-hi 亮半档）。
@@ -1571,9 +1605,11 @@ body.is-ephemeral #composer-line { border-bottom-style: dashed; }
   margin: 0;
 }
 #composer-line .cl-stop { align-self: center; }
-/* 展开态 = 磨砂卡（对话页）：整圈 hairline 描边淡入 + 圆角 10px（与线钮同值，不跳）。
+/* 展开态（对话页）：上半框线退役（2026-12 用户拍板，理由见上面 no-msgs 那条）——
+   四边全透明，可见的只有 ::before 的常驻赭橙底线 + 交互时 ::after 的扫线。
+   底色仍是 --composer-bg 实底（遮正文那条纪律不动）；圆角 10px 保留（底角曲线要用）。
    不用 pop-in 缩放 —— 那是 v2「看着诡异」的来源之一：缩放会带动整条输入区位移。 */
-body:not(.no-msgs) #composer-row { border-color: var(--hairline); border-bottom-color: transparent; }
+body:not(.no-msgs) #composer-row { border-color: transparent; }
 body:not(.no-msgs) #composer-row[hidden] { border-color: transparent; }
 
 /* 底线两端的延伸小曲线（2026-12 用户点名「橙色线条能两边延伸一小段曲线吗」）。
@@ -1604,6 +1640,21 @@ body:not(.no-msgs) #composer-row[hidden] { border-color: transparent; }
    写早了会被它们的 transparent 盖掉 ⇒ 虚线态整条底线消失。 */
 body.is-ephemeral #composer-row::before, body.is-ephemeral #composer-line::before { content: none; }
 body.is-ephemeral #composer-row, body.is-ephemeral #composer-line { border-bottom-color: var(--accent); }
+
+/* 拖放信号（2026-12「线条而不是色块」批，原 #composer.drop-on 软赭底退役）：
+   拖文件进来时底线加粗到 2px + 提亮半档 —— 两颗（展开 row / 收起 line）一起变，开合形态不跳。
+   ⚠ 必须放在上面 ::before 定义与 is-ephemeral 段**之后**：同优先级靠顺序取胜（同 is-ephemeral 的纪律）。
+   临时会话那一态 ::before 不画、底线走 border，这里同步改 border-bottom。 */
+#composer.drop-on #composer-row::before,
+#composer.drop-on #composer-line::before {
+  border-bottom-width: 2px;
+  border-bottom-color: var(--accent-hi);
+}
+body.is-ephemeral #composer.drop-on #composer-row,
+body.is-ephemeral #composer.drop-on #composer-line {
+  border-bottom-width: 2px;
+  border-bottom-color: var(--accent-hi);
+}
 #attach-btn {
   flex: none;
   width: 36px;
@@ -2146,11 +2197,14 @@ body.is-ephemeral #composer-row, body.is-ephemeral #composer-line { border-botto
 .usage-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 10px; color: var(--ink); }
 .usage-hint { font-weight: 400; font-size: 12px; color: var(--dim); }
 .usage-empty { font-size: 12.5px; color: var(--dim); padding: 6px 2px; }
-/* 柱状趋势：高度 = 当日花费 / 14 天内最高日；纯 CSS，不引图表库 */
+/* 柱状趋势：高度 = 当日花费 / 14 天内最高日；纯 CSS，不引图表库。
+   2026-12「线条而不是色块」批：填充柱改 3px 细竖线（高度逻辑/百分比不动，privacy-usage.js 只管 height）。
+   静置色不用 --accent-soft：那是给**面**调的 12% 透明度，摊在 26px 宽柱上看得见，
+   缩到 3px 细线就几乎隐身 —— 细线用实赭橙 + opacity .4，hover 提到 1（交互语义不变）。 */
 .usage-chart { display: flex; align-items: flex-end; gap: 6px; height: 96px; padding: 0 2px; }
 .bar-col { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; }
-.bar { width: 100%; max-width: 26px; border-radius: 4px 4px 0 0; background: var(--accent-soft); }
-.bar-col:hover .bar { background: var(--accent); }
+.bar { width: 3px; border-radius: 2px; background: var(--accent); opacity: 0.4; transition: opacity 120ms ease-out; }
+.bar-col:hover .bar { opacity: 1; }
 .bar-day { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .usage-top { display: flex; flex-direction: column; }
 .top-row { display: flex; align-items: baseline; gap: 10px; padding: 6px 2px; border-bottom: 1px solid var(--hairline); font-size: 13px; }
@@ -2203,8 +2257,9 @@ body.is-ephemeral #composer-row, body.is-ephemeral #composer-line { border-botto
 .pricing-sync { border: 1px solid var(--hairline); background: transparent; color: var(--ink); border-radius: var(--radius-2); padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
 .pricing-sync:hover { border-color: var(--dim); }
 .pricing-sync:disabled { color: var(--dim); cursor: default; }
-.btn-primary { background: var(--accent); color: #fff; border: none; border-radius: var(--radius-2); padding: 7px 16px; font-size: 13px; cursor: pointer; }
-.btn-primary:hover { background: var(--accent-hi); }
+/* 保存价目表：同批「只要线条」拍板 —— 实心块退役，与 dialog 保存钮同族（赭橙边 + 赭橙字 + 胶囊） */
+.btn-primary { background: transparent; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 7px 16px; font-size: 13px; cursor: pointer; }
+.btn-primary:hover { border-color: var(--accent-hi); color: var(--accent-hi); }
 
 /* 官方账户余额（2026-12 计量面板重做）：官网真数摆最前，行形状与 Top 会话同款 */
 .usage-balance-section h3 { display: flex; align-items: center; gap: 10px; }
@@ -2413,6 +2468,8 @@ dialog form { padding: 20px 26px 0; display: flex; flex-direction: column; gap: 
 }
 .settings-head { padding: 0 8px 12px; }
 .settings-sub { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--dim); }
+/* 选中态：只靠赭橙字色 + 600 字重（2026-12 用户拍板「下划线取消…留字变色就行」——
+   「线条而不是色块」批加的左侧 2px 竖钩一并退役，软赭底也不回来；hover 底色照旧）。 */
 .setnav-item {
   border: none; background: transparent; text-align: left; cursor: pointer;
   color: var(--dim); font: inherit; font-size: 13px;
@@ -2420,7 +2477,7 @@ dialog form { padding: 20px 26px 0; display: flex; flex-direction: column; gap: 
   transition: background 120ms ease-out, color 120ms ease-out;
 }
 .setnav-item:hover { background: var(--hover); color: var(--ink); }
-.setnav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.setnav-item.active { color: var(--accent); font-weight: 600; }
 .settings-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .settings-body {
   flex: 1; min-height: 0; overflow-y: auto;
@@ -2528,9 +2585,11 @@ textarea.code { font-family: var(--font-mono); font-size: 12px; line-height: 1.6
 .switch:checked::after { left: 17px; }
 /* 取向分段控件（取代原生 select）：值仍写进隐藏输入 #set-autoroute-optimize */
 .seg { display: inline-flex; flex: none; border: 1px solid var(--hairline); border-radius: 999px; padding: 2px; gap: 2px; }
-.seg-btn { border: none; background: transparent; border-radius: 999px; padding: 3px 12px; font: inherit; font-size: 12px; color: var(--dim); cursor: pointer; }
+/* 选中项：只靠赭橙字色 + 600 字重（2026-12 用户看实物后拍板「下划线取消，太丑了，留字变色就行」——
+   「线条而不是色块」批加的底部短横线整根退役，胶囊填充也不回来）。 */
+.seg-btn { position: relative; border: none; background: transparent; border-radius: 999px; padding: 3px 12px; font: inherit; font-size: 12px; color: var(--dim); cursor: pointer; }
 .seg-btn:hover { color: var(--ink); }
-.seg-btn.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.seg-btn.on { color: var(--accent); font-weight: 600; }
 /* 「这些东西都在哪儿」清单（清单第 4 条）：行复用 .data-row.openable（可点开看实物），
    徽标说清「含不含对话正文」—— 那是用户决定先清哪几份的依据，扫一眼就该看得出来。 */
 .data-badge {
@@ -2614,20 +2673,23 @@ dialog input:focus, dialog textarea:focus, dialog select:focus { border-color: v
 dialog .row { display: flex; gap: 8px; align-items: center; }
 dialog .row.end { justify-content: flex-end; }
 dialog .inline { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); }
-/* dialog 动作钮（2026-12 重做，用户拍板「按钮太丑陋了」）：旧版「1px 灰描边 + 灰填充 + 12px 大圆角」
-   三层叠在一起，读感是十年前的系统控件。撤描边、只留一层低存在感填充；圆角收到 radius-2
-   （与 .choices-send 同档）；hover 加深一档（--active）。按下反馈走文件头那份全站 :active 白名单
-   （dialog button 在列，沉 1px + 微透），transition 也在头部统一列表里 —— 这里只补 filter。
-   实心钮（primary / danger-solid）不再描同色边：边与底同色时描边只会在抗锯齿边缘洇出一圈脏边。 */
+/* dialog 动作钮（2026-12 再重做，用户拍板「这些色块按钮，能不能像工具轮的确认一样，只要线条」）：
+   上一版「撤描边、只留低存在感填充」整族退役 —— 灰填充块（取消）和实心赭褐块（保存）都改成
+   确认条 .tool-confirm-bar button 同族的线条语言：透明底 + 描边胶囊（999px），字色说话。
+   主钮 = 赭橙边 + 赭橙字，hover 只提边/字到 accent-hi；次钮 = hairline 边 + dim 字，hover 字向墨。
+   按下反馈仍走文件头全站 :active 白名单（沉 1px + 微透）。
+   ⚠ 例外只剩一处：.data-actions .arming（两段式防误删武装态）仍是红底白字 —— 武装态是
+   「再点一次就真删」的瞬时警示，填色一眼可分；退出确认钮 2026-12 用户二次拍板「这两个按钮
+   也不要色块」后改线条（#quit-confirm.danger-line，红边红字透明底），不再例外。 */
 dialog button {
-  border: none; border-radius: var(--radius-2); background: var(--hover);
-  color: var(--ink-soft); padding: 8px 20px; cursor: pointer; font-size: 13px; white-space: nowrap;
-  transition: transform 90ms ease-out, opacity 90ms ease-out, background-color 120ms ease-out,
+  border: 1px solid var(--hairline); border-radius: 999px; background: transparent;
+  color: var(--dim); padding: 8px 20px; cursor: pointer; font-size: 13px; white-space: nowrap;
+  transition: transform 90ms ease-out, opacity 90ms ease-out, border-color 120ms ease-out,
     color 120ms ease-out, filter 120ms ease-out;
 }
-dialog button:hover:not(:disabled) { background: var(--active); }
-dialog button.primary { background: var(--accent); color: #fff; font-weight: 500; }
-dialog button.primary:hover:not(:disabled) { background: var(--accent-hi); }
+dialog button:hover:not(:disabled) { border-color: var(--dim); color: var(--ink); }
+dialog button.primary { border-color: var(--accent); color: var(--accent); font-weight: 500; }
+dialog button.primary:hover:not(:disabled) { border-color: var(--accent-hi); color: var(--accent-hi); }
 /* dialog 按钮的键盘焦点环：dialog button 不在上面那份 :focus-visible 白名单里，
    程序性 focus（如退出框默认焦点落在「取消」）会命中 Chromium UA 默认焦点环 —— 一圈黑黄双环，
    和应用视觉语言完全两回事（用户实锤「这个黄色的边框线太丑陋了」）。统一换成全站 --focus-ring。 */
@@ -2740,10 +2802,12 @@ dialog .hint.err { color: var(--danger); }
 .quit-title { font-size: 15px; font-weight: 600; color: var(--ink); }
 .quit-desc { font-size: 13px; line-height: 1.6; color: var(--dim); }
 .quit-box .row.end { margin-top: 8px; }
-/* 「退出」是危险动作：实心红，一眼分得出主次。hover 不再用 opacity —— 那会把白字一起冲淡、
-   读感像禁用态；改 brightness 压暗一档（明暗主题各自的红都适用），字保持纯白。 */
-#quit-confirm.danger-solid { background: var(--danger); color: #fff; font-weight: 500; }
-#quit-confirm.danger-solid:hover { background: var(--danger); filter: brightness(0.92); }
+/* 「退出」是危险动作，但 2026-12 用户拍板「这两个按钮也不要色块，改成线条」：红底白字退役，
+   改 dialog button.primary 同族线条 —— 红边 + 红字 + 透明底，危险语义靠字色不靠填色；
+   hover 只提边/字一档（brightness 压暗，明暗主题各自的红都适用），不再整块填红。
+   取消钮走 dialog button 基线（hairline 边 + dim 字），本就无线条外色块。 */
+#quit-confirm.danger-line { border-color: var(--danger); color: var(--danger); font-weight: 500; }
+#quit-confirm.danger-line:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); filter: brightness(0.85); }
 
 /* ---------- 图片大图（2026-12 升级：左右翻页 + 引用到输入框） ----------
    遮罩本体仍是「点空白 = 关」（cursor: zoom-out），但箭头/底栏/图自身各自 stopPropagation ——
