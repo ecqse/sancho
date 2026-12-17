@@ -12,6 +12,9 @@
 //   node tools/stage-hunks.js <file> --list                 先看有几块、每块长什么样（挑签名用）
 //   node tools/stage-hunks.js <file> --verify               自检：全部 hunk 套回索引后必须逐字等于工作区内容
 //   node tools/stage-hunks.js <file> "<签名1>" ["<签名2>"]    只暂存这几块
+//   node tools/stage-hunks.js <file> "#5" "#7" "#8"         按 --list 的编号挑块（2026-12 加）：
+//     纯插入块只有一行、且与别块逐字相同时（三处监听各插同一行 invalidate），内容签名在数学上
+//     不可能唯一 —— 编号是 --list 刚打印的确定性选择器，不是绕过「恰好命中一块」护栏。
 //   签名 = 该 hunk 里某条 +/- 行的一段子串；**必须恰好命中一个** hunk，否则报错退出（防挑错块）
 //   加 --repo <dir> 指定仓库；dirty 的索引不会影响它（相对索引而不是 HEAD）
 // 退出码：0 成功 / 2 没有未暂存改动 / 3 用法错或签名不唯一
@@ -70,13 +73,23 @@ if (!hunks.length) {
 }
 
 // 把选中的 hunk 套回基线内容。从后往前插，避免行号互相错位。
+// 纯插入（oldCount=0）的 -N,0 语义是「插在旧第 N 行**之后**」；替换/删除才是从第 N 行起。
+// 同锚点组（oldStart 相同的多块，防御性处理：-U0 下 git 通常会把相邻纯插入并成一块）
+// 组内按 diff 正序套 —— 倒序会把后块插到前块前面。判据始终是 --verify 的全量不变量。
 function apply(sel) {
   const out = base.split('\n');
-  for (const h of hunks.slice().sort((a, b) => b.oldStart - a.oldStart)) {
-    if (sel && !sel.includes(h)) continue;
-    // 纯插入（oldCount=0）的 -N,0 语义是「插在旧第 N 行**之后**」；替换/删除才是从第 N 行起
-    const at = h.oldCount === 0 ? h.oldStart : h.oldStart - 1;
-    out.splice(at, h.oldCount, ...h.plus);
+  const chosen = hunks.filter((h) => !sel || sel.includes(h));
+  const groups = [];
+  for (const h of chosen) { // hunks 本身是 diff 顺序
+    const g = groups[groups.length - 1];
+    if (g && g[0].oldStart === h.oldStart) g.push(h);
+    else groups.push([h]);
+  }
+  for (const g of groups.slice().reverse()) {
+    for (const h of g.slice().reverse()) {
+      const at = h.oldCount === 0 ? h.oldStart : h.oldStart - 1;
+      out.splice(at, h.oldCount, ...h.plus);
+    }
   }
   return out.join('\n');
 }
@@ -116,6 +129,16 @@ if (verify) {
 
 const pick = [];
 for (const s of sigs) {
+  // 编号选择器（#N，N 为 --list 的块号）：内容签名无法唯一时的确定性出路，越界报错
+  if (/^#\d+$/.test(s)) {
+    const k = +s.slice(1);
+    if (k >= hunks.length) {
+      console.error(`编号 ${s} 越界（共 ${hunks.length} 块，#0–#${hunks.length - 1}）`);
+      process.exit(3);
+    }
+    pick.push(hunks[k]);
+    continue;
+  }
   const hits = hunks.filter((h) => h.body.some((l) => l.includes(s)));
   if (hits.length !== 1) {
     console.error(`签名 "${s}" 命中 ${hits.length} 个 hunk（要求恰好 1 个）：`);

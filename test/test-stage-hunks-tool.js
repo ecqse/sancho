@@ -87,6 +87,58 @@ check('没有未暂存改动 → 退出码 2', none.status === 2, none.status);
 const usage = run('notes.txt');
 check('不给动作 → 退出码 3 并打印用法', usage.status === 3 && /用法/.test(usage.stderr), usage.status);
 
+// --- 编号选择器（2026-12 滚轮跳修拆批实锤）---
+// 坑：多处监听各插一行**逐字相同**的代码（wheel/touch/pointerdown 各插 invalidate 的形状），
+//     内容签名数学上不可能唯一 → 编号选择器 #N 是确定性出路（--list 刚打印的块号）。
+{
+  const f2 = path.join(tmp, 'anchors.txt');
+  const base2 = Array.from({ length: 10 }, (_, i) => 'a-' + (i + 1)).join('\n') + '\n';
+  fs.writeFileSync(f2, base2, 'utf8');
+  git('add', '-A');
+  git('commit', '-qm', 'anchors base');
+  // 不同锚点各插一行，其中两处逐字相同（SAME-LINE）：签名不唯一 → 编号兜底
+  const edited2 = base2
+    .replace('a-5\n', 'a-5\nSAME-LINE\n')
+    .replace('a-7\n', 'a-7\nSAME-LINE\n')
+    .replace('a-9\n', 'a-9\nUNIQUE-NINE\n');
+  fs.writeFileSync(f2, edited2, 'utf8');
+  const l2 = run('anchors.txt', '--list');
+  check('同文插入：--list 报 3 块', /3 个未暂存 hunk/.test(l2.stdout), l2.stdout.split('\n')[0]);
+  const amb2 = run('anchors.txt', 'SAME-LINE');
+  check('逐字相同的两块：内容签名命中 2 → 退出码 3', amb2.status === 3 && /命中 2 个 hunk/.test(amb2.stderr), amb2.stderr.trim());
+  const byIdx = run('anchors.txt', '#0', '#2');
+  check('编号选择器挑两块：退出码 0', byIdx.status === 0, byIdx.stderr);
+  check('编号选择器：2/3', /2\/3 个 hunk/.test(byIdx.stdout), byIdx.stdout.trim());
+  const idxContent = git('show', ':anchors.txt');
+  check('编号挑中的是 #0/#2（第一处 SAME-LINE + UNIQUE-NINE，#1 留在工作区）',
+    idxContent.indexOf('SAME-LINE') === idxContent.lastIndexOf('SAME-LINE') && idxContent.includes('UNIQUE-NINE'),
+    idxContent.split('\n').filter((l) => l.includes('SAME') || l.includes('UNIQUE')));
+  const v3 = run('anchors.txt', '--verify');
+  check('部分暂存后 --verify 仍逐字相同', v3.status === 0 && /逐字相同/.test(v3.stdout), v3.stdout.trim());
+  const oob = run('anchors.txt', '#9');
+  check('编号越界 → 退出码 3', oob.status === 3 && /越界/.test(oob.stderr), oob.stderr.trim());
+  const rest2 = run('anchors.txt', '#0'); // 部分暂存后剩 1 块（原 #1 的 SAME-LINE）
+  check('剩余块按编号暂存：退出码 0', rest2.status === 0, rest2.stderr);
+  check('全部暂存后索引 == 工作区（行序不颠倒）', git('show', ':anchors.txt') === fs.readFileSync(f2, 'utf8'));
+  check('工作区已无未暂存改动', git('diff', '--', 'anchors.txt').trim() === '');
+
+  // 插入+替换混合：锚点语义不同（-N,0 插在 N 后 / -N,1 从 N 起替），全量套回必须逐字等于工作区。
+  // （同锚点多块纯插入在 -U0 下会被 git 并成一块，不存在「组内顺序」问题；apply 的分组正序
+  //   是防御性写法，判据始终是 --verify 的全量不变量。）
+  const f3 = path.join(tmp, 'mixed.txt');
+  const base3 = 's-1\ns-2\ns-3\ns-4\ns-5\n';
+  fs.writeFileSync(f3, base3, 'utf8');
+  git('add', '-A');
+  git('commit', '-qm', 'mixed base');
+  const edited3 = base3.replace('s-2\n', 's-2\nINSERT-AFTER-2\n').replace('s-4\n', 'REPLACED-4\n');
+  fs.writeFileSync(f3, edited3, 'utf8');
+  const v4 = run('mixed.txt', '--verify');
+  check('插入+替换混合：--verify 逐字相同', v4.status === 0 && /逐字相同/.test(v4.stdout), v4.stdout.trim());
+  const all3 = run('mixed.txt', '#0', '#1');
+  check('混合块全暂存：退出码 0', all3.status === 0, all3.stderr);
+  check('混合块全暂存后索引 == 工作区', git('show', ':mixed.txt') === fs.readFileSync(f3, 'utf8'));
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('');
 console.log(`STAGE-HUNKS-TOOL pass=${pass} fail=${fail}`);
