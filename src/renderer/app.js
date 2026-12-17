@@ -1445,6 +1445,9 @@ function renderMessages(keepScroll) {
     syncMsgSearch(); // 空态早退也要对账（切到空会话时旧检索列表必须作废）
     const empty = document.createElement('div');
     empty.className = 'empty-state';
+    /* 启动画已整体退役（2026-12 用户拍板 A 案：按钮退回字符后手写「你好」成了孤儿风格，
+       「为啥突然手写体看着有点怪」→ 全界面统一回标准字体风）。greet-art.js 同批删除，
+       问候语一律走下面的逐字彩文本 —— 包括内置那句「你好」，不再有图形特例。 */
     const h = document.createElement('h1');
     const g = pickGreeting(state.settings); // 按天轮换 + 指定日优先；格式见 parseGreetings
     if (g.brand) {
@@ -3988,6 +3991,7 @@ function applyTheme(mode) {
   const changed = root.dataset.theme !== eff;
   if (changed) root.classList.add('theme-switching');
   root.dataset.theme = eff;
+  root.dataset.themeMode = m; // 「当前档位」观测点（mask 线条图已随「不要手绘风」退役，字符直接可见）
   if (changed) {
     /* 强制一次同步样式/布局重算：0.01ms 过渡在**本帧内**走到终值。
        不这么做的话，摘类若赶在首次重算前发生，浏览器只看到「旧值→新值、过渡 120ms」，
@@ -4338,7 +4342,9 @@ function bind() {
   // 逐个 addEventListener 的老接线已撤 —— 护栏与动作住在一起，加新按钮不会漏包。
 // 临时会话（隐私批次 8）：只在内存里活着的对话 —— 不写盘（落盘过滤在 store.diskPayload），退出即弃。
 // 与普通会话只差一个 ephemeral 标记：并行流、工具、图片、记账全部照旧。
-$('#new-ephemeral').addEventListener('click', () => newChat(true));
+// 2026-12 入口已砍（用户拍板「很少去点」，方案 A：砍入口留管线）：#new-ephemeral 按钮退役，
+// 管线（newChat(true)/落盘过滤/inline 图/eph-note）原样保留。恢复入口时补这一行即可：
+// $('#new-ephemeral').addEventListener('click', () => newChat(true));
   PrivacyUsage.bindDataActions();
   $('#set-encrypt-sessions').addEventListener('change', renderSessionEncNote);
   $('#settings-cancel').addEventListener('click', () => $('#settings-dialog').close());

@@ -1033,6 +1033,16 @@ body.no-msgs #composer {
 .empty-state h1 .greet-ch:nth-child(6n+5) { color: var(--greet-5); }
 .empty-state h1 .greet-ch:nth-child(6n+6) { color: var(--greet-6); }
 
+/* 空态启动画已整体退役（2026-12 用户拍板 A 案：「为啥突然手写体看着有点怪」——
+   按钮退回字符后手写「你好」成了孤儿风格，连同输入框描边/线态收笔一并撤）：
+   greet-art.js、boot-draw/boot-line-grow 两组 keyframes、.hello-art/.composer-frame/.sr-only
+   全部删除。问候语一律走上面的逐字彩文本，空态没有任何动画。 */
+
+/* 主题钮 mask 线条图已整体退役（2026-12 用户拍板「这几个按钮我还是要原来的样子，不要手绘风」）：
+   ::before 覆盖 / 字符透明 / 三张 data-URI 主题图变量全撤，字符本体（applyTheme 写
+   textContent ☀/☾/◐）直接可见，hover 变色走 .rail-btn 通用规则。root.dataset.themeMode 保留 ——
+   它不再是 mask 的开关，但留着无害且是「当前档位」的现成观测点。 */
+
 /* Markdown 排版尺度：铺满阅读栏（880px）。
    段距 2026-12 收紧（用户报「工具输出框和正文之间有很大的空隙」）：原规格 2.8em（1.6× 行高 ≈ 42px）
    在正文 ↔ 工具卡片接缝处与 .tool-card 的 margin(6px) 相加 ≈ 52px，读起来像断开。

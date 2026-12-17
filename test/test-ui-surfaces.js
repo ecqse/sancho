@@ -103,7 +103,7 @@ function makeDom() {
     const node = {
       tagName: String(tag || 'div').toUpperCase(),
       children: [], parentNode: null,
-      dataset: {}, attrs: {}, style: {},
+      dataset: {}, attrs: {}, style: { setProperty(k, v) { this[k] = v; }, getPropertyValue(k) { return this[k]; } },
       hidden: false, _value: '', disabled: false, checked: false, open: false, src: '',
       focusCount: 0, scrollTop: 0, scrollHeight: 0, offsetHeight: 40, childElementCount: 0,
       selectionStart: 0, selectionEnd: 0,
@@ -196,6 +196,7 @@ function makeDom() {
   const documentElement = makeNode('html');
   const document = {
     createElement: (t) => makeNode(t),
+    createElementNS: (ns, t) => makeNode(t), // 空态启动画（greet-art）造 SVG 用；桩不分命名空间
     createTextNode: (t) => { const n = makeNode('#text'); n._text = String(t); return n; },
     // 只认 id 选择器：产品代码里那几处类选择器（如 $('.settings-body')）自己带 null 守卫
     querySelector: (sel) => (String(sel).trim().startsWith('#') ? nodeById(String(sel).trim().slice(1)) : null),

@@ -3156,8 +3156,11 @@
   report.ephBlobsPutInline = !!(put8 && put8.ok === true && /^data:image\/png;base64,/.test(put8.dataUrl || '') && put8.ref === undefined);
   report.ephBlobsPutInfo = 'ok=' + (put8 && put8.ok) + ' hasRef=' + !!(put8 && put8.ref) + ' dataUrl=' + String((put8 && put8.dataUrl) || '').slice(0, 22);
 
-  // 交互路径：🕶 新建临时会话 → 贴图 → 预览用的就是内联 dataUrl（不是 sancho-blob://）
-  document.querySelector('#new-ephemeral').click();
+  // 交互路径：新建临时会话 → 贴图 → 预览用的就是内联 dataUrl（不是 sancho-blob://）
+  // 2026-12 入口已砍（方案 A：砍入口留管线）：#new-ephemeral 按钮退役，这里改走 newChat(true)
+  // 直调 —— 本节测的是**管线**（eph-note/虚线形态/inline 图/降级），不是那颗按钮；管线原样保留，
+  // 断言一条不删。app.js 是经典脚本，顶层函数声明就是 window 属性，直调与按钮 click 同一条路。
+  newChat(true);
   report.ephBadgeShown = !!document.querySelector('.session-item .eph-badge');
   // —— 清单第 20 条「临时对话界面区分」（批次 24）：侧栏那个 .eph-badge 有个盲区 ——
   // 新建对话会 body.rail-only **把面板收起来**，于是「临时」两个字正好被藏进收起的面板里

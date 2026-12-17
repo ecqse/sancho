@@ -347,6 +347,21 @@ function createWindow() {
   // 断言的正是「边流边画」。置顶后只有另一个置顶窗口盖得住它。仅**可见** e2e 生效，不影响开发期窗口行为；
   // 后台模式不置顶（窗口根本不上屏，「被盖住」无从谈起，节流已由 backgroundThrottling:false 关掉）。
   if (process.env.MINICHAT_E2E && !headless) win.setAlwaysOnTop(true);
+  /* 启动置前（2026-12 用户诉求「启动的时候在窗口最前面」）：Windows 有前台锁 —— 启动那几秒
+     用户正操作别的窗口时，show:true 的新窗口可能开在别的窗口**后面**（只有任务栏图标闪）。
+     标准解法：首帧就绪后 moveTop + focus，再「短暂置顶立刻放开」绕开前台锁 —— 窗口到最前，
+     但不永久置顶（之后用户切走它就该被盖住，正常窗口行为）。
+     只在普通启动生效：headless 建而不上屏不许抢；可见 e2e 的永久置顶（上一行）不能被放开。 */
+  if (!headless && !process.env.MINICHAT_E2E) {
+    win.once('ready-to-show', () => {
+      try {
+        win.moveTop();
+        win.focus();
+        win.setAlwaysOnTop(true);
+        win.setAlwaysOnTop(false);
+      } catch {}
+    });
+  }
   // 任务栏闪烁：点回窗口即停（发起方在渲染层，见 app.js flashAttention）
   win.on('focus', () => {
     try { win.flashFrame(false); } catch {}
