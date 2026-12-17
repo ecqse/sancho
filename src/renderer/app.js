@@ -903,7 +903,10 @@ function buildMessageNode(msg) {
       s.className = 'msg-stopped';
       // 孤儿（stoppedOrphan）：空正文、没 error、也没人按过停止 —— 收尾压根没跑到。
       // 这时候还说「已手动停止 / 以上内容不完整」就是栽赃：用户没停，且上面什么都没有。
-      s.textContent = msg.stoppedOrphan ? ' 已中断 · 这条没有产生内容' : ' 已手动停止 · 以上内容不完整';
+      // 崩溃恢复（stoppedRecover，2026-12「刷新丢流」）：有内容但连接断了 —— 说「已保留到断点」，
+      // 既不是「你按了停止」也不是「没有产生内容」。
+      s.textContent = msg.stoppedRecover ? ' 连接中断 · 已保留生成到断点的内容'
+        : msg.stoppedOrphan ? ' 已中断 · 这条没有产生内容' : ' 已手动停止 · 以上内容不完整';
       bubble.appendChild(s);
     }
     /* 撞上工具轮上限的那一条：在这里说，不写进 content（CODEMAP 陷阱 84）。
@@ -2937,6 +2940,9 @@ function beginStream(sess, aiMsgId, prefix, opts) {
   window.api.chatStart({
     requestId,
     sessionId: sess.id,
+    // 崩溃对账锚（2026-12「刷新丢流」最小档）：主进程快照据此知道「这条流在写哪条消息」。
+    // 不传 = 渲染层刷新后对账找不到落点，只能记账不能把已生成内容写回（功能残废）。
+    messageId: aiMsgId,
     // 仅首轮、未被手动重命名、且设置里的总开关开着：主进程在回答结束后静默求标题并推回。
     // 主进程还会再与一次 settings.autoSummarizeTitle（ipc.js）——这里先判一次是为了「关掉后连参数都不带」，
     // 免得日后有人看日志以为还在发（真正的权威在主进程）。
@@ -3159,6 +3165,10 @@ function finalizeStream(payload, isError) {
   // 并行下后台会话跑完同样要提醒——用户可能正在 Sancho 里看另一个会话，也可能在干别的
   if (!payload.aborted) flashAttention();
   saveNow(sess); // 只落这一条会话（批次 34 A）：整库 92MB 的全量重写是 3s 级停摆，见陷阱 82
+  /* 认领对账快照（2026-12「刷新丢流」最小档）：这条流的收尾已由本函数做完（正文/账/配平/落盘），
+     主进程那份崩溃快照使命完成，摘掉 —— 不摘的话下次 boot 对账会把同一条消息再写一遍
+     （stopped 标记盖掉正常收尾）。fire-and-forget：摘失败最多留一条快照等 boot 对账兜，不许打断收尾。 */
+  try { window.api.chatSnapshotDone(payload.requestId); } catch { /* 快照认领失败不致命 */ }
 }
 
 window.api.onThink((p) => {

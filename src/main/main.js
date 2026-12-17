@@ -368,6 +368,25 @@ function createWindow() {
   });
   win.on('closed', () => {
     win = null;
+    /* 崩溃对账快照兜底（2026-12「刷新丢流」最小档）：窗口真没了（macOS 关窗不退进程 /
+       渲染进程崩溃后窗口被销毁），ended 的快照再没人认领 —— 在这里写回 + 摘除，
+       否则它们留在内存里直到进程退出（泄漏）且内容没落盘（白留）。
+       活流（!ended）不碰：abortAll 会在 before-quit 统一清；macOS 关窗后流还在跑，
+       用户重新开窗（activate → createWindow）时 get-state 会认领 ended 的那些。 */
+    try {
+      const snaps = chat().snapshots();
+      for (const snap of snaps) {
+        if (!snap.ended) continue;
+        if (snap.sessionId) {
+          const fr = store.getSessionFull(snap.sessionId);
+          if (fr.ok && fr.session) {
+            const r = chat().reconcileSnapshot(fr.session, snap);
+            if (r.changed && !store.isSessionsLocked()) store.upsertSession(fr.session.id, fr.session);
+          }
+        }
+        chat().dropSnapshot(snap.requestId);
+      }
+    } catch { /* 兜底路径不许把窗口关闭流程打断 */ }
   });
   /* 防误关 v2：用户点 × → 弹系统确认框，确认才退出；取消 = 保持原样（不最小化）。
      设置里可关（closeGuard=false 恢复「点 × 直接退出」）。e2e/headless 旁路见 closeGuardDecision。 */

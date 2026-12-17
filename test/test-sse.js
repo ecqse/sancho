@@ -299,6 +299,111 @@ async function main() {
   assert.strictEqual(cDone.usage.prompt_tokens, 2000, '总输入原样');
   cSrv.close();
 
+  /* 11. 崩溃对账快照（2026-12「刷新丢流」最小档）：
+     流中途渲染层死了（win destroyed），快照必须仍在且内容完整 —— 那是 boot 对账写回的唯一原料。
+     stop 后快照必须摘（用户主动停：渲染层自己收尾，快照使命完成）。
+     续轮不重置（resumeChat 重建历史后再进 startChat，answer/think/usageRounds 是跨轮累计的）。
+     reconcileSnapshot 纯函数：只写空正文、配平悬空 tool_calls、标 stoppedRecover、不盖已有内容。 */
+  // 11a. 流中途 win 销毁 → 快照仍在且内容完整
+  const deadWin = { isDestroyed: () => true, webContents: { send: () => {} } };
+  const snapSrv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"崩溃前"}}]}\n\n');
+    res.write('data: {"choices":[{"delta":{"content":"的半句话"}}]}\n\n');
+    // 永不结束：模拟「流还在跑时渲染层死了」
+  });
+  await new Promise((r) => snapSrv.listen(0, '127.0.0.1', r));
+  const sbase = `http://127.0.0.1:${snapSrv.address().port}`;
+  chat.startChat(deadWin, { requestId: 'rs1', sessionId: 'sess1', messageId: 'msg1', baseUrl: sbase, apiKey: 'k', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+  await waitFor(() => { const s = chat.snapshotOf('rs1'); return s && s.answer.includes('的半句话'); });
+  const snap1 = chat.snapshotOf('rs1');
+  assert.ok(snap1, 'win 销毁后快照必须仍在（boot 对账的唯一原料）');
+  assert.strictEqual(snap1.answer, '崩溃前的半句话', '快照正文 = 已收到的全部 delta');
+  assert.strictEqual(snap1.sessionId, 'sess1');
+  assert.strictEqual(snap1.messageId, 'msg1');
+  assert.strictEqual(snap1.ended, false, '流还在跑 → ended=false（活流不认领）');
+  // 11b. stop → 快照摘
+  chat.stopChat('rs1');
+  assert.strictEqual(chat.snapshotOf('rs1'), null, 'stop 后快照必须摘（渲染层自己收尾）');
+  snapSrv.close();
+
+  // 11c. 续轮不重置：工具暂停 → resume → 快照 answer 跨轮累计
+  const contSrv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      const isResume = body.messages.some((m) => m.role === 'tool');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (!isResume) {
+        res.write('data: {"choices":[{"delta":{"content":"第一轮正文。"}}]}\n\n');
+        res.write('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"cx","type":"function","function":{"name":"read_file","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n');
+        res.write('data: [DONE]\n\n');
+      } else {
+        res.write('data: {"choices":[{"delta":{"content":"第二轮正文。"}}]}\n\n');
+        res.write('data: [DONE]\n\n');
+      }
+      res.end();
+    });
+  });
+  await new Promise((r) => contSrv.listen(0, '127.0.0.1', r));
+  const cbase2 = `http://127.0.0.1:${contSrv.address().port}`;
+  chat.startChat(fakeWin, { requestId: 'rs2', sessionId: 's2', messageId: 'm2', baseUrl: cbase2, apiKey: 'k', model: 'm', maxToolRounds: 48, tools: [{ type: 'function', function: { name: 'read_file', parameters: {} } }], messages: [{ role: 'user', content: 'go' }] });
+  await waitFor(() => events.some(([ch, p]) => ch === 'chat:tool-call' && p.requestId === 'rs2'));
+  const snapPause = chat.snapshotOf('rs2');
+  assert.ok(snapPause.answer.includes('第一轮正文。'), '工具暂停时快照含第一轮正文');
+  assert.ok(snapPause.toolCalls && snapPause.toolCalls.length === 1, '快照记下待决调用');
+  await chat.resumeChat(fakeWin, 'rs2', [{ tool_call_id: 'cx', content: 'ok' }]);
+  await waitFor(() => events.some(([ch, p]) => ch === 'chat:done' && p.requestId === 'rs2'));
+  const snapAfter = chat.snapshotOf('rs2');
+  assert.ok(snapAfter, 'done 后快照仍在（ended=true，等认领）');
+  assert.strictEqual(snapAfter.ended, true);
+  assert.ok(snapAfter.answer.includes('第一轮正文。'), '续轮不重置：第一轮正文仍在');
+  assert.ok(snapAfter.answer.includes('第二轮正文。'), '续轮不重置：第二轮正文累加');
+  assert.ok(snapAfter.answer.includes('\n\n'), '轮间空行（渲染层 onToolCall 补的 \\n\\n 快照也要有）');
+  chat.dropSnapshot('rs2');
+  contSrv.close();
+
+  // 11d. reconcileSnapshot 纯函数
+  const rec = chat.reconcileSnapshot;
+  // 空正文 + 有内容 → 写回 + 标 stoppedRecover
+  const sess1 = { id: 's', updatedAt: 0, messages: [{ id: 'm1', role: 'assistant', content: '' }] };
+  const r1 = rec(sess1, { messageId: 'm1', answer: '救回的内容', think: '思考', usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }, model: 'srv-model', providerId: 'p1', ended: true });
+  assert.strictEqual(r1.changed, true);
+  assert.strictEqual(r1.recovered, true);
+  assert.strictEqual(sess1.messages[0].content, '救回的内容');
+  assert.strictEqual(sess1.messages[0].reasoning, '思考');
+  assert.strictEqual(sess1.messages[0].stopped, true);
+  assert.strictEqual(sess1.messages[0].stoppedRecover, true);
+  assert.strictEqual(sess1.messages[0].model, 'srv-model');
+  assert.strictEqual(sess1.messages[0].usage.total_tokens, 15);
+  // 已有内容 → 不盖（快照是旧账）
+  const sess2 = { id: 's', updatedAt: 0, messages: [{ id: 'm1', role: 'assistant', content: '渲染层已收尾的完整内容' }] };
+  const r2 = rec(sess2, { messageId: 'm1', answer: '旧账', ended: true });
+  assert.strictEqual(r2.changed, false, '已有内容不许盖');
+  assert.strictEqual(sess2.messages[0].content, '渲染层已收尾的完整内容');
+  // 找不到锚 → 不动
+  const sess3 = { id: 's', updatedAt: 0, messages: [{ id: 'other', role: 'assistant', content: '' }] };
+  const r3 = rec(sess3, { messageId: 'm1', answer: 'x', ended: true });
+  assert.strictEqual(r3.changed, false);
+  // 悬空 tool_calls 配平
+  const sess4 = { id: 's', updatedAt: 0, messages: [{ id: 'm1', role: 'assistant', content: '' }] };
+  const r4 = rec(sess4, { messageId: 'm1', answer: '正文', toolCalls: [{ id: 'tc1', function: { name: 'f' } }], ended: true });
+  assert.strictEqual(r4.changed, true);
+  assert.ok(sess4.messages[0].tool_calls.length === 1);
+  assert.ok(sess4.messages[0].tool_results.length === 1);
+  assert.strictEqual(sess4.messages[0].tool_results[0].tool_call_id, 'tc1');
+  assert.ok(/连接中断/.test(sess4.messages[0].tool_results[0].content));
+  // error 快照 → 标 error 不标 stopped
+  const sess5 = { id: 's', updatedAt: 0, messages: [{ id: 'm1', role: 'assistant', content: '' }] };
+  rec(sess5, { messageId: 'm1', answer: '半句', errorMessage: '网络断了', ended: true });
+  assert.strictEqual(sess5.messages[0].error, '网络断了');
+  assert.ok(!sess5.messages[0].stopped, 'error 不标 stopped（渲染层据 error 显示错误文案）');
+  // 续写叠加已有 usage
+  const sess6 = { id: 's', updatedAt: 0, messages: [{ id: 'm1', role: 'assistant', content: '', usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 } }] };
+  rec(sess6, { messageId: 'm1', answer: '续写部分', isContinue: true, usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 }, ended: true });
+  assert.strictEqual(sess6.messages[0].usage.total_tokens, 180, '续写叠加前半截账');
+
   server.close();
   console.log('SSE TESTS PASS');
   process.exit(0);

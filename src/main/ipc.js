@@ -152,6 +152,35 @@ function register(getWin) {
       const { messages, ...meta } = s;
       return { ...meta, messages: [], msgCount: msgs.length, loaded: false };
     });
+    /* 崩溃对账（2026-12「刷新丢流」最小档）：渲染层刷新/崩溃后，主进程快照里还留着已生成的
+       正文/思考/账/待决调用 —— 写回盘上那条 assistant（reconcileSnapshot 纯函数：只写空正文、
+       配平悬空 tool_calls、标 stoppedRecover），然后摘快照（使命完成）。
+       **只认领 ended 的快照**：活流（!ended）不碰 —— 它的正文还在增长，写回是旧账；
+       渲染层若还活着会继续流式并 finalize（盖掉一切），若已刷新则流继续跑、done 时 ended=true，
+       下一次 get-state（用户再刷新/重启）才认领。活流的重挂续看是第二档，这里不做。
+       锁定态只改内存不落盘（与孤儿补标同纪律）。找不到锚的 ended 快照也摘（只记账不动消息）。 */
+    try {
+      const snaps = chat().snapshots();
+      let recN = 0;
+      for (const snap of snaps) {
+        if (!snap.ended) continue; // 活流不碰（见上）
+        if (!snap.sessionId) { chat().dropSnapshot(snap.requestId); continue; }
+        const fr = store.getSessionFull(snap.sessionId);
+        if (fr.ok && fr.session) {
+          const r = chat().reconcileSnapshot(fr.session, snap);
+          if (r.changed) {
+            if (!store.isSessionsLocked()) store.upsertSession(fr.session.id, fr.session);
+            if (r.recovered) recN++;
+            // 内存真源改了，lean 摘要行的 msgCount/updatedAt 也要对齐（渲染层 ensureLoaded 会读真行，
+            // 但侧栏徽标/排序看的是摘要行 —— 不对齐 = 屏上「0 条」盘上「有内容」）
+            const leanRow = st.sessions.find((x) => x && x.id === fr.session.id);
+            if (leanRow) { leanRow.updatedAt = fr.session.updatedAt; }
+          }
+        }
+        chat().dropSnapshot(snap.requestId);
+      }
+      if (recN) { try { streamLog.log('STREAM_RECOVER', '刷新对账救回 ' + recN + ' 条流的已生成内容'); } catch {} }
+    } catch (e) { try { streamLog.log('STREAM_RECOVER_FAIL', String((e && e.message) || e)); } catch {} }
     if (orphanN) { try { streamLog.log('ORPHAN_EMPTY', '空 assistant 补标 stopped ' + orphanN + ' 条（lean 下发前）'); } catch { /* 留痕不许打断启动 */ } }
     // 权限清单（清单第 11 条）：清单本体 + **归一化过**的那份开关状态一起下发。
     // 为什么要在主进程归一化：渲染层若自己实现一套「缺字段算开」的判法，就出现了第二份真源 ——
@@ -382,6 +411,13 @@ function register(getWin) {
 
   ipcMain.handle('chat:stop', (_e, payload) => {
     chat().stopChat(payload && payload.requestId);
+    return { ok: true };
+  });
+
+  /* 崩溃对账快照认领（2026-12「刷新丢流」最小档）：渲染层 finalizeStream 收尾后调 ——
+     正文/账/配平/落盘都已由它做完，快照使命完成。不认领的快照留给 boot 对账（app:get-state）。 */
+  ipcMain.handle('chat:snapshot-done', (_e, payload) => {
+    try { chat().dropSnapshot(payload && payload.requestId); } catch { /* 热更间隙取不到实例：快照随旧实例走，不致命 */ }
     return { ok: true };
   });
 

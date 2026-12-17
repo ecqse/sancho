@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('api', {
   fetchBalance: (opts) => ipcRenderer.invoke('balance:fetch', opts),
   chatStart: (params) => ipcRenderer.invoke('chat:start', params),
   chatStop: (requestId) => ipcRenderer.invoke('chat:stop', { requestId }),
+  // 崩溃对账快照认领（2026-12「刷新丢流」最小档）：finalizeStream 收尾后摘掉主进程那份快照
+  chatSnapshotDone: (requestId) => ipcRenderer.invoke('chat:snapshot-done', { requestId }),
   flashAttention: (stop) => ipcRenderer.invoke('attention:flash', { stop: !!stop }),
   // 写系统剪贴板（批次 15）：渲染层**没有**剪贴板能力（隐私批次 8 把窗口权限一律拒了，那是特性），
   // 而 Chromium 的 navigator.clipboard.writeText 要的正是其中一项 → 一律 NotAllowedError。

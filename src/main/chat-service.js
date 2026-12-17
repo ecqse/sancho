@@ -43,6 +43,15 @@ function sensitiveReadsOf(calls) {
 }
 const controllers = new Map(); // requestId -> AbortController
 const toolContexts = new Map(); // requestId -> { params, toolCalls, round }（工具调用暂停点上下文）
+/* 崩溃对账快照（2026-12「刷新丢流」最小档）：每条流在主进程留一份**跨轮累计**的正文/思考/账。
+   为什么必须有：正文的唯一保管者一直是渲染层（finalizeStream 才写 msg.content + saveNow），
+   渲染层一死（Ctrl+R / 崩溃 / 开发期热重载）这一轮就静默蒸发 —— 而工具副作用已经发生、
+   tokens 已经烧掉。「付了钱的内容 + 干过的事」不能押在随时会死的那一层上。
+   生命周期与流严格对齐：startChat 首轮登记（round>1 的续轮**不重置**），done/error/stop 摘除。
+   快照只活在内存：进程整个死掉时盘上本来就没有这一轮（渲染层没来得及写），对账无从谈起也无需谈起；
+   它救的是「主进程还活着、渲染层死了」这一档 —— 恰好是刷新/崩溃/热重载的全部。
+   消费方：ipc.js 的 app:get-state（lean 下发前对账写回 store）与 chat:recover（重挂续看，第二档）。 */
+const liveStreams = new Map(); // requestId -> { sessionId, messageId, round, answer, think, usageRounds, usage, model, reqModel, providerId, isContinue, phase }
 const cancelled = new Set(); // requestId：已点风车停止。工具执行在途时 abort 打不到 fetch，
 // 靠这个标记拦住 resumeChat 发起的下一次请求——否则停止后服务器仍会再跑一整轮（烧钱僵尸流）
 // 空闲上限分两档（批次 33 拆的，判据见陷阱 81）：首字前 120s（别误杀排队中的慢线）、
@@ -396,6 +405,39 @@ async function startChat(win, params) {
   }
   const send = (channel, payload) => {
     if (win && !win.isDestroyed()) win.webContents.send(channel, Object.assign({ requestId }, payload));
+    /* 对账快照与推送同路（2026-12「刷新丢流」最小档）：正文/思考的累计已在 SSE 循环里做，
+       这里收「轮界与收尾」三件：
+       · tool-call 暂停：本轮 usage 按 round 记账（与渲染层 onToolCall 同一份口径，崩溃时前 N-1 轮不丢）
+         + 轮间空行（渲染层 onToolCall 会往 buf 补 \n\n，快照不补 = 恢复出来的正文轮与轮黏连）；
+       · done / error：流寿终正寝 —— 渲染层活着时它自己 finalize + saveNow，快照使命完成，摘除。
+         渲染层死了（win destroyed / 刷新后无人认领）快照留着，boot 对账（ipc.js）据此写回。 */
+    const snap = liveStreams.get(requestId);
+    if (!snap) return;
+    if (channel === 'chat:tool-call') {
+      const round = (payload && payload.round) || 1;
+      if (payload && payload.usage && payload.usage.total_tokens != null) {
+        if (!snap.usageRounds) snap.usageRounds = {};
+        if (!snap.usageRounds[round]) snap.usageRounds[round] = payload.usage;
+      }
+      if (snap.answer && !/\n\n$/.test(snap.answer)) snap.answer += '\n\n';
+      if (snap.think && !/\n\n$/.test(snap.think)) snap.think += '\n\n';
+      snap.phase = 'tool';
+      snap.toolCalls = payload && payload.toolCalls; // 待决调用：对账时补配平结果用（悬空 id 会让下轮 400）
+    } else if (channel === 'chat:done' || channel === 'chat:error') {
+      if (payload && payload.usage) snap.usage = payload.usage;
+      if (payload && payload.model) snap.model = payload.model;
+      /* 流寿终正寝：只**标记**不摘除（2026-12 三思后改）。原先想在「窗口没了」时留、
+         「窗口在」时摘 —— 但刷新不销毁 win，isDestroyed 判不出「渲染层已换了一茬」，
+         摘早了 = 恰好在要救的那一档把证据销毁。现在统一留快照 + ended 标记：
+         · 渲染层活着 → finalizeStream 末尾经 chat:snapshot-done 认领摘除（正常路径，秒级）；
+         · 渲染层死了/刷新了 → boot 对账（app:get-state）认领写回后摘除。
+         两条认领路都有主；泄漏只剩「窗口销毁但进程不退」（macOS 关窗）一档，
+         由 ipc.js 在窗口销毁时 dropSnapshot 兜（那里知道 win 真没了）。 */
+      snap.ended = true;
+      snap.aborted = !!(payload && payload.aborted);
+      snap.errorMessage = channel === 'chat:error' ? String((payload && payload.message) || '') : '';
+      snap.synthetic = !!(payload && payload.synthetic);
+    }
   };
 
   if (!baseUrl || !apiKey) {
@@ -409,6 +451,26 @@ async function startChat(win, params) {
 
   const ctrl = new AbortController();
   controllers.set(requestId, ctrl);
+  /* 崩溃对账快照登记（见 liveStreams 注释）：首轮建、续轮（resumeChat 重建历史后再进 startChat）
+     只推进 round —— answer/think/usageRounds 是**整条消息跨轮累计**的，续轮重置会把前 N-1 轮
+     已生成的正文和账全部丢掉（正是用量看板修过的「只记最后一轮」同款事故）。
+     messageId 渲染层没传时留空：对账写回找不到锚就只记账不动消息（宁可少写不许写错条）。 */
+  {
+    const round = params.round || 1;
+    let snap = liveStreams.get(requestId);
+    if (!snap) {
+      snap = {
+        sessionId: params.sessionId || '', messageId: params.messageId || '',
+        round, answer: '', think: '', usageRounds: null, usage: null,
+        model: '', reqModel: model || '', providerId: params.providerId || '',
+        isContinue: !!params.isContinue, phase: 'ind',
+        ended: false, aborted: false, errorMessage: '', synthetic: false,
+      };
+      liveStreams.set(requestId, snap);
+    } else {
+      snap.round = round;
+    }
+  }
   // 真·空闲超时：每收到一段**真载荷**就重置计时（心跳/注释不算，见 SSE 循环那条），且分两档（批次 33）：
   //   · 首字之前给足 120s —— 服务商排队/冷启动时「60s 不出首字」是正常的，别误杀慢线；
   //   · 一旦开始出内容，中途静默 45s 就判挂死 —— 用户实测的「回答到一半卡死，等很久没反应」正是这一档，
@@ -706,17 +768,34 @@ async function startChat(win, params) {
               send('chat:done', { aborted: false, finishReason, usage, model: respModel || '' });
               return;
             }
-            if (j.usage && j.usage.total_tokens != null) usage = normalizeUsage(j.usage);
+            if (j.usage && j.usage.total_tokens != null) {
+              usage = normalizeUsage(j.usage);
+              // 对账快照同步记（崩溃时这一轮的账也是真烧掉的 tokens）
+              const snap = liveStreams.get(requestId);
+              if (snap) snap.usage = usage;
+            }
             // 服务器盖章：与我们请求的 model 未必相同（网关改路由），记账以它为准
-            if (!respModel && typeof j.model === 'string' && j.model.trim()) respModel = j.model;
+            if (!respModel && typeof j.model === 'string' && j.model.trim()) {
+              respModel = j.model;
+              const snap = liveStreams.get(requestId);
+              if (snap) snap.model = respModel;
+            }
             const choice = j.choices && j.choices[0];
             if (choice) {
               if (choice.finish_reason) finishReason = choice.finish_reason;
               // 推理模型的思考内容（Qwen/DeepSeek-R1 等用 reasoning_content 或 reasoning 字段）
               const rd = choice.delta && (choice.delta.reasoning_content || choice.delta.reasoning);
-              if (rd) send('chat:think', { delta: rd });
+              if (rd) {
+                send('chat:think', { delta: rd });
+                const snap = liveStreams.get(requestId);
+                if (snap) { snap.think += rd; snap.phase = 'think'; }
+              }
               const delta = choice.delta && choice.delta.content;
-              if (delta) { answerBuf += delta; send('chat:chunk', { delta }); }
+              if (delta) {
+                answerBuf += delta; send('chat:chunk', { delta });
+                const snap = liveStreams.get(requestId);
+                if (snap) { snap.answer += delta; snap.phase = 'answer'; }
+              }
               // 累积 tool_calls（增量 JSON 碎片）
               const tc = choice.delta && choice.delta.tool_calls;
               if (tc && Array.isArray(tc)) {
@@ -837,12 +916,72 @@ function paramsOf(requestId) {
   return c ? c.params : null;
 }
 
+/* 崩溃对账（2026-12「刷新丢流」最小档）：把主进程快照里已生成的内容写回盘上那条 assistant。
+   纯函数（不碰 store/IPC），单测直测；调用方（app:get-state）负责读行/落盘/摘快照。
+   返回 { changed, recovered }：changed=这行要不要写盘；recovered=是否真救回了内容（留痕用）。
+   纪律（每条都是静默错法）：
+   · 只写**空正文**的消息 —— 盘上已有内容 = 渲染层收尾过了（或用户续写过），快照是旧账，
+     盖上去 = 把新内容写没。宁可少写不许写错。
+   · 找不到锚（messageId 空/消息不在）→ 一个字不动，只回 changed:false（调用方摘快照记账）。
+   · 悬空 tool_calls 必须配平（补占位结果）—— 否则这条会话之后每次发送都被服务端 400 整条拒收。
+   · 标记用 stopped + stoppedRecover（不是 stoppedOrphan）：有内容，文案必须说「已保留到断点」，
+     不许说「没有产生内容」也不许说「你按了停止」。 */
+function reconcileSnapshot(sess, snap) {
+  if (!sess || !snap || !Array.isArray(sess.messages)) return { changed: false, recovered: false };
+  const msg = snap.messageId ? sess.messages.find((m) => m && m.id === snap.messageId) : null;
+  if (!msg || msg.role !== 'assistant') return { changed: false, recovered: false };
+  if (String(msg.content || '').length) return { changed: false, recovered: false }; // 已有内容：快照是旧账
+  const answer = String(snap.answer || '');
+  const think = String(snap.think || '');
+  const calls = Array.isArray(snap.toolCalls) ? snap.toolCalls.filter(Boolean) : [];
+  if (!answer && !think && !calls.length && !snap.errorMessage) return { changed: false, recovered: false };
+  if (answer) msg.content = answer;
+  if (think) msg.reasoning = think;
+  if (calls.length && !Array.isArray(msg.tool_calls)) msg.tool_calls = calls;
+  // 配平：每个 tool_call_id 补一条占位结果（与渲染层 reconcileToolResults 同一形状）
+  if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+    const done = new Set((msg.tool_results || []).map((r) => r && r.tool_call_id));
+    const missing = msg.tool_calls.filter((c) => c && c.id && !done.has(c.id));
+    if (missing.length) {
+      msg.tool_results = (msg.tool_results || []).concat(
+        missing.map((c) => ({ tool_call_id: c.id, content: '（连接中断：该工具调用未执行完成，无结果）' }))
+      );
+    }
+  }
+  // 账：工具轮（按 round 去重攒的）+ 收尾那份，逐轮累加；续写再叠 msg 已有的前半截（与 finalizeStream 同口径）
+  {
+    const parts = [];
+    if (snap.isContinue && msg.usage) parts.push(msg.usage);
+    if (snap.usageRounds) for (const k of Object.keys(snap.usageRounds).sort((a, b) => a - b)) parts.push(snap.usageRounds[k]);
+    if (snap.usage) parts.push(snap.usage);
+    if (parts.length) {
+      msg.usage = parts.reduce((a, b) => ({
+        prompt_tokens: (a.prompt_tokens || 0) + (b.prompt_tokens || 0),
+        completion_tokens: (a.completion_tokens || 0) + (b.completion_tokens || 0),
+        total_tokens: (a.total_tokens || 0) + (b.total_tokens || 0),
+        cache_prompt_tokens: (a.cache_prompt_tokens || 0) + (b.cache_prompt_tokens || 0),
+      }), { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_prompt_tokens: 0 });
+    }
+  }
+  // 模型章：服务器盖的 > 发起时锁定的（标 inferred）> 空（synthetic 不猜）
+  if (!snap.synthetic) {
+    if (snap.model) { msg.model = snap.model; msg.modelInferred = false; }
+    else if (snap.reqModel) { msg.model = snap.reqModel; msg.modelInferred = true; }
+    msg.providerId = snap.providerId || msg.providerId || '';
+  }
+  if (snap.errorMessage) msg.error = snap.errorMessage;
+  else { msg.stopped = true; msg.stoppedRecover = true; } // 有内容的中断：文案「已保留到断点」
+  sess.updatedAt = Date.now();
+  return { changed: true, recovered: !!(answer || think) };
+}
+
 function stopChat(requestId) {
   streamLog.log('STOP', 'rid=' + requestId + ' hasCtrl=' + controllers.has(requestId) + ' hasPause=' + toolContexts.has(requestId));
   const c = controllers.get(requestId);
   if (c) c.abort();
   toolContexts.delete(requestId); // 工具暂停点上也要清理，防止残留续跑
   cancelled.add(requestId); // 拦住执行在途工具的续跑请求；startChat 入口见标记即返回
+  liveStreams.delete(requestId); // 用户主动停：渲染层 stopSend 自己本地收尾（不等 done），快照使命完成
 }
 
 function abortAll() {
@@ -851,6 +990,23 @@ function abortAll() {
   controllers.clear();
   toolContexts.clear();
   cancelled.clear();
+  liveStreams.clear(); // 进程要退了：快照是内存物，随进程走（盘上对账由退出路径的 store.flush 兜）
+}
+
+/* 对账快照的对外只读面（ipc.js 消费）：
+   · snapshotOf(requestId)：单条（chat:snapshot-done 摘除前核对身份用）；
+   · snapshots()：全量浅拷贝数组（boot 对账遍历用；快照对象本身不外泄——调用方拿到的是副本，
+     改不坏在途流的账）；
+   · dropSnapshot(requestId)：渲染层 finalize 后认领摘除（活流收尾的唯一正路）。 */
+function snapshotOf(requestId) {
+  const s = liveStreams.get(requestId);
+  return s ? { requestId, ...s } : null;
+}
+function snapshots() {
+  return [...liveStreams.entries()].map(([requestId, s]) => ({ requestId, ...s }));
+}
+function dropSnapshot(requestId) {
+  return liveStreams.delete(requestId);
 }
 
 // 热加载 gate（ipc.js 的 loadHot 用）：没有任何在途请求时，换掉本模块实例才是安全的。
@@ -969,4 +1125,5 @@ function summarizeTitle(win, params, answer) {
 }
 
 module.exports = { startChat, resumeChat, stopChat, abortAll, isIdle, paramsOf, fetchModels, summarizeTitle, maybeGenerateTitle, roundLimit, toWireMessages, hydrateMessages, titleExcerpt, trimDebugContent, trimDebugMessage, clipDebugText, clipDebugBody, debugLimitOf, writeDebugResponse, debugFileName, normalizeUsage,
-  countImageParts, idleWindowMs, IDLE_FIRST_MS, IDLE_MID_MS, DEBUG_TEXT_MAX, DEBUG_RESPONSE_MAX, DEBUG_URL_MAX, MAX_TOOL_ROUNDS, MAX_ROUNDS_CEILING };
+  countImageParts, idleWindowMs, IDLE_FIRST_MS, IDLE_MID_MS, DEBUG_TEXT_MAX, DEBUG_RESPONSE_MAX, DEBUG_URL_MAX, MAX_TOOL_ROUNDS, MAX_ROUNDS_CEILING,
+  snapshotOf, snapshots, dropSnapshot, reconcileSnapshot }; // 崩溃对账快照只读面 + 写回纯函数（2026-12「刷新丢流」最小档，ipc.js 消费）
