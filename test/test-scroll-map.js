@@ -681,5 +681,69 @@ console.log('\n[11] captureAnchor / restoreAnchor');
   check('null 快照 restore → false 不抛', SM.restoreAnchor(null) === false);
 }
 
+/* ---------------- [12] 阅读位补偿（2026-12 滚轮跳修） ---------------- */
+console.log('\n[12] maintainReadAnchor');
+{
+  const dom = makeDom(); const clock = makeRaf(); const st = { sess: null, stream: null };
+  wire(dom, clock, st);
+  const m = dom.messages;
+  m.scrollHeight = 3000; m.clientHeight = 400;
+  // 造三条 wrap：m1 在视口上方、m2 跨顶线、m3 在下方
+  const wraps = [];
+  for (let i = 0; i < 3; i++) {
+    const w = el('div'); w.className = 'msg-wrap'; w.dataset.mid = 'w' + i;
+    w.isConnected = true;
+    m.appendChild(w); wraps.push(w);
+  }
+  // 位置模型：w0 顶 = -500 - scrollTop + 1000；w1 顶 = 1000 - scrollTop；w2 顶 = 1600 - scrollTop
+  // scrollTop=1050 时：w0 顶=-550 底=-150（全上方）、w1 顶=-50 底=550（跨线）、w2 顶=550（下方）
+  let layoutShift = 0; // 模拟「视口上方高度突变」：所有 rect 整体平移
+  wraps[0].getBoundingClientRect = () => ({ top: 500 - m.scrollTop + layoutShift, bottom: 900 - m.scrollTop + layoutShift });
+  wraps[1].getBoundingClientRect = () => ({ top: 1000 - m.scrollTop + layoutShift, bottom: 1600 - m.scrollTop + layoutShift });
+  wraps[2].getBoundingClientRect = () => ({ top: 1600 - m.scrollTop + layoutShift, bottom: 2200 - m.scrollTop + layoutShift });
+  m.getBoundingClientRect = () => ({ top: 0 });
+  m.scrollTop = 1050;
+
+  st.stream = { follow: true };
+  SM.maintainReadAnchor();
+  check('follow=true 不动手（跟随期间写 scrollTop 的是 followBottom）', m.scrollTop === 1050);
+
+  st.stream = { follow: false };
+  SM.maintainReadAnchor(); // 首帧立锚（w1 跨线，基线 -50）
+  check('首帧只立锚不补偿', m.scrollTop === 1050);
+
+  layoutShift = 120; // 视口上方 cv 估值→真值：内容整体下移 120（用户看到「一跳」）
+  SM.maintainReadAnchor();
+  check('上方高度突变 120px → 补回阅读位（1050→1170）', m.scrollTop === 1170, m.scrollTop);
+  SM.maintainReadAnchor();
+  check('补偿后稳态不再动', m.scrollTop === 1170);
+
+  layoutShift = 121; // 1px 亚像素漂移
+  SM.maintainReadAnchor();
+  check('<2px 漂移不追（追了就是发颤）', m.scrollTop === 1170);
+
+  // 用户自己滚了：invalidate 后重立基线，不许把用户滚动当漂移补回去
+  m.scrollTop = 900;
+  SM.invalidateReadAnchor();
+  SM.maintainReadAnchor(); // 重选锚重立基线
+  SM.maintainReadAnchor();
+  check('用户滚动后重立基线，不拽回（900 不动）', m.scrollTop === 900, m.scrollTop);
+
+  // 缓动动画进行中不动手
+  layoutShift = 300;
+  st.stream = { follow: false };
+  SM.smoothScrollTo(2000, 320);
+  const before = m.scrollTop;
+  SM.maintainReadAnchor();
+  check('缓动进行中不抢 scrollTop', m.scrollTop === before);
+  SM.cancelScrollAnim();
+
+  // 无流不动手
+  st.stream = null;
+  m.scrollTop = 500;
+  SM.maintainReadAnchor();
+  check('无流不动手', m.scrollTop === 500);
+}
+
 console.log('\nSCROLL-MAP-TEST pass=' + pass + ' fail=' + fail);
 process.exitCode = fail ? 1 : 0;

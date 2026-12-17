@@ -352,6 +352,14 @@ body.rail-only #session-panel {
    2026-12：轮次折叠功能整体退役（「收起对话」钮连功能一起删，逐轮目录行 .round-line 一并移除）——
    历史默认全展开，问题目录（Ctrl+F）仍负责「忘了问过什么」那件事。 */
 .round { position: relative; }
+/* 滚动锚（2026-12 滚轮跳修，与 #messages overflow-anchor:auto 配套）：候选排除**用户消息**
+   （短、高度恒定，钉它没收益），回答 wrap 保持默认 auto 可当锚 —— 浏览器锚定只补「视口上方
+   高度变化」，流式跟随只往视口下方加内容 ⇒ 跟随期间锚定零调整，不与 followBottom 拉扯
+   （旧「整页抖」的根是锚定与每帧写 scrollTop 两路互拽，none 一刀切关掉后 cv 高度突变又没人补
+   = 滚轮跳）。阅读时上方 cv 估值→真值 / 收尾换节点 / 避让 padding 的高度突变由锚定自动补；
+   阅读态还有 maintainReadAnchor 第二道保险（scroll-map.js）。别改回 #messages none —— 改回去
+   就是滚轮跳回归；也别给全部 wrap 写 none —— 那等于没有锚候选，锚定整体失效。 */
+#messages .msg-user { overflow-anchor: none; }
 
 /* ---------- 长会话容器化（2026-12-07 掉帧第二线，用户「软件用着掉帧」）----------
    批次 33 把「建」省掉后剩下的下界是**一次整页布局**（perf-probe：240 轮只搬不建 176.8ms）。
@@ -616,15 +624,18 @@ body.no-msgs #nav-bar { display: none; }
 @keyframes runPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: 0.7; } }
 
 /* 底部避让由 JS 按输入框实际高度动态设置（输入框高 + 24）
-   overflow-anchor: none —— 关掉浏览器滚动锚定，滚动完全由我们管理，
-   否则锚定与流式自动滚底互相拉扯，整页内容抖动
+   overflow-anchor: auto —— 浏览器滚动锚定**开着**（2026-12 滚轮跳修，用户「滑动滚轮有时会
+   一跳一下」）：cv 估值→真值替换 / 收尾换节点 / 避让 padding 对账都会改**视口上方**的高度，
+   锚定自动补 scrollTop 让正在读的内容原地不动。旧值 none 的理由是「锚定与流式自动滚底互相
+   拉扯整页抖」——锚定只补视口**上方**的高度变化，跟随只往下方加内容 ⇒ 跟随期间锚定零调整，
+   拉扯不存在；阅读态另有 maintainReadAnchor 第二道保险（scroll-map.js）。改回 none = 滚轮跳回归。
    scrollbar-gutter: stable —— 滚动条槽位常驻，出现/消失不吃宽度，内容不横跳
    overflow-x: hidden —— 页边时间戳不产生横向滚动条 */
 #messages {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  overflow-anchor: none;
+  overflow-anchor: auto;
   scrollbar-gutter: stable;
   /* 左 padding 也补一个槽（2026-12 居中修）：右侧被滚动条槽吃掉 --msg-gutter，
      左侧镜像让出同量 ⇒ 880 栏对**窗口**真居中（此前整列偏左槽宽一半 = 7px，

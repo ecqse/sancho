@@ -1642,6 +1642,7 @@ Object.assign(globalThis, {
   maybeScroll: ScrollMap.maybeScroll,
   resumeFollow: ScrollMap.resumeFollow,
   maintainAnchor: ScrollMap.maintainAnchor,
+  maintainReadAnchor: ScrollMap.maintainReadAnchor,
   reserveAnchorRoom: ScrollMap.reserveAnchorRoom,
   maintainSpacer: ScrollMap.maintainSpacer,
   reclaimSpacer: ScrollMap.reclaimSpacer,
@@ -3503,7 +3504,7 @@ function advanceStream(st, ts, isActive) {
     if (isActive) {
       updateStreamingNode(st);
       maintainStickyQuestion(); // 提问吸顶条：即将滚出上缘时收成一行（五修「长答案别丢提问」）
-      maybeScroll(false); // 流式跟随：指数趋近底部，不走缓动动画
+      maybeScroll(false); // 流式跟随：指数趋近底部，不走缓动动画；阅读态（follow=false）走 maintainReadAnchor 补阅读位
       /* 渲染侧饥饿（2026-09-24）：**有积压、但已经 ≥2s 一个字都没吐出去** —— 这就是「数据在到、
          画面没跟上」的形状（rAF 被限流/停帧；光标是 CSS 动画，照旧在闪，所以它最容易被误读成
          「服务商卡了」）。旧实现这里什么都不挂：hasPending 为真就永远进不了下面的静默分支，
@@ -4529,21 +4530,34 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
   })();
   // 用户主动滚轮/触摸 = 打断缓动动画；向上滚 = 交出跟随权；向下滚且已贴底 = 重夺（真手势才配重夺）
   // 交权统一走 yieldFollow：follow=false 即「不拽」（五修后无锚定维持，清 questionMid 让吸顶条退位）
-  const yieldFollow = () => { const st = state.streaming; if (st) { st.follow = false; st.questionMid = ''; } };
+  const yieldFollow = () => {
+    const st = state.streaming;
+    if (st) {
+      st.follow = false; st.questionMid = '';
+      // 滚轮跳修（2026-12）：交权**之前**先停掉在跑的缓动 —— resumeFollow 的 reanchor 缓动
+      // 不认 follow（每帧重取 scrollHeight 往底拽），用户滚轮向上时若它还在跑，wheel 交权后
+      // 下一帧照样把人拽回底部 = 「一跳一下」的另一半根因（另一半是 cv 高度突变，走锚定）。
+      cancelScrollAnim();
+    }
+  };
   $('#messages').addEventListener('wheel', (e) => {
     cancelScrollAnim();
     if (!state.streaming) return;
     if (e.deltaY < 0) yieldFollow();
     else if (e.deltaY > 0 && isPinned()) state.streaming.follow = true;
+    // 用户自己滚了 = 锚的视口位置变了，不是内容漂了：作废阅读锚，下一帧按新位置重立基线
+    ScrollMap.invalidateReadAnchor();
   }, { passive: true });
   $('#messages').addEventListener('touchstart', () => {
     cancelScrollAnim();
     yieldFollow();
+    ScrollMap.invalidateReadAnchor();
   }, { passive: true });
   // 拖滚动条/点滚动槽 = 阅读手势：先交出（scroll 事件不再重夺，拖回底部想恢复跟随走 wheel 向下或「回到底部」）
   $('#messages').addEventListener('pointerdown', () => {
     cancelScrollAnim();
     yieldFollow();
+    ScrollMap.invalidateReadAnchor();
   });
   /* 滚动条淡出（2026-12 细线式重设计的第②态）：滚轮/触摸阅读时 body.is-scrolling → thumb 更淡。
      只认 wheel/touchmove 这两个**用户手势**，不挂 scroll 事件 —— 流式自动滚底每帧都派发 scroll，
@@ -4566,7 +4580,7 @@ $('#new-ephemeral').addEventListener('click', () => newChat(true));
     if (!state.streaming) return;
     const inMsgs = $('#messages').contains(document.activeElement) || document.activeElement === document.body;
     if (!inMsgs) return;
-    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') yieldFollow();
+    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') { yieldFollow(); ScrollMap.invalidateReadAnchor(); }
   });
   $('#scroll-bottom').addEventListener('click', () => resumeFollow()); // 主动回底 = 显式恢复跟随权（maybeScroll(true) 现在尊重阅读意图，见 scroll-map.js）
 

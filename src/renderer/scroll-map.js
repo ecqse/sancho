@@ -218,6 +218,52 @@
     noteProgScroll(el.scrollTop);
   }
 
+  /* 阅读位补偿（2026-12 滚轮跳修，用户「滑动滚轮有时会一跳一下」）：
+     视口**上方**的高度变了（cv 估值→真值替换、收尾换节点、避让 padding 对账、思考块折叠），
+     scrollTop 数值没变但屏上内容整体平移 = 用户看到的「一跳」。浏览器自带滚动锚定
+     （overflow-anchor:auto，styles.css）兜大部分；这里是**阅读态**的第二道保险：
+     流式期间用户已交出跟随权（follow=false）时，每帧量「锚条顶边相对视口」的漂移，
+     ≥2px 就补回 scrollTop —— 正在读的那几行钉死不动。
+     纪律：
+     · 只在 follow===false 且非缓动动画中动手（跟随/动画期间写 scrollTop 的是别人，别抢）；
+     · 锚 = 跨视口顶线的那条 .msg-wrap（与 captureAnchor 同一选法），量 rect 不量 scrollHeight
+       （cv 假总高下裸 scrollTop 不可信，节点锚天然免疫）；
+     · **用户滚动必须重立基线**：wheel/touch/键盘/拖条都会动 scrollTop，锚的视口位置跟着变 ——
+       那不是「内容漂了」而是「人自己滚了」，不重立基线就会把用户的滚动当漂移补回去（拽人）。
+       所以手势监听调 invalidateReadAnchor() 作废锚，下一帧按新位置重选重立；
+     · 补偿走 noteProgScroll 登记（scroll 监听不把它误判成用户滚动）；
+     · 每帧至多一次、只补 ≥2px（亚像素抖动不追，追了就是发颤）。 */
+  let readAnchorEl = null;
+  let readAnchorTop = 0;
+  function invalidateReadAnchor() { readAnchorEl = null; }
+  function maintainReadAnchor() {
+    const st = streaming();
+    const el = $('#messages');
+    if (!el || !st || st.follow !== false || scrollAnimId) { readAnchorEl = null; return; }
+    const boxTop = el.getBoundingClientRect().top;
+    if (!readAnchorEl || !readAnchorEl.isConnected) {
+      // 选锚：跨顶线的那条（顶 ≤0 且底 >0）；全在顶线上方取最后一条。与 captureAnchor 同口径。
+      const wraps = el.querySelectorAll('.msg-wrap');
+      let pick = null;
+      for (const w of wraps) {
+        const r = w.getBoundingClientRect();
+        if (r.top - boxTop > 0) break;
+        pick = w;
+        if (r.bottom - boxTop > 0) break;
+      }
+      readAnchorEl = pick;
+      readAnchorTop = pick ? pick.getBoundingClientRect().top - boxTop : 0;
+      return;
+    }
+    const now = readAnchorEl.getBoundingClientRect().top - boxTop;
+    const drift = now - readAnchorTop;
+    if (Math.abs(drift) >= 2) {
+      el.scrollTop = Math.max(0, el.scrollTop + drift);
+      noteProgScroll(el.scrollTop);
+    }
+    readAnchorTop = readAnchorEl.getBoundingClientRect().top - boxTop;
+  }
+
   // force = 离散跳转（发送/回到底部/结束流）：走缓动动画并重夺跟随权
   // 流式期间用粘性跟随（st.follow）：代码块/表格一次性增高几百 px 也不会掉队；
   // 只有用户主动上滚（滚轮/触摸/拖滚动条）才交出控制权
@@ -242,6 +288,8 @@
       smoothScrollTo(el.scrollHeight, 320, st ? () => el.scrollHeight : null);
     } else if (st && st.follow) {
       followBottom();
+    } else if (st && st.follow === false) {
+      maintainReadAnchor(); // 阅读态：视口上方高度突变时补回阅读位（滚轮跳修）
     }
     $('#scroll-bottom').hidden = isPinned();
   }
@@ -423,7 +471,7 @@
     configure,
     isAnimating, cancelScrollAnim, smoothScrollTo, smoothScrollToNode,
     captureAnchor, restoreAnchor,
-    isPinned, followBottom, maybeScroll, resumeFollow, maintainAnchor,
+    isPinned, followBottom, maybeScroll, resumeFollow, maintainAnchor, maintainReadAnchor, invalidateReadAnchor,
     reserveAnchorRoom, maintainSpacer, reclaimSpacer, noteProgScroll,
     ensureQuestionVisible, maintainStickyQuestion, removeSticky,
   };
