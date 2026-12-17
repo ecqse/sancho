@@ -2201,6 +2201,20 @@ body.is-ephemeral #composer-row, body.is-ephemeral #composer-line { border-botto
 .btn-primary { background: var(--accent); color: #fff; border: none; border-radius: var(--radius-2); padding: 7px 16px; font-size: 13px; cursor: pointer; }
 .btn-primary:hover { background: var(--accent-hi); }
 
+/* 官方账户余额（2026-12 计量面板重做）：官网真数摆最前，行形状与 Top 会话同款 */
+.usage-balance-section h3 { display: flex; align-items: center; gap: 10px; }
+.balance-refresh { margin-left: auto; border: 1px solid var(--hairline); background: transparent; color: var(--ink); border-radius: var(--radius-2); padding: 3px 10px; font-size: 12px; cursor: pointer; font-weight: 400; }
+.balance-refresh:hover { border-color: var(--dim); }
+.balance-refresh:disabled { color: var(--dim); cursor: default; }
+.usage-balance { display: flex; flex-direction: column; }
+.balance-row { display: flex; align-items: baseline; gap: 10px; padding: 6px 2px; border-bottom: 1px solid var(--hairline); font-size: 13px; }
+.balance-row:last-child { border-bottom: none; }
+.balance-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.balance-val { flex: none; font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15px; }
+.balance-cash { font-weight: 400; font-size: 12px; color: var(--dim); }
+.balance-when { flex: none; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.balance-err { color: var(--danger); font-weight: 400; font-size: 12.5px; }
+
 /* 调试面板 */
 .debug-header {
   font-size: 12px;

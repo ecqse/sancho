@@ -520,6 +520,57 @@ injectCase('rename', 'injrename');
     check('[15] 官方查无此 ID 的模型不编价（qwen4-plus/qwen4-flash 不在内置表）',
       !Object.prototype.hasOwnProperty.call(p, 'qwen4-plus') && !Object.prototype.hasOwnProperty.call(p, 'qwen4-flash'), Object.keys(p).filter((k) => k.startsWith('qwen4')));
   }
+
+  /* 用量聚合缓存（2026-12 计量面板重做「卡」那半截）：第二次开看板不重聚合；
+     会话写入口（setSessions/upsertSession/removeSession）作废缓存；pricing 现取不缓存。 */
+  {
+    store.setSettings({ pricing: { 'm-cache': { input: 1, output: 2, currency: 'CNY' } }, model: 'm-cache', activeProviderId: '' });
+    store.setSessions([{ id: 's-cache', title: '缓存', createdAt: 1, updatedAt: 1, messages: [msg('c1', 'm-cache', '')] }]);
+    const a = store.getUsageStats();
+    const b = store.getUsageStats();
+    check('[15] 缓存命中：两次聚合结果逐字段相等（总额/分桶）',
+      a.totalInput === b.totalInput && a.totalCost === b.totalCost && a.byModel['m-cache'].input === b.byModel['m-cache'].input, { a: a.totalInput, b: b.totalInput });
+    check('[15] 缓存命中：返回的是新对象（渲染层改不到缓存本体）', a !== b && a.byDay !== b.byDay);
+    // pricing 现取：改价后即使会话没动，费用也要按新价（缓存里不存 pricing）
+    store.setSettings({ pricing: { 'm-cache': { input: 10, output: 20, currency: 'CNY' } } });
+    const c = store.getUsageStats();
+    check('[15] pricing 现取：改价后费用立即按新价（10+20=30，不被旧缓存锁住）', Math.abs(c.totalCost - 30) < 1e-9, c.totalCost);
+    // upsertSession 作废：改一条会话内容后总额必须变
+    store.upsertSession('s-cache', { id: 's-cache', title: '缓存', createdAt: 1, updatedAt: 2, messages: [msg('c1', 'm-cache', ''), msg('c2', 'm-cache', '')] });
+    const d = store.getUsageStats();
+    check('[15] upsertSession 作废缓存：加一条消息后总额翻倍（1M→2M 入）', d.totalInput === 2000000, d.totalInput);
+    // removeSession 作废
+    store.removeSession('s-cache');
+    const e = store.getUsageStats();
+    check('[15] removeSession 作废缓存：删会话后总额归零', e.totalInput === 0 && e.totalCost === 0, e.totalInput);
+    // setSessions 作废（整库替换）
+    store.setSessions([{ id: 's-cache2', title: '新', createdAt: 1, updatedAt: 1, messages: [msg('c3', 'm-cache', '')] }]);
+    const f = store.getUsageStats();
+    check('[15] setSessions 作废缓存：整库替换后按新库聚合', f.totalInput === 1000000 && f.bySession['s-cache2'], f.totalInput);
+  }
+
+  /* 官方余额快照（2026-12 计量面板重做「把官网数据统计下来」）：setBalanceSnapshot 落 settings.usageBalance，
+     getUsageStats 带出；只存余额数字/时间戳，不存密钥；失败也记（error+at）。 */
+  {
+    store.setBalanceSnapshot('ali', { ok: true, available: '12.34', currency: 'CNY', cash: '10.00' });
+    const s = store.getUsageStats();
+    check('[15] 余额快照：成功落盘 + getUsageStats 带出（available/cash/currency）',
+      s.usageBalance.ali && s.usageBalance.ali.ok === true && s.usageBalance.ali.available === '12.34' && s.usageBalance.ali.cash === '10.00' && s.usageBalance.ali.currency === 'CNY', s.usageBalance.ali);
+    check('[15] 余额快照：带时间戳 at（看板显示「何时查的」）', typeof s.usageBalance.ali.at === 'number' && s.usageBalance.ali.at > 0, s.usageBalance.ali.at);
+    store.setBalanceSnapshot('ds', { ok: false, error: 'API Key 无效' });
+    const s2 = store.getUsageStats();
+    check('[15] 余额快照：失败也记（ok:false + error，看板明说上次查询失败）',
+      s2.usageBalance.ds && s2.usageBalance.ds.ok === false && /API Key 无效/.test(s2.usageBalance.ds.error), s2.usageBalance.ds);
+    check('[15] 余额快照：多 provider 共存（ali 成功 + ds 失败互不覆盖）',
+      s2.usageBalance.ali.ok === true && s2.usageBalance.ds.ok === false, Object.keys(s2.usageBalance));
+    check('[15] 余额快照：不存密钥（快照对象里没有 apiKey/akSecret 字段）',
+      !('apiKey' in s2.usageBalance.ali) && !('akSecret' in s2.usageBalance.ali), Object.keys(s2.usageBalance.ali));
+    store.setBalanceSnapshot('', { ok: true, available: '1' });
+    store.setBalanceSnapshot('x', null);
+    const s3 = store.getUsageStats();
+    check('[15] 余额快照：空 pid / 非对象 snap 一律忽略（不造脏键）',
+      !('' in s3.usageBalance) && !('x' in s3.usageBalance), Object.keys(s3.usageBalance));
+  }
 }
 
 /* ---------------- [16] 密钥明文保存闸门（隐私批次 4） ----------------

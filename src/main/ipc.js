@@ -824,13 +824,21 @@ function register(getWin) {
     const provider = o.providerId ? getProvider(o.providerId) : getProvider();
     const baseUrl = o.baseUrl || (provider && provider.baseUrl) || s.baseUrl;
     const apiKey = o.apiKey || (provider && provider.apiKey) || s.apiKey;
+    /* 官方余额快照（2026-12 计量面板重做）：查完顺手落一份快照（store.setBalanceSnapshot），
+       看板开屏秒显上次查到的官方数，不用每次等网络。设置页的手动查询也走这条 —— 同一份快照。
+       快照只存余额数字/时间戳，不存密钥；失败也记（error + at），看板能明说「上次查询失败」。 */
+    const pid = (provider && provider.id) || '(settings)';
+    let r;
     if (/deepseek/i.test(baseUrl || '')) {
-      return balance.queryDeepSeek(baseUrl, apiKey, { providerId: (provider && provider.id) || '(settings)' });
+      r = await balance.queryDeepSeek(baseUrl, apiKey, { providerId: pid });
+    } else {
+      const akId = o.akId != null ? o.akId : s.aliyunAkId;
+      const akSecret = o.akSecret || s.aliyunAkSecret; // 空串 = 渲染层没持有明文（隐私批次 8）→ 回落已存的那把
+      // 同上：认不出 provider 就写 '(settings)'，绝不空着（空着与「忘了注入」不可区分）
+      r = await balance.queryBalance(akId, akSecret, { providerId: pid });
     }
-    const akId = o.akId != null ? o.akId : s.aliyunAkId;
-    const akSecret = o.akSecret || s.aliyunAkSecret; // 空串 = 渲染层没持有明文（隐私批次 8）→ 回落已存的那把
-    // 同上：认不出 provider 就写 '(settings)'，绝不空着（空着与「忘了注入」不可区分）
-    return balance.queryBalance(akId, akSecret, { providerId: (provider && provider.id) || '(settings)' });
+    try { store.setBalanceSnapshot(pid, r); } catch { /* 快照写失败不影响查询结果本身 */ }
+    return r;
   });
 
   /* 选择图片（批次 22 改）：逐张处理 —— **一张不合格不牵连整批**。

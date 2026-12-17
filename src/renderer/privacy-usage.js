@@ -641,10 +641,68 @@
         : '<div class="usage-empty">还没有用量记录</div>';
     }
 
-    renderPricingEditor(stats.pricing);
+    renderPricingEditor(stats.pricing, stats.byModel);
     const st = $('#pricing-status');
     if (st) st.textContent = '';
+    renderUsageBalance(stats.usageBalance);
     $('#usage-dialog').showModal();
+  }
+
+  /* ---------------- 官方账户余额（2026-12 计量面板重做） ----------------
+     用户「能不能把 deepseek 或者千问等官网的数据统计下来」：看板顶部摆官网真数。
+     · 快照秒显（stats.usageBalance，主进程 setBalanceSnapshot 落盘），开看板不等网络；
+     · 「刷新」向官网查一次（api.fetchBalance，走 balance:fetch 同一条出网路 + 台账），
+       查完主进程已落快照，这里只重画；失败要说话，不清已有快照。
+     · 只读余额数字，不碰密钥；每个 provider 一行（DeepSeek 用 API Key、阿里云用 AccessKey，
+       主进程按 baseUrl 自动分流，渲染层不重判）。 */
+  function balanceProviderName(pid) {
+    const p = ((state && state.settings && state.settings.providers) || []).find((x) => x && x.id === pid);
+    if (p && p.name) return p.name;
+    if (pid === '(settings)') return '当前接口';
+    return pid;
+  }
+  function renderUsageBalance(snaps) {
+    const box = $('#usage-balance');
+    if (!box) return;
+    const entries = Object.entries(snaps || {});
+    if (!entries.length) {
+      box.innerHTML = '<div class="usage-empty">还没有官方余额记录 —— 点「刷新」向官网查一次（DeepSeek 用 API Key，阿里云用 AccessKey）</div>';
+      return;
+    }
+    box.innerHTML = entries.map(([pid, s]) => {
+      const name = escapeHtml(balanceProviderName(pid));
+      if (!s || s.ok !== true) {
+        const err = escapeHtml((s && s.error) || '查询失败');
+        const when = s && s.at ? '（' + fmtWhen(s.at) + '）' : '';
+        return `<div class="balance-row"><span class="balance-name">${name}</span><span class="balance-val balance-err">查询失败：${err}${when}</span></div>`;
+      }
+      const cur = s.currency === 'CNY' ? '¥' : (s.currency || '') + ' ';
+      const cash = s.cash ? ` <span class="balance-cash">现金 ${cur}${escapeHtml(s.cash)}</span>` : '';
+      const when = s.at ? `<span class="balance-when">${fmtWhen(s.at)}</span>` : '';
+      return `<div class="balance-row"><span class="balance-name">${name}</span><span class="balance-val">${cur}${escapeHtml(s.available)}${cash}</span>${when}</div>`;
+    }).join('');
+  }
+  async function refreshUsageBalance() {
+    const btn = $('#usage-balance-refresh');
+    const box = $('#usage-balance');
+    if (btn && btn.disabled) return;
+    if (btn) { btn.disabled = true; btn.textContent = '查询中…'; }
+    // 逐个 provider 查（主进程按 baseUrl 分流 DeepSeek/阿里云）；没有 provider 时查当前接口
+    const providers = (state && state.settings && state.settings.providers) || [];
+    const pids = providers.length ? providers.map((p) => p.id) : [''];
+    let anyOk = false;
+    for (const pid of pids) {
+      let r;
+      try { r = await api.fetchBalance({ providerId: pid }); }
+      catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+      if (r && r.ok) anyOk = true;
+    }
+    if (btn) { btn.disabled = false; btn.textContent = '刷新'; }
+    // 重读统计拿最新快照（主进程 balance:fetch 已落盘）；读不回就保留原样
+    let stats;
+    try { stats = await api.getUsageStats(); } catch { stats = null; }
+    if (stats && stats.usageBalance) renderUsageBalance(stats.usageBalance);
+    else if (box && !anyOk) box.innerHTML = '<div class="usage-empty balance-err">余额查询失败，请检查接口的 API Key / AccessKey 是否已填</div>';
   }
 
   function formatTokens(n) {
@@ -674,10 +732,32 @@
     return row;
   }
 
-  function renderPricingEditor(pricing) {
+  /* 价目编辑器排序（2026-12 计量面板重做，用户「不要列那么多我根本不用的模型价格」）：
+     用过的模型排最前（按 tokens 降序），没用过的沉底但**不删**（那是账本，删键=毁账）。
+     byModel 的键是 pk（providerId::model）或裸键 —— 价目表键可能是任一种，
+     所以「用过」判定要双向匹配：价目键 k 命中 byModel[k]，或某个 byModel 键以 ::k 结尾。
+     不传 byModel（老调用方/单测）时保持原插入序，行为逐字不变。 */
+  function pricingUsageRank(pricing, byModel) {
+    const keys = Object.keys(pricing || {});
+    if (!byModel || typeof byModel !== 'object') return keys;
+    const usedTokens = (k) => {
+      let sum = 0;
+      for (const [mk, mv] of Object.entries(byModel)) {
+        if (mk === k || mk.endsWith('::' + k)) sum += (mv.input || 0) + (mv.output || 0);
+      }
+      return sum;
+    };
+    return keys
+      .map((k, i) => ({ k, i, used: usedTokens(k) }))
+      .sort((a, b) => (b.used - a.used) || (a.i - b.i)) // 用过的按量降序；同量/都没用过保持原序（稳定）
+      .map((x) => x.k);
+  }
+
+  function renderPricingEditor(pricing, byModel) {
     const editor = $('#pricing-editor');
     editor.innerHTML = '';
-    for (const [model, p] of Object.entries(pricing)) {
+    for (const model of pricingUsageRank(pricing, byModel)) {
+      const p = pricing[model];
       editor.appendChild(pricingRow(model, p.input, p.output, p.note || ''));
     }
     const add = doc.createElement('div');
@@ -767,6 +847,9 @@
       if (el && el.addEventListener) el.addEventListener('click', armGuard(id, GUARDED[id]));
     }
     bindEgressViewer(); // 台账查看器：只读动作，不走两段式确认（护栏只包破坏性按钮）
+    // 官方余额刷新（2026-12 计量面板重做）：只读查询，不走两段式确认
+    const balBtn = $ ? $('#usage-balance-refresh') : null;
+    if (balBtn && balBtn.addEventListener) balBtn.addEventListener('click', refreshUsageBalance);
   }
 
   return {
@@ -778,6 +861,7 @@
     clearDebugLogs, clearToolOutputs, gcOrphanBlobs, clearDataBackups, clearRunLogs, clearSavedKeys,
     clearEverythingAndQuit, clearAllSessions,
     openUsageDialog, formatTokens, bindPricingRow, pricingRow, renderPricingEditor, savePricing, syncOfficialPricing,
+    renderUsageBalance, refreshUsageBalance, pricingUsageRank,
     bindEgressViewer, refreshEgress, loadEgressVolume, renderEgressRows, renderEgressVolumes, egressRowEl, setEgressStatus,
   };
 });

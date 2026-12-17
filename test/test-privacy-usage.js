@@ -199,6 +199,7 @@ function makeDom() {
   const reg = (id, tag) => { const n = makeNode(tag || 'div'); n.id = id; byId.set(id, n); root.appendChild(n); return n; };
   const IDS = ['data-status', 'data-summary', 'data-describe', 'session-enc-note', 'set-encrypt-sessions',
     'usage-dialog', 'usage-total-input', 'usage-total-output', 'usage-total-cost', 'usage-total-cost-label', 'usage-chart', 'usage-top', 'usage-models',
+    'usage-balance', 'usage-balance-refresh',
     'pricing-editor', 'pricing-status',
     // 防误删（2026-12）：八个破坏性按钮都要在替身里存在，bindDataActions 才包得上
     'data-clear-debug', 'data-clear-tool-outputs', 'data-gc-blobs', 'data-clear-backups',
@@ -644,6 +645,73 @@ console.log('\n[3] 总览与说明');
     dom.byId.get('pricing-status').textContent = '别的消息';
     timers.find((t) => t[1] === 1600)[0]();
     check('文案被覆盖 → 自灭不碰', dom.byId.get('pricing-status').textContent === '别的消息');
+  }
+
+  /* ---------------- [7b] 官方余额卡 + 价目排序（2026-12 计量面板重做） ----------------
+     钉：① 快照秒显（成功/失败/空态三态）；② 刷新逐 provider 查 + 重读快照重画；
+     ③ 价目编辑器用过的排前、没用过的沉底但不删；④ 不传 byModel 保持原序（老调用方不变）。 */
+  console.log('\n[7b] 官方余额卡 + 价目排序');
+  {
+    const dom = makeDom(); const st = baseState();
+    st.settings.providers = [{ id: 'ali', name: '阿里云百炼' }, { id: 'ds', name: 'DeepSeek' }];
+    wire(dom, st, {});
+    // 成功 + 失败混合快照
+    PU.renderUsageBalance({
+      ali: { ok: true, available: '12.34', currency: 'CNY', cash: '10.00', at: 1700000000000 },
+      ds: { ok: false, error: 'API Key 无效', at: 1700000000000 },
+    });
+    const html = dom.byId.get('usage-balance').innerHTML;
+    check('余额卡：成功行显示 provider 名 + ¥金额 + 现金', /阿里云百炼/.test(html) && /¥12\.34/.test(html) && /现金 ¥10\.00/.test(html), html);
+    check('余额卡：失败行明说原因（不冒充有余额）', /DeepSeek/.test(html) && /查询失败：API Key 无效/.test(html), html);
+    check('余额卡：带查询时间（fmtWhen）', /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(html), html);
+    // 空态
+    PU.renderUsageBalance({});
+    check('余额卡：空态指路「点刷新」（不空白）', /还没有官方余额记录/.test(dom.byId.get('usage-balance').innerHTML) && /刷新/.test(dom.byId.get('usage-balance').innerHTML));
+    PU.renderUsageBalance(null);
+    check('余额卡：null 快照也走空态（不炸）', /还没有官方余额记录/.test(dom.byId.get('usage-balance').innerHTML));
+  }
+  {
+    // 刷新：逐 provider 调 fetchBalance，查完重读 getUsageStats 拿新快照重画
+    const dom = makeDom(); const st = baseState();
+    st.settings.providers = [{ id: 'ali', name: '阿里云百炼' }, { id: 'ds', name: 'DeepSeek' }];
+    const fetched = [];
+    let snap = { ali: { ok: true, available: '1.00', currency: 'CNY', at: 1 } };
+    const { calls } = wire(dom, st, {
+      fetchBalance: (opts) => { fetched.push(opts.providerId); return Promise.resolve({ ok: true, available: '2.00' }); },
+      getUsageStats: () => Promise.resolve({ totalInput: 0, totalOutput: 0, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {}, usageBalance: snap }),
+    });
+    PU.bindDataActions();
+    dom.byId.get('usage-balance-refresh').fire('click');
+    await tick(); await tick();
+    check('刷新：每个 provider 各查一次（ali + ds）', fetched.length === 2 && fetched.includes('ali') && fetched.includes('ds'), fetched);
+    check('刷新：查完重读快照重画（余额卡有内容）', /阿里云百炼/.test(dom.byId.get('usage-balance').innerHTML), dom.byId.get('usage-balance').innerHTML);
+    check('刷新：按钮复原（可再点）', dom.byId.get('usage-balance-refresh').disabled === false && dom.byId.get('usage-balance-refresh').textContent === '刷新');
+  }
+  {
+    // 价目排序：用过的排前（按 tokens 降序），没用过的沉底但不删
+    const dom = makeDom(); const st = baseState();
+    wire(dom, st, {});
+    const pricing = {
+      'never-used': { input: 1, output: 1, note: '' },
+      'qwen-plus': { input: 2, output: 6, note: '' },
+      'deepseek-chat': { input: 1, output: 2, note: '' },
+    };
+    const byModel = {
+      'deepseek-chat': { input: 5000000, output: 1000000 },   // 6M → 第一
+      'ali::qwen-plus': { input: 1000000, output: 500000 },   // 1.5M（pk 键以 ::qwen-plus 结尾）→ 第二
+    };
+    PU.renderPricingEditor(pricing, byModel);
+    const rows = dom.byId.get('pricing-editor').querySelectorAll('.pricing-row[data-model]');
+    const order = rows.map((r) => r.dataset.model);
+    check('价目排序：用过的排前（deepseek-chat 6M 第一，qwen-plus 1.5M 第二）', order[0] === 'deepseek-chat' && order[1] === 'qwen-plus', order);
+    check('价目排序：没用过的沉底但不删（never-used 还在，第三）', order[2] === 'never-used' && rows.length === 3, order);
+    // 不传 byModel：保持原插入序（老调用方/单测行为不变）
+    PU.renderPricingEditor(pricing);
+    const order2 = dom.byId.get('pricing-editor').querySelectorAll('.pricing-row[data-model]').map((r) => r.dataset.model);
+    check('价目排序：不传 byModel 保持原序（never-used/qwen-plus/deepseek-chat）', order2[0] === 'never-used' && order2[1] === 'qwen-plus' && order2[2] === 'deepseek-chat', order2);
+    // pricingUsageRank 纯函数：pk 双向匹配
+    const rank = PU.pricingUsageRank({ 'qwen-plus': {}, 'x': {} }, { 'ali::qwen-plus': { input: 100, output: 0 } });
+    check('pricingUsageRank：pk 键（ali::qwen-plus）匹配裸键 qwen-plus → 排前', rank[0] === 'qwen-plus' && rank[1] === 'x', rank);
   }
 
   /* ---------------- [7] 防误删：两段式确认（2026-12「我怕手滑点错」） ----------------

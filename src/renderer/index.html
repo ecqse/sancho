@@ -136,6 +136,13 @@
         <div class="usage-stat"><div class="usage-value" id="usage-total-input">-</div><div class="usage-label">输入 tokens</div></div>
         <div class="usage-stat"><div class="usage-value" id="usage-total-output">-</div><div class="usage-label">输出 tokens</div></div>
       </div>
+      <!-- 官方账户余额（2026-12 计量面板重做）：官网真数摆最前，本地估算只是参考。
+           快照秒显 + 后台刷新；只读余额数字，不碰密钥。 -->
+      <div class="usage-section usage-balance-section">
+        <h3>官方账户余额 <span class="usage-hint">官网真数；下方费用是本地按价目表估的，仅供参考</span>
+          <button id="usage-balance-refresh" type="button" class="balance-refresh" title="向官网查一次最新余额">刷新</button></h3>
+        <div id="usage-balance" class="usage-balance"></div>
+      </div>
       <div class="usage-section">
         <h3>每日花费 · 最近 14 天</h3>
         <div id="usage-chart" class="usage-chart"></div>

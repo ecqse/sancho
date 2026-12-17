@@ -142,25 +142,18 @@ function encryptSessionsForDisk(sessions) {
   } catch (e) { return { ok: false, error: '会话加密失败：' + errText(e) }; }
 }
 
-// 价格单位：元 / 百万 tokens（输入/输出）；note = 优点注解，填了注解的模型进入精选模型列表
+// 价格单位：元 / 百万 tokens（输入/输出）；note = 优点注解，填了注解的模型进入精选模型列表。
+// 2026-12 瘦身（用户「不要列那么多我根本不用的模型价格，有什么意义」）：内置表只留
+// **千问 + DeepSeek 两家的常用档**（用户实际在用的两条线）。gpt/claude/gemini/glm/moonshot/kimi
+// 整批退役 —— 那些价是拍脑袋的人民币折算，用户根本不用，列在看板上只是噪音。
+// 老库快照里已存在的键**不主动删**（那是用户账本的一部分，删键=毁账）；只是不再内置补齐。
+// 千问新模型不往这张表里加 —— 走「同步官方价」（price-sync，只补缺键）；DeepSeek 官方价变动改这里。
 const DEFAULT_PRICING = {
   'qwen3.8-max': { input: 12, output: 36, currency: 'CNY', note: '综合推理最强，复杂任务与长链思考' },
   'qwen-plus': { input: 2, output: 6, currency: 'CNY', note: '均衡性价比，日常通用' },
   'qwen-flash': { input: 0, output: 0, currency: 'CNY', note: '响应极快近乎免费，简单问答' },
   'deepseek-chat': { input: 1, output: 2, currency: 'CNY', note: 'DeepSeek V3，代码与中文写作高性价比' },
   'deepseek-reasoner': { input: 2, output: 8, currency: 'CNY', note: 'DeepSeek R1，深度推理' },
-  'kimi-k2.7-code': { input: 4, output: 16, currency: 'CNY', note: '超长代码上下文，工程级改码' },
-  'gpt-4o': { input: 17.85, output: 71.4, currency: 'CNY', note: 'OpenAI 旗舰多模态' },
-  'gpt-4o-mini': { input: 1.07, output: 4.28, currency: 'CNY', note: 'OpenAI 轻量高性价比' },
-  'gpt-4.1-nano': { input: 0.71, output: 2.85, currency: 'CNY', note: 'OpenAI 最便宜，简单任务' },
-  'claude-sonnet-4-20250514': { input: 21, output: 105, currency: 'CNY', note: 'Anthropic 旗舰，代码与长文' },
-  'claude-haiku-4-5-20251001': { input: 7, output: 35, currency: 'CNY', note: 'Anthropic 快速轻量' },
-  'gemini-2.5-flash': { input: 1, output: 4, currency: 'CNY', note: 'Google 极速低价' },
-  'gemini-2.5-pro': { input: 9, output: 36, currency: 'CNY', note: 'Google 旗舰，超大上下文' },
-  'glm-4-plus': { input: 3.5, output: 10.5, currency: 'CNY', note: '智谱旗舰，中文理解强' },
-  'glm-4-flash': { input: 0, output: 0, currency: 'CNY', note: '智谱免费快速模型' },
-  'moonshot-v1-8k': { input: 1.7, output: 1.7, currency: 'CNY', note: '月之暗面，短文本通用' },
-  'moonshot-v1-32k': { input: 3.4, output: 3.4, currency: 'CNY', note: '月之暗面，中长文本' },
   'qwen3.8-max-prime': { input: 24, output: 72, currency: 'CNY', note: '' },
   'qwen3.7-max': { input: 12, output: 36, currency: 'CNY', note: '' },
   'qwen-turbo': { input: 0.3, output: 0.6, currency: 'CNY', note: '' },
@@ -350,6 +343,7 @@ function init(userDataDir) {
   lockedCipher = '';
   lastSaveError = '';
   settingsOnlySave = false; // 设置-only 标记同理：属于「刚才那份库」的待办，换库归零
+  invalidateUsageCache(); // 用量聚合同理：属于「刚才那份库」，换库归零
   dirtyRows.clear(); pendingFull = false; settingsDirty = false; // 退出增量账同理：属于「刚才那份库」
   lazyRows = false; // 阶段④：懒加载标记属于「这份库」，换库归零（loadFromDb 走懒路时再置真）
   dbPrimary = false; // 真源标记属于「这份库」，换库必须归零（否则上一份库的 dbPrimary 会带进新库）
@@ -624,6 +618,8 @@ function get() {
 
 function setSettings(patch) {
   const encFlip = dbPrimary && patch && typeof patch.encryptSessions === 'boolean' && patch.encryptSessions !== !!state.settings.encryptSessions; // ②b：db 真源下加密开关翻转 = 行格式变更，当场全量重写（不等防抖）
+  // 价目表变了 → 用量聚合作废（费用按价算，改价必须重算；其余设置改动不影响聚合维度）
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'pricing')) invalidateUsageCache();
   state.settings = { ...state.settings, ...patch };
   if (encFlip) { settingsOnlySave = false; saveNow(); return; } // ②b：加密开关翻转当场落盘
   settingsOnlySave = true; settingsDirty = true; // 只动了设置：防抖走 settings-only 快路径；退出增量账记一笔（flush 必须补 settings 行）
@@ -632,6 +628,7 @@ function setSettings(patch) {
 
 function setSessions(list) {
   state.sessions = Array.isArray(list) ? list : [];
+  invalidateUsageCache(); // 会话集合变了：用量聚合作废
   settingsOnlySave = false; // 会话变了：不许走 settings-only 快路径
   if (dbPrimary) {
     if (saveStructureIfUnchanged()) return; // 行集合没变（只改了内容/设置）：不整库重写，见函数头
@@ -712,6 +709,7 @@ function upsertSession(id, session) {
     state.sessions.push(session);
     if (!dbPrimary) pendingFull = true;
   }
+  invalidateUsageCache(); // 这条会话内容变了：用量聚合作废
   settingsOnlySave = false; // 会话变了：防抖窗口里的 settings-only 标记作废（否则快路径会漏写这条会话）
   if (dbPrimary) { const okRow = saveSessionRow(id, session); if (okRow) dirtyRows.delete(String(id)); else dirtyRows.add(String(id)); return true; } // ②a：只写这一行（6ms 级）；退出增量账：落盘失败的那行 flush 必须补
   scheduleSave();
@@ -730,6 +728,7 @@ function removeSession(id) {
   const i = state.sessions.findIndex((s) => s && s.id === id);
   if (i < 0) return false;
   state.sessions.splice(i, 1);
+  invalidateUsageCache(); // 会话删了：用量聚合作废
   settingsOnlySave = false;
   if (sessionsLocked) return true; // 锁定态：内存摘了（界面已经删了），磁盘一字不动（saveNow 同款纪律）
   if (dbPrimary) {
@@ -1401,6 +1400,45 @@ function getMigrationStatus() {
   return Object.assign({}, migration);
 }
 
+/* 官方余额快照（2026-12 计量面板重做，用户「能不能把 deepseek 或者千问等官网的数据统计下来」）：
+   看板顶部摆「官方账户余额」—— 那是官网的真数，本地估算只是参考。快照存 settings.usageBalance
+   （按 providerId 键），开看板先读快照秒显，后台刷新再更新。**只存余额数字与时间戳，不存任何密钥**。
+   走 setSettings 同一条落盘路（settings-only 快路径），不另造写入口。 */
+function setBalanceSnapshot(providerId, snap) {
+  const pid = String(providerId || '').trim();
+  if (!pid || !snap || typeof snap !== 'object') return;
+  const table = Object.assign({}, state.settings.usageBalance || {});
+  table[pid] = {
+    ok: snap.ok === true,
+    available: snap.ok ? String(snap.available == null ? '' : snap.available) : '',
+    currency: String(snap.currency || 'CNY'),
+    cash: snap.ok && snap.cash != null ? String(snap.cash) : '',
+    error: snap.ok ? '' : String(snap.error || '').slice(0, 200),
+    at: Date.now(),
+  };
+  setSettings({ usageBalance: table });
+}
+
+// 用量聚合缓存（2026-12 计量面板重做，用户「数据不准还卡」的「卡」那半截）：
+// 每次开看板都整库重聚合（占位行逐条从 SQLite 借读 + 逐消息查价），库越大越慢。
+// 缓存**只存聚合结果**（byDay/bySession/byModel/总额），不缓存会话正文；
+// 失效靠写入口主动作废（setSessions/upsertSession/removeSession/init）——
+// 不做「比内容判脏」：那是第二把尺（陷阱 32），写入口就是唯一真源。
+// pricing/usageBalance 每次现取（设置改动不走会话写入口，缓存里那份会过期）。
+let usageAggCache = null;
+function invalidateUsageCache() { usageAggCache = null; }
+/* 懒路缓存的行指纹（2026-12 计量面板重做）：占位行的正文在 db 里，缓存跳过逐行借读才治「卡」；
+   但外部直接改 db（删行/损坏，store 写入口感知不到）必须能说话 —— 命中前用 readRowMeta
+   （轻量：只取 id + length(payload)，不拉正文）重算「id:len」指纹比对，变了就作废重算。
+   非懒路（全真行）没有占位行，指纹恒为空串，直接命中。这是「校验行还在/没变」不是「比内容判脏」：
+   内容真源仍是写入口，这里只防 db 被外部动过（与 loadFromDb 的 hasInvalidPayloadRows 同一条防线）。 */
+function usageMetaSig() {
+  if (!lazyRows) return '';
+  const meta = storeDb.readRowMeta();
+  if (!Array.isArray(meta)) return '\u0000invalid'; // 读不回 → 与任何缓存指纹都不等 → 作废重算（重算时借读会抛错说话）
+  return meta.map((r) => r.id + ':' + r.len).sort().join('|');
+}
+
 // 用量聚合：按天/按会话统计 tokens 和估算费用
 function getUsageStats() {
   /* 阶段④：占位行的 messages 是 []，直接聚合 = 把用量算成 0（撒谎）。先读回真行；
@@ -1411,6 +1449,14 @@ function getUsageStats() {
   /* materializeAll 已撤（见上）：直接取价目表，占位行循环内借读 */
   /* 借读循环见下 */
   const table = state.settings.pricing || DEFAULT_PRICING;
+  if (usageAggCache && usageAggCache.metaSig === usageMetaSig()) {
+    // 命中：聚合结果**深拷贝**复用（渲染层改 stats.byDay/bySession 不许污染缓存本体），
+    // pricing/usageBalance 现取（设置可能刚改过）。structuredClone 只拷聚合维度（小对象，KB 级）。
+    const hit = structuredClone(usageAggCache);
+    hit.pricing = table;
+    hit.usageBalance = state.settings.usageBalance || {};
+    return hit;
+  }
   const stats = {
     byDay: {},
     bySession: {},
@@ -1429,6 +1475,7 @@ function getUsageStats() {
     unpricedInput: 0,
     unpricedOutput: 0,
     pricing: table,
+    usageBalance: state.settings.usageBalance || {}, // 官方余额快照（setBalanceSnapshot 写；开看板秒显）
   };
   for (const placeholder of state.sessions) {
     let session = placeholder;
@@ -1439,6 +1486,13 @@ function getUsageStats() {
     }
     aggregateUsageSession(session, stats, table);
   }
+  // 写缓存：只存聚合维度 + 行指纹，pricing/usageBalance 不存（每次现取，见命中分支）
+  usageAggCache = {
+    metaSig: usageMetaSig(),
+    byDay: stats.byDay, bySession: stats.bySession, byModel: stats.byModel,
+    totalInput: stats.totalInput, totalOutput: stats.totalOutput, totalCost: stats.totalCost,
+    unpricedInput: stats.unpricedInput, unpricedOutput: stats.unpricedOutput,
+  };
   return stats;
 }
 
@@ -1514,4 +1568,5 @@ module.exports = { init, get, setSettings, setSessions, upsertSession, removeSes
   // 写库掩码（隐私批次 10）：最近一次落盘掩掉了几处（按 kind 分）。0 是真话（可能确实没命中）
   maskedOnDisk: () => lastMask,
   // 内置价目表增量补齐（2026-12）：导出给测试钉「只补缺键、用户价不动」的语义
-  fillBuiltinPricing };
+  fillBuiltinPricing,
+  setBalanceSnapshot };

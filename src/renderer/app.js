@@ -4125,6 +4125,7 @@ PrivacyUsage.configure({
     getUsageStats: () => window.api.getUsageStats(),
     updatePricing: (p) => window.api.updatePricing(p),
     syncPricing: () => window.api.syncPricing(),
+    fetchBalance: (opts) => window.api.fetchBalance(opts), // 官方余额刷新（2026-12 计量面板重做）
   },
   escapeHtml: (s) => escapeHtml(s),
   syncProviderToFields: (pid) => syncProviderToFields(pid),
