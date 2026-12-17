@@ -230,16 +230,31 @@
        （cv 假总高下裸 scrollTop 不可信，节点锚天然免疫）；
      · **用户滚动必须重立基线**：wheel/touch/键盘/拖条都会动 scrollTop，锚的视口位置跟着变 ——
        那不是「内容漂了」而是「人自己滚了」，不重立基线就会把用户的滚动当漂移补回去（拽人）。
-       所以手势监听调 invalidateReadAnchor() 作废锚，下一帧按新位置重选重立；
+       所以手势监听调 invalidateReadAnchor() 作废锚 + 开 160ms 宽限窗（见下），窗后按新位置重选重立；
      · 补偿走 noteProgScroll 登记（scroll 监听不把它误判成用户滚动）；
      · 每帧至多一次、只补 ≥2px（亚像素抖动不追，追了就是发颤）。 */
   let readAnchorEl = null;
   let readAnchorTop = 0;
-  function invalidateReadAnchor() { readAnchorEl = null; }
+  /* 手势宽限窗（2026-12 用户「输出时滑动滚轮阻力很大」实锤后加）：
+     invalidateReadAnchor 只作废锚，**下一帧**重立基线 —— wheel 事件与 scrollTop 真正落值
+     之间隔着一拍（Chromium 滚轮走合成器线程异步滚动；平滑滚动/触控板惯性更是持续多帧）。
+     旧口径下补偿恰好在「用户滚了、基线还没重立」的窗口里跑：把用户自己的位移当漂移补回去
+     = 每一格滚轮都被拽回一截，手感就是「阻力大」。所以手势作废锚的同时开一个短宽限窗，
+     窗内**只观察不补偿**：每帧重选锚、重立基线，等滚动落定后才恢复守位。
+     160ms ≈ 10 帧：盖住事件→落值的一两拍与平滑滚动的收尾；惯性长尾靠每次新 wheel 续窗。
+     窗内上方真发生 cv 突变会漏补一次 —— 浏览器 overflow-anchor 兜底，且下一窗帧即重立，
+     宁可漏补一跳也不许拽用户的滚轮（两害相权：跳是偶发，拽是每格必现）。 */
+  let readAnchorQuietUntil = 0;
+  function invalidateReadAnchor() {
+    readAnchorEl = null;
+    readAnchorQuietUntil = (perf ? perf.now() : 0) + 160;
+  }
   function maintainReadAnchor() {
     const st = streaming();
     const el = $('#messages');
     if (!el || !st || st.follow !== false || scrollAnimId) { readAnchorEl = null; return; }
+    // 宽限窗内：滚动可能还在落值，逐帧重立基线，绝不动 scrollTop
+    if (perf && perf.now() < readAnchorQuietUntil) { readAnchorEl = null; }
     const boxTop = el.getBoundingClientRect().top;
     if (!readAnchorEl || !readAnchorEl.isConnected) {
       // 选锚：跨顶线的那条（顶 ≤0 且底 >0）；全在顶线上方取最后一条。与 captureAnchor 同口径。

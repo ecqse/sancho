@@ -729,6 +729,32 @@ console.log('\n[12] maintainReadAnchor');
   SM.maintainReadAnchor();
   check('用户滚动后重立基线，不拽回（900 不动）', m.scrollTop === 900, m.scrollTop);
 
+  /* [12b] 手势宽限窗（2026-12 用户「输出时滚轮阻力很大」）：wheel 事件与 scrollTop 落值
+     之间隔一拍（合成器异步滚动/平滑滚动），旧口径「作废锚→下一帧立基线→再下一帧就敢补」
+     恰好在这个窗口里把用户自己的位移当漂移补回去 = 每格滚轮被拽回一截。
+     新口径：invalidate 开 160ms 宽限窗，窗内逐帧重立基线、绝不动 scrollTop。 */
+  layoutShift = 0;
+  m.scrollTop = 1050;
+  SM.invalidateReadAnchor();          // t=now：开窗
+  SM.maintainReadAnchor();            // 窗内：立基线（w1 顶 -50）
+  m.scrollTop = 950;                  // 用户滚轮的位移这才落值（晚一拍）——旧口径下一帧会把它当 +100 漂移补回
+  SM.maintainReadAnchor();
+  check('宽限窗内：晚到的用户滚动不被补回（950 不动）', m.scrollTop === 950, m.scrollTop);
+  clock.setNow(clock.perf.now() + 200); // 出窗
+  SM.maintainReadAnchor();            // 按 950 重立基线
+  layoutShift = 120;                  // 出窗后上方真突变：守位职责必须还在
+  SM.maintainReadAnchor();
+  check('出窗后恢复守位：真漂移 120 照补（950→1070）', m.scrollTop === 1070, m.scrollTop);
+  // 连续滚轮：每格都续窗（惯性长尾靠新 wheel 续），整段都不拽
+  m.scrollTop = 1000; SM.invalidateReadAnchor(); SM.maintainReadAnchor();
+  for (let i = 0; i < 5; i++) {
+    m.scrollTop -= 40;                // 每格滚 40px
+    clock.setNow(clock.perf.now() + 50);
+    SM.invalidateReadAnchor();        // 新手势续窗
+    SM.maintainReadAnchor();
+  }
+  check('连续滚轮 5 格全程不拽（1000→800 保住）', m.scrollTop === 800, m.scrollTop);
+
   // 缓动动画进行中不动手
   layoutShift = 300;
   st.stream = { follow: false };
