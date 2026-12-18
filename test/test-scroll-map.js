@@ -72,6 +72,14 @@ function el(tag) {
       return (node._baseH || 0) + (sp ? parseFloat(sp.style.height) || 0 : 0);
     },
     set scrollHeight(v) { node._sh = v; },
+    /* scrollTop 钳制（2026-12 抽搐修配套，真 DOM 语义）：写入钳到 [0, scrollHeight-clientHeight]。
+       旧桩不钳，「贴底收尾 box.scrollTop = box.scrollHeight」在桩里存成 3000（真浏览器钳 2600），
+       跨帧复核链的收敛判定（|a - scrollTop|）随之失真 —— 桩失真不是产品 bug（[4] 组同款教训）。 */
+    get scrollTop() { return node._st || 0; },
+    set scrollTop(v) {
+      const max = Math.max(0, node.scrollHeight - node.clientHeight);
+      node._st = Math.max(0, Math.min(max, v));
+    },
     querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
     querySelectorAll(sel) {
       const out = [];
@@ -681,6 +689,50 @@ console.log('\n[11] captureAnchor / restoreAnchor');
   check('null 快照 restore → false 不抛', SM.restoreAnchor(null) === false);
 }
 
+/* ---------------- [11b] 每会话阅读位独立（用户：「滑到某处→去别的会话→回来位置变了」） ----------------
+   钉的是**切回正在生成的会话**这一支：恢复非贴底阅读位必须交出跟随权，否则下一帧
+   followBottom 把刚恢复好的位置拽回底部，而 restoreAnchor 的跨帧复核还在往锚上钉
+   = 两路写 scrollTop 互相拉扯（老事故「界面发颤」的同款形状）。 */
+console.log('\n[11b] 恢复阅读位与流式跟随不打架');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  const stt = { sess: null, stream: { follow: true } };
+  wire(dom, clock, stt);
+  const m = dom.messages;
+  m._baseH = 3000; m.clientHeight = 400; m._rectTop = 0;
+  [0, 900, 1800].forEach((abs, i) => {
+    const w = el('div'); w.className = 'msg-wrap'; w.dataset.mid = 'm' + i; w.isConnected = true;
+    w.getBoundingClientRect = () => ({ top: abs - m.scrollTop, bottom: abs + 900 - m.scrollTop });
+    m.appendChild(w);
+  });
+  // 用户在 m1 中段（非贴底）
+  m.scrollTop = 1000;
+  const snapMid = SM.captureAnchor();
+  check('[11b] 前置：快照非贴底', snapMid && snapMid.pinned === false, snapMid);
+
+  // 切回来：流还在跑且 follow=true（离开期间它一直在跟随）
+  m.scrollTop = 0;
+  stt.stream.follow = true;
+  SM.restoreAnchor(snapMid);
+  check('[11b] 恢复后落回阅读位（1000）', m.scrollTop === 1000, m.scrollTop);
+  check('[11b] **交出跟随权**（否则下一帧被拽回底部）', stt.stream.follow === false, stt.stream.follow);
+
+  // 下一帧的流式帧：follow=false ⇒ 不许把人拽走
+  const before = m.scrollTop;
+  SM.maybeScroll(false);
+  clock.flush(); clock.flush();
+  check('[11b] 流式帧不抢阅读位（仍 1000）', m.scrollTop === before, m.scrollTop);
+
+  // 贴底快照**不动** follow：用户本来就在跟着看，跟随要继续
+  m.scrollTop = 2600;
+  const snapBot = SM.captureAnchor();
+  check('[11b] 前置：贴底快照 pinned=true', snapBot && snapBot.pinned === true, snapBot);
+  stt.stream.follow = true;
+  m.scrollTop = 0;
+  SM.restoreAnchor(snapBot);
+  check('[11b] 贴底恢复不交权（跟随继续）', stt.stream.follow === true, stt.stream.follow);
+}
+
 /* ---------------- [12] 阅读位补偿（2026-12 滚轮跳修） ---------------- */
 console.log('\n[12] maintainReadAnchor');
 {
@@ -709,6 +761,9 @@ console.log('\n[12] maintainReadAnchor');
   check('follow=true 不动手（跟随期间写 scrollTop 的是 followBottom）', m.scrollTop === 1050);
 
   st.stream = { follow: false };
+  /* 本组测的是「无手势的稳态守位」：前面组可能刚开过手势宽限窗（restoreAnchor 切会话也开窗，
+     2026-12 抽搐修），把时钟拨出窗再立锚 —— 不拨的话前三条断言量的是窗内「只观察」，假红。 */
+  clock.setNow(clock.perf.now() + 200);
   SM.maintainReadAnchor(); // 首帧立锚（w1 跨线，基线 -50）
   check('首帧只立锚不补偿', m.scrollTop === 1050);
 
@@ -769,6 +824,96 @@ console.log('\n[12] maintainReadAnchor');
   m.scrollTop = 500;
   SM.maintainReadAnchor();
   check('无流不动手', m.scrollTop === 500);
+}
+
+/* ---------------- [13] 跨帧复核链的生死（2026-12 切会话抽搐修） ----------------
+   病根（静态实锤 + 本组钉死）：restoreAnchor / smoothScrollToNode 的跨帧复核链原先裸
+   raf(settle)，不占 scrollAnimId —— cancelScrollAnim 杀得掉缓动却杀不掉它。快速 A→B→C
+   切换时旧链拿着已离树的锚节点逐帧算落点（rect 全 0 = 垃圾落点），与新链互拽 = 抽搐。
+   修法：settleGen 代际闸（cancelScrollAnim 递增即全灭）+ isConnected===false 离树闸。 */
+console.log('\n[13] 复核链代际闸 / 离树闸');
+{
+  // 13a. restoreAnchor 的链：cancelScrollAnim 之后一帧都不许再写
+  const dom = makeDom(); const clock = makeRaf();
+  wire(dom, clock, { sess: null, stream: null });
+  const m = dom.messages;
+  m._baseH = 3000; m.clientHeight = 400; m._rectTop = 0;
+  const w = el('div'); w.className = 'msg-wrap'; w.dataset.mid = 'x1'; w.isConnected = true;
+  let xabs = 1200;
+  w.getBoundingClientRect = () => ({ top: xabs - m.scrollTop, bottom: xabs + 600 - m.scrollTop });
+  m.appendChild(w);
+  m.scrollTop = 0;
+  SM.restoreAnchor({ mid: 'x1', off: -100, pinned: false }); // 落 1300，排跨帧复核
+  check('[13a] 复核链已排（pending>0）', clock.pending() > 0);
+  SM.cancelScrollAnim(); // = 用户切走 / 新手势打断
+  const stBefore = m.scrollTop;
+  xabs = 2400; // 若旧链还活着，它会按新几何再拽一把
+  clock.flush(); clock.flush(); clock.flush();
+  check('[13a] cancel 后旧链一帧不写（代际闸）', m.scrollTop === stBefore && clock.pending() === 0, m.scrollTop);
+
+  // 13b. 没人调 cancel、但锚节点被换掉（isConnected=false）：链自灭，不拿离树锚拽新屏
+  m.scrollTop = 0;
+  SM.restoreAnchor({ mid: 'x1', off: -100, pinned: false });
+  w.isConnected = false; // renderMessages 换树：旧锚离树（真 DOM 里 rect 会变全 0）
+  const st2 = m.scrollTop;
+  w.getBoundingClientRect = () => ({ top: 0, bottom: 0 }); // 离树节点的真 DOM 形状
+  clock.flush(); clock.flush(); clock.flush();
+  check('[13b] 锚离树链自灭（不往垃圾落点拽）', m.scrollTop === st2 && clock.pending() === 0, m.scrollTop);
+
+  // 13c. smoothScrollToNode 的长距离链：同款代际闸
+  w.isConnected = true;
+  w.getBoundingClientRect = () => ({ top: 2000 - m.scrollTop, bottom: 2600 - m.scrollTop });
+  m.scrollTop = 0; // 距靶 1936 > 160 ⇒ 走迭代钉靶 + 跨帧复核
+  SM.smoothScrollToNode(w, 120);
+  SM.cancelScrollAnim();
+  const st3 = m.scrollTop;
+  clock.flush(); clock.flush(); clock.flush();
+  check('[13c] 节点跳转复核链 cancel 后不写', m.scrollTop === st3 && clock.pending() === 0, m.scrollTop);
+
+  // 13d. 快速 A→B：第二次 restore 顶掉第一条链（cancelScrollAnim 在 restore 开头）
+  w.getBoundingClientRect = () => ({ top: 1200 - m.scrollTop, bottom: 1800 - m.scrollTop });
+  m.scrollTop = 0;
+  SM.restoreAnchor({ mid: 'x1', off: -100, pinned: false }); // 链 1
+  const w2 = el('div'); w2.className = 'msg-wrap'; w2.dataset.mid = 'x2'; w2.isConnected = true;
+  w2.getBoundingClientRect = () => ({ top: 600 - m.scrollTop, bottom: 900 - m.scrollTop });
+  m.appendChild(w2);
+  SM.restoreAnchor({ mid: 'x2', off: 0, pinned: false }); // 链 2（应顶掉链 1）
+  for (let i = 0; i < 12 && clock.pending(); i++) clock.flush();
+  check('[13d] 两条 restore 只剩最后一条的落点（600，不被旧锚拽回 1300）', m.scrollTop === 600, m.scrollTop);
+}
+
+/* ---------------- [13b] 切会话与阅读位补偿不打架（抽搐的第二路） ----------------
+   restoreAnchor 非贴底会把 follow 交成 false ⇒ maintainReadAnchor 从下一帧开始守位；
+   而复核链不占 scrollAnimId，`|| scrollAnimId` 闸拦不住 ⇒ 两个钉锚人同帧互拽。
+   修法：restore 开头 invalidateReadAnchor() 开 160ms 手势宽限窗，窗内只观察不补偿。 */
+console.log('\n[13b] restore 开宽限窗，补偿不与复核链互拽');
+{
+  const dom = makeDom(); const clock = makeRaf();
+  const stt = { sess: null, stream: { follow: true } };
+  wire(dom, clock, stt);
+  const m = dom.messages;
+  m._baseH = 3000; m.clientHeight = 400; m._rectTop = 0;
+  const w = el('div'); w.className = 'msg-wrap'; w.dataset.mid = 'y1'; w.isConnected = true;
+  let yabs = 1200;
+  w.getBoundingClientRect = () => ({ top: yabs - m.scrollTop, bottom: yabs + 600 - m.scrollTop });
+  m.appendChild(w);
+  m.scrollTop = 0;
+  SM.restoreAnchor({ mid: 'y1', off: -100, pinned: false });
+  check('[13b] 前置：恢复落位 + 交权', m.scrollTop === 1300 && stt.stream.follow === false);
+  // 复核期上方高度突变（cv 预热/真高替换的形状）：窗内补偿只观察，不抢复核链的 scrollTop
+  yabs = 1500;
+  const stBefore = m.scrollTop;
+  SM.maintainReadAnchor(); // 若无宽限窗，这里会立锚；再下一帧就会把链的修正当漂移补回
+  clock.flush();           // 复核链修正 1300 → 1600
+  SM.maintainReadAnchor(); // 窗内：仍只观察
+  check('[13b] 复核期补偿不动手（scrollTop 只由链写）', m.scrollTop === 1600, m.scrollTop);
+  // 出窗后守位职责必须还在（宽限窗是暂停不是退役）
+  clock.setNow(clock.perf.now() + 200);
+  SM.maintainReadAnchor(); // 立基线
+  yabs = 1620;             // 真漂移 120
+  SM.maintainReadAnchor();
+  check('[13b] 出窗后守位恢复（真漂移照补）', m.scrollTop === 1720, m.scrollTop);
+  void stBefore;
 }
 
 console.log('\nSCROLL-MAP-TEST pass=' + pass + ' fail=' + fail);

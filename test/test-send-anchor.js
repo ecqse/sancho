@@ -233,6 +233,51 @@ const SETUP = `
     check('流未出生时不垫垫片（五修后恒不垫；证明正例判据不是恒真）', r.spacerH === null, r.spacerH);
   }
 
+  /* ---- [3] 每会话阅读位独立：点＋离开也要存快照（用户「去别的会话回来位置变了」） ----
+     两个离开入口（switchSession / newChat）此前只有前者记账 ⇒ 走＋那条路必丢位。
+     这里真跑 newChat()，断言离开会话的阅读位进了 sessScrollSnaps。 */
+  console.log('\n[3] newChat 离开会话：阅读位必须存快照（否则切回丢位）');
+  {
+    const { ctx } = makeCtx();
+    const r = vm.runInContext(`(() => {
+      ${SETUP}
+      // 造一条有历史的会话并让几何可信：三条 wrap，绝对位置 0/900/1800
+      const sess = { id: 's-hist', title: 't', createdAt: Date.now(), updatedAt: Date.now(), loaded: true,
+        messages: [0, 1, 2].map((i) => ({ id: 'h' + i, role: 'user', createdAt: Date.now(), content: 'x' })) };
+      state.sessions = [sess];
+      state.activeId = sess.id;
+      state.draft = null;
+      renderMessages = function () {
+        box.children.length = 0;
+        const s = activeSession();
+        for (const m of (s && s.messages) || []) {
+          const d = document.createElement('div');
+          d.className = 'msg-wrap';
+          d.setAttribute('data-mid', m.id);
+          const abs = Number(m.id.slice(1)) * 900;
+          d.getBoundingClientRect = () => ({ top: abs - box.scrollTop, bottom: abs + 900 - box.scrollTop });
+          box.appendChild(d);
+        }
+      };
+      box.scrollHeight = 3000; box.clientHeight = 400;
+      // 桩的 querySelectorAll 恒返回 []（本文件原先只验接线、不选节点）；
+      // captureAnchor 要按 .msg-wrap 选锚，这里给它一个真的子节点查询。
+      box.querySelectorAll = (sel) => box.children.filter((c) => c.className.split(/\\s+/).includes(sel.slice(1)));
+      renderMessages();
+      // 用户滑到中间（h1 中段），非贴底
+      box.scrollTop = 1000;
+      const before = captureAnchor();
+      newChat(); // 点＋：离开这条会话
+      const snap = sessScrollSnaps.get('s-hist');
+      return { beforeMid: before && before.mid, snapMid: snap && snap.mid, snapOff: snap && snap.off,
+               pinned: snap && snap.pinned };
+    })()`, ctx);
+    check('前置：离开前锚在 h1（非贴底）', r.beforeMid === 'h1', r);
+    check('newChat 存下了阅读位快照（旧实现这里 undefined = 切回丢位）', r.snapMid === 'h1', r);
+    check('存的是节点锚内偏移（-100），不是裸 scrollTop', r.snapOff === -100, r);
+    check('非贴底快照 pinned=false（切回恢复阅读位、不吸底）', r.pinned === false, r);
+  }
+
   console.log('\nSEND-ANCHOR-TEST pass=' + pass + ' fail=' + fail);
   process.exitCode = fail ? 1 : 0;
 })();

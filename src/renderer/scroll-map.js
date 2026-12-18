@@ -77,7 +77,19 @@
   // bind() 的 scroll 监听要读「缓动动画进行中吗」（动画中不判跟随权）—— 经这个 getter，不直接摸 id
   function isAnimating() { return !!scrollAnimId; }
 
+  /* 落点链代际（2026-12 切会话抽搐修，用户「切其他的对话框后有些抽搐」）：
+     restoreAnchor / smoothScrollToNode 的跨帧复核链原先裸 raf(settle)，不占 scrollAnimId ——
+     cancelScrollAnim 杀得掉缓动动画却杀不掉它。快速 A→B→C 切换时旧链还拿着 A 会话的锚节点
+     逐帧算落点：节点已离树 rect 全 0 ⇒ 每帧往垃圾位置拽，与新会话自己的复核链互相打架
+     （= 抽搐）；它还绕过 maintainReadAnchor 的 `|| scrollAnimId` 互斥闸，与阅读位补偿
+     同帧各写各的 scrollTop（= 互拽）。
+     处置：settleGen 代际号 —— 每条链捕获出生代际，cancelScrollAnim 递增代际即全部作废。
+     **刻意不占 scrollAnimId**：复核期 isAnimating() 保持 false，app.js 的 scroll 监听 /
+     followBottom 语义与旧版逐字一致（占 id 会改「动画进行中」的对外口径）；与
+     maintainReadAnchor 的互斥改走 restoreAnchor 开头的手势宽限窗（见彼处）。 */
+  let settleGen = 0;
   function cancelScrollAnim() {
+    settleGen++; // 在飞的跨帧复核链下一帧自灭（捕获代际不符即退出，不再写 scrollTop）
     if (scrollAnimId) {
       caf(scrollAnimId);
       scrollAnimId = 0;
@@ -180,9 +192,13 @@
         if (Math.abs(next - box.scrollTop) < 2 || next === want) break; // 收敛 / 锚点不再动（原地跳防死循环）
         want = next;
       }
-      // 跨帧复核：同帧不动点可能停在假锚上（见头注），逐帧重锚修正，稳了才缓动收尾
+      // 跨帧复核：同帧不动点可能停在假锚上（见头注），逐帧重锚修正，稳了才缓动收尾。
+      // 代际闸（见 cancelScrollAnim 头注）：被 cancel / 新链顶替 / 锚节点离树（换会话）即自灭。
       let calm = 0, tries = 0;
+      const gen = settleGen;
       const settle = () => {
+        // isConnected 严格 true 才判离树（undefined = 宿主没提供该键，如单测桩，不据此自灭）
+        if (gen !== settleGen || node.isConnected === false) return;
         const a = anchor();
         if (Math.abs(a - box.scrollTop) >= 2) {
           box.scrollTop = a;
@@ -444,12 +460,27 @@
   function restoreAnchor(snap) {
     const box = $('#messages');
     if (!box || !snap) return false;
-    cancelScrollAnim(); // 切会话瞬间旧缓动必须死，否则下一帧按旧落点拽人
+    cancelScrollAnim(); // 切会话瞬间旧缓动/旧复核链必须死，否则下一帧按旧落点拽人
+    /* 切会话 = 换了一屏内容，阅读位补偿的旧锚/旧基线全部作废，并开手势宽限窗（与 wheel 同款）：
+       下面的跨帧复核链不占 scrollAnimId（见 cancelScrollAnim 头注），maintainReadAnchor 的
+       `|| scrollAnimId` 闸拦不住它 —— 不开窗的话，切回一条**正在生成**的会话（上面刚把
+       follow 交成 false）时，补偿与复核链同帧各写各的 scrollTop 互拽。160ms 窗恰好盖住
+       复核期（≤8 帧 ≈ 133ms），窗内只观察不补偿，链收敛后补偿再按新位置立基线。 */
+    invalidateReadAnchor();
     const node = box.querySelector(`[data-mid="${snap.mid}"]`);
     if (!node) { // 锚不在了（消息被删/畸形）：回真底，绝不按假 scrollHeight 猜位置
       box.scrollTop = box.scrollHeight;
       noteProgScroll(box.scrollTop);
       return false;
+    }
+    /* 恢复非贴底阅读位 = 「用户上次在这条会话里读中间某处」，必须同时**交出跟随权**。
+       否则切回一条**正在生成**的会话时（st.follow 仍是 true），下一帧 advanceStream 的
+       maybeScroll(false) → followBottom 就把刚恢复好的位置拽回底部，而本函数的跨帧复核
+       还在往锚上钉 —— 两路写 scrollTop 互相拉扯，正是「切回来位置变了 / 发颤」的形状。
+       贴底快照不动 follow：那种情况用户本来就在跟着看，跟随继续才对。 */
+    if (!snap.pinned) {
+      const st = streaming();
+      if (st && st.follow) st.follow = false;
     }
     const anchor = () => node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - snap.off;
     let want = anchor();
@@ -461,9 +492,13 @@
       if (Math.abs(next - box.scrollTop) < 2 || next === want) break;
       want = next;
     }
-    // 跨帧复核：同帧收敛可能停在假锚上（cv 可见性要跨渲染帧才更新，见 smoothScrollToNode 头注）
+    // 跨帧复核：同帧收敛可能停在假锚上（cv 可见性要跨渲染帧才更新，见 smoothScrollToNode 头注）。
+    // 代际闸 + 离树闸（见 cancelScrollAnim 头注）：再切会话 / 锚节点被换掉即自灭，绝不拿旧锚拽新屏。
     let calm = 0, tries = 0;
+    const gen = settleGen;
     const settle = () => {
+      // isConnected 严格 true 才判离树（undefined = 宿主没提供该键，如单测桩，不据此自灭）
+      if (gen !== settleGen || node.isConnected === false) return;
       const a = anchor();
       if (Math.abs(a - box.scrollTop) >= 2) {
         box.scrollTop = a;

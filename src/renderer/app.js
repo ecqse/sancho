@@ -1456,15 +1456,30 @@ const CV_BATCH = 6;               // 每空闲片最多量几个 wrap（一批�
 const CV_SCAN_MAX = 48;           // 每片最多**看**多少个 wrap（找没量过的也要走查询，别把整会话扫穿）
 const cvMeasured = new WeakSet(); // 量过真高的 wrap（节点级记忆，随节点销毁自动消失）
 const cvWarmCursors = new WeakMap(); // box → 扫描游标（量到第几个孩子；LRU 缓存换树也不从头扫）
-const cvEstAcc = new WeakMap();      // box → { sum, n } 真高样本账（校准用，跨片累计）
+/* 真高样本账与已写估值按**会话**记（2026-12 切会话抽搐修）：旧版按 box 记 —— #messages 是
+   同一个盒子，A 会话（代码块多、均高上千 px）校准出的 --cv-est 直接套给 B 会话（短问答、
+   真高一两百 px）的冷区，占位差好几倍：切会话恢复落点/滚动条总长边滚边漂，预热泵还在
+   restoreAnchor 复核窗里改高度（视口上方突变 → 浏览器锚定 + 复核链各补一次 = 切完来回弹）。
+   处置：换会话即清账 + 摘 inline 估值（回退 CSS 兜底 420px），本会话攒够样本再校准自己的。 */
+const cvEstAcc = new Map();          // sid → { sum, n } 真高样本账（校准用，跨片累计）
+const cvEstSid = new WeakMap();      // box → 估值当前归属的会话（换会话时清账/摘值的判据）
+const CV_ACC_MAX = 32;               // 与 SESS_CACHE_MAX 同量级：账是几十字节小对象，LRU 封顶
 let cvWarmRaf = 0;
-function calibrateCvEst(box, samples) {
+function calibrateCvEst(box, sid, samples) {
   // 均高只认真高样本（预热时顺手采的 offsetHeight）。**不在这里读几何** ——
   // 对没量过的 wrap 读 offsetHeight 正是本函数要摊掉的整页布局，校准自己再付一遍就白干了。
   if (!samples || samples.n < 8) return; // 样本太少不校准（短会话/刚开屏，420 兜底够用）
   const est = Math.max(120, Math.min(2400, Math.round(samples.sum / samples.n)));
   const want = est + 'px';
   if (box.style.getPropertyValue('--cv-est') !== want) box.style.setProperty('--cv-est', want);
+  cvEstSid.set(box, sid);
+}
+// 换会话对账（renderMessages 换屏分支 + cvWarmPump 开头都走它）：账不是本会话的 → 清账、
+// 摘 inline 估值。同会话重画不动（LRU 复用节点时本片可能 0 新样本，校准仍要用历史账）。
+function resetCvEstOnSwitch(box, sid) {
+  if (cvEstSid.get(box) === sid) return;
+  cvEstSid.set(box, sid);
+  if (box.style.getPropertyValue('--cv-est')) box.style.removeProperty('--cv-est');
 }
 function cvWarmPump(deadline) {
   cvWarmRaf = 0;
@@ -1474,11 +1489,31 @@ function cvWarmPump(deadline) {
   if (!sess || document.body.classList.contains('no-msgs')) return;
   // 流式进行中让路：吐字帧的预算留给吐字（末轮本来就豁免 cv，冷区预热不急这一时）
   if (state.streams.size) { cvWarmSchedule(1200); return; }
+  /* 落点复核进行中让路（2026-12 切会话抽搐修）：
+     ① 缓动动画在飞（ScrollMap.isAnimating）—— 预热改视口上方高度，恰和缓动落点互拽；
+     ② 用户正在滚（is-scrolling 由 bind 的 wheel/touch 淡出挂摘，停手 1s 才摘）——
+        滚动帧的预算留给滚动。让路 300ms 后重试。
+     ⚠ isAnimating 不挂全局别名（陷阱 93/94/95 三件套：app.js 只经 ScrollMap.isAnimating()
+        读动画态）—— 裸调在真 DOM 里 ReferenceError，预热泵第一片即崩（sw-probe 五跑实锤）。
+     ⚠ 刻意**不**拿「程序落点登记窗」当闸（sw-probe 六跑实锤两宗罪）：
+        a) renderMessages 每次落底都登记，看门狗/对账周期性重画 ⇒ 安静窗永远等不到，
+           长会话冷区预热被饿死，首滚掉帧治理整体失效；
+        b) 就算豁免首跑，补量片仍会撞进 restoreAnchor 的跨帧复核窗（≤8 帧 ≈130ms），
+           在视口上方改高度 ⇒ 浏览器锚定 + 复核链各补一次 = 切完来回弹（anchorHeld=false 实锤）。
+        正确分工：**复核窗内的互拽由 scroll-map 侧管**（restore 开头 invalidateReadAnchor
+        开宽限窗 + settleGen 代际闸，见彼处），预热只避让「动画在飞/用户在滚」这两个
+        持续态；浏览器 overflow-anchor 负责把预热的高度变化钉住不动视口。 */
+  if (ScrollMap.isAnimating() || document.body.classList.contains('is-scrolling')) { cvWarmSchedule(300); return; }
+  resetCvEstOnSwitch(box, sess.id); // 换会话：旧会话的估值/样本账不许污染本会话（见 resetCvEstOnSwitch 头注）
   const kids = box.children;
   let i = cvWarmCursors.get(box) || 0;
-  // 样本账按 box 累计（LRU 缓存复用节点时本片可能 0 新样本，校准仍要用历史账）
-  let acc = cvEstAcc.get(box);
-  if (!acc) { acc = { sum: 0, n: 0 }; cvEstAcc.set(box, acc); }
+  // 样本账按会话累计（LRU 缓存复用节点时本片可能 0 新样本，校准仍要用历史账）
+  let acc = cvEstAcc.get(sess.id);
+  if (!acc) {
+    acc = { sum: 0, n: 0 };
+    cvEstAcc.delete(sess.id); cvEstAcc.set(sess.id, acc); // 先删再插 = LRU 触碰
+    while (cvEstAcc.size > CV_ACC_MAX) cvEstAcc.delete(cvEstAcc.keys().next().value);
+  }
   let done = 0, scanned = 0, stopped = false;
   while (i < kids.length && scanned < CV_SCAN_MAX && done < CV_BATCH && !stopped) {
     const rd = kids[i]; scanned++;
@@ -1498,7 +1533,7 @@ function cvWarmPump(deadline) {
     if (!stopped) i++; // 预算中断时游标停在本轮：下片重扫它（已量的 cvMeasured 跳过，不重付）
   }
   cvWarmCursors.set(box, i);
-  calibrateCvEst(box, acc);
+  calibrateCvEst(box, sess.id, acc);
   if (i < kids.length) cvWarmSchedule(0); // 没量完：下一空闲片从游标继续
 }
 let cvWarmTimer = 0;
@@ -1532,6 +1567,10 @@ function renderMessages(keepScroll) {
   if (!sess || (!sess.messages.length && !pendingLoad)) {
     box.innerHTML = '';
     lastPaint = { sid: sess ? sess.id : null, kind: 'empty' }; // 下一帧真身进来要落底（占位→真身同一条规矩）
+    /* 空态也是「换了一屏内容」：上一会话的落点复核链/阅读位补偿锚必须立刻作废 ——
+       不清的话，切到空会话后的 ≤8 帧里旧链还拿着已离树的锚节点逐帧写 scrollTop（代际闸
+       只在 cancelScrollAnim 时递增，这里不调它，靠 isConnected 闸兜底；补偿锚则靠这里作废）。 */
+    invalidateReadAnchor();
     if (sess) sessNodeCaches.delete(sess.id); // 空会话不留节点：留着就是一棵跟当前内容无关的树
     syncMsgSearch(); // 空态早退也要对账（切到空会话时旧检索列表必须作废）
     const empty = document.createElement('div');
@@ -1672,9 +1711,13 @@ function renderMessages(keepScroll) {
     for (const el of cur) if (!want.has(el)) el.remove();
   }
   retainSessionCache(sess.id, nextMsg, nextRound, nextDiv);
-  // cv 冷区预热：换了一屏内容（切会话/首次加载）游标归零重扫；同会话重画节点多半复用，
-  // 游标接着走（新节点若插在游标前，下次换屏重扫兜住；cvMeasured 按节点记，不重付）
-  if (lastPaint.sid !== sess.id || lastPaint.kind !== 'full') cvWarmCursors.delete(box);
+  // cv 冷区预热：换了一屏内容（切会话/首次加载）游标归零重扫 + 估值账换会话对账
+  // （旧会话的 --cv-est 不许套在新会话冷区上，见 resetCvEstOnSwitch 头注）；同会话重画
+  // 节点多半复用，游标接着走（新节点若插在游标前，下次换屏重扫兜住；cvMeasured 按节点记，不重付）
+  if (lastPaint.sid !== sess.id || lastPaint.kind !== 'full') {
+    cvWarmCursors.delete(box);
+    resetCvEstOnSwitch(box, sess.id);
+  }
   scheduleCvWarm(); // 首滚掉帧治理，见 calibrateCvEst 头注
   syncMsgSearch(); // 检索列表对账：换会话作废 + 高亮节点被换掉摘引用（O(1)，见 msg-search.js）
   if (keepScroll) { box.scrollTop = prevTop; noteProgScrollTop(box.scrollTop); }
@@ -1741,6 +1784,7 @@ Object.assign(globalThis, {
   resumeFollow: ScrollMap.resumeFollow,
   maintainAnchor: ScrollMap.maintainAnchor,
   maintainReadAnchor: ScrollMap.maintainReadAnchor,
+  invalidateReadAnchor: ScrollMap.invalidateReadAnchor, // 空态/换屏对账用（renderMessages 空态早退分支）
   reserveAnchorRoom: ScrollMap.reserveAnchorRoom,
   maintainSpacer: ScrollMap.maintainSpacer,
   reclaimSpacer: ScrollMap.reclaimSpacer,
@@ -2301,6 +2345,14 @@ DeleteUndo.configure({
 // 第一个参数是 ephemeral，且是 `=== true` 严格判定 —— 本函数直接绑在 ＋ 号上，第一个实参是 event 对象。
 // （第二个入参 mode='study' 随学习功能 2026-12 退役。）
 function newChat(ephemeral) {
+  /* 离开当前会话去新对话主页，也是「换了一屏内容」——阅读位必须存下来，否则用户
+     「滑到中间某处 → 点＋ → 再点回那条会话」就回到底部了（switchSession 早就存，
+     这条路径此前漏了：两个入口只有一个记账 = 位置时灵时不灵）。
+     判据与 switchSession 同款：未加载行（占位 []）没有可信几何，不存。 */
+  {
+    const cur = activeSession();
+    if (cur && cur.loaded !== false && cur.messages.length) rememberScrollSnap(cur.id);
+  }
   if (state.draft) {
     // 已有草稿：不新建 —— 但**把它的形态改成用户要的那个**。
     // 旧实现这里是 `return`，于是「开着普通空草稿时点 🕶」什么都不发生：用户以为进了临时会话，
