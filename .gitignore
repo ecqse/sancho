@@ -44,8 +44,6 @@ _scan/
 # cpa/ 是题库与作答流水（用户数据，含教材衍生内容），留在盘上不进仓库；模块回来时直接续用。
 /cpa/
 test/test-cpa-grade.js
-# 商业模式分析（2026-12 内部复盘笔记，含获客/定价思路），不入公开仓库。
-docs/business-model-analysis.md
 # 2026-12 公开前收口：内部开发文档退出仓库（文件留盘上开发照用）。
 # 公开克隆里没有这些文件：check-codemap / fix-codemap-lines / verify-commits 会明说 SKIP 并 exit 0，
 # run-tests 对 test-verify-commits-tool 打 SKIP（见各工具头部注释）。
