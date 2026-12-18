@@ -48,9 +48,13 @@ function createSb(doc, win) {
       posStatic: cs.position === 'static',
       bar: null, thumb: null, lastTop: -1, lastH: -1,
     };
-    // 槽宽补偿：内容几何不变（border-box 全局成立，padding 吃进 offsetWidth）
+    // 槽宽补偿：内容几何不变（border-box 全局成立，padding 吃进 offsetWidth）。
+    // ⚠ #messages 例外（2026-12 首开横移修，hshift-probe 实锤）：它的 scrollbar-width:none +
+    //    右 padding 补槽已在 styles.css 里**从第一帧**做好（几何最终态），这里再叠加一次补偿
+    //    会把 padR 62→76、内容左缘再左移 7px。所以主区只设 scrollbarWidth（同值幂等）不动 padding；
+    //    其他容器没有 CSS 预设，照旧叠加补偿。
     el.style.scrollbarWidth = 'none';
-    el.style.paddingRight = (rec.padR + gutter) + 'px';
+    if (el.id !== 'messages') el.style.paddingRight = (rec.padR + gutter) + 'px';
     if (rec.posStatic) el.style.position = 'relative';
     const bar = doc.createElement('div');
     bar.className = 'sb-bar';

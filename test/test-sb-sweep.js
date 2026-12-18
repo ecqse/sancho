@@ -138,6 +138,21 @@ ok('带 class 的滚动容器被收编（bar/thumb/槽宽补偿）', () => {
   assert.ok(sb.recs.has(box), '容器必须被收编');
   assert.ok(box.children.some((c) => c.className === 'sb-bar'), 'bar 必须挂进容器');
   assert.strictEqual(box.style.scrollbarWidth, 'none');
+  // 首开横移回归（2026-12，hshift-probe 实锤）：#messages 的槽补偿已在 styles.css 从第一帧做好，
+  // sb.js 收编它时**不许再叠加 paddingRight**（旧行为 padR 0→14 = 内容左缘左移 7px）。
+  assert.ok(!box.style.paddingRight, '#messages 收编不许叠加 paddingRight（CSS 已预设最终态）');
+});
+
+/* ①½ 非主区容器照旧叠加槽补偿（没有 CSS 预设，sb.js 必须补） */
+ok('非主区滚动容器收编时叠加 paddingRight 补偿', () => {
+  const { doc, win, pump } = makeEnv();
+  const box = makeEl('div', { id: 'session-list', class: 'scroll-me', overflow: 'auto', scrollHeight: 500, clientHeight: 100 });
+  doc.body.appendChild(box);
+  const sb = createSb(doc, win);
+  sb.start();
+  while (pump()) {}
+  assert.ok(sb.recs.has(box));
+  assert.strictEqual(box.style.paddingRight, '12px', '非主区容器照旧补 12px 槽（桩 padR=0 + gutter 12）');
 });
 
 /* ② 正文标签零 computed 调用 */

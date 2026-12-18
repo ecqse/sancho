@@ -639,18 +639,24 @@ body.no-msgs #nav-bar { display: none; }
    锚定自动补 scrollTop 让正在读的内容原地不动。旧值 none 的理由是「锚定与流式自动滚底互相
    拉扯整页抖」——锚定只补视口**上方**的高度变化，跟随只往下方加内容 ⇒ 跟随期间锚定零调整，
    拉扯不存在；阅读态另有 maintainReadAnchor 第二道保险（scroll-map.js）。改回 none = 滚轮跳回归。
-   scrollbar-gutter: stable —— 滚动条槽位常驻，出现/消失不吃宽度，内容不横跳
    overflow-x: hidden —— 页边时间戳不产生横向滚动条 */
 #messages {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
   overflow-anchor: auto;
-  scrollbar-gutter: stable;
-  /* 左 padding 也补一个槽（2026-12 居中修）：右侧被滚动条槽吃掉 --msg-gutter，
-     左侧镜像让出同量 ⇒ 880 栏对**窗口**真居中（此前整列偏左槽宽一半 = 7px，
-     用户打字时总觉得框偏左想往右拽）。sb.js 的 paddingRight 补偿只加右侧，不受此影响。 */
-  padding: 52px 48px 24px calc(48px + var(--msg-gutter));
+  /* 首开横移修（2026-12，hshift-probe 实锤：第 46 帧内容左缘 160.2→153.2 左移 7px）：
+     几何必须**从第一帧就是最终态**。旧写法 scrollbar-gutter:stable 先预留 14px 右槽，
+     sb.js 的分片扫描泵 ~770ms 后才收编本容器 → scrollbar-width:none（**gutter 在 none 下
+     不再预留槽**，探针实锤）+ paddingRight 补 14px —— 槽的「来源」从 gutter 换成 padding，
+     内容区净宽 +14px，880 栏居中点左移 7px = 用户看到的「向左移了一点」。
+     修法：这里直接 scrollbar-width:none + 右 padding 补槽（与 sb.js 收编后逐字节一致），
+     去掉 gutter（none 下它本就无效）。sb.js 收编时读到 padR=62，补偿成 62（同值幂等）零变化。
+     ⚠ 别改回 gutter:stable —— 那会让「先 gutter 后 padding」的换档横移回归。 */
+  scrollbar-width: none;
+  /* 左右各补一个槽（2026-12 居中修）：右侧 padding 补 --msg-gutter（滚动条槽的几何等价物，
+     见上），左侧镜像让出同量 ⇒ 880 栏对**窗口**真居中。sb.js 收编后 paddingRight 同值幂等。 */
+  padding: 52px calc(48px + var(--msg-gutter)) 24px calc(48px + var(--msg-gutter));
 }
 /* 居中阅读栏：你的话与回答同栏配对，两侧留白均等，行宽放宽不急着转行 */
 .msg-wrap { max-width: 880px; margin: 0 auto; padding: 0; }
