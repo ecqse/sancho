@@ -460,8 +460,8 @@ function startOnce(params) {
     const mRep = srcM.match(/function repaintFinishedMessage\([\s\S]*?\n\}/);
     check('从 app.js 取到真 repaintFinishedMessage（取不到就红，不静默跳过）', !!mRep);
     const repSrc = mRep ? mRep[0] : '';
-    check('它按**数据**重建（用 buildMessageNode(msg)），不是拿 st.shown 那个前缀凑合',
-      /buildMessageNode\(msg\)/.test(repSrc));
+    check('它按**数据**重建（用 buildMessageNode(msg, …)），不是拿 st.shown 那个前缀凑合',
+      /buildMessageNode\(msg\b/.test(repSrc));
     /* 2026-12 收尾落点重写（用户报「输出完了才跳回顶部」）：wasActive 支里加了 keepScroll 重画 +
        下一帧落点（含长注释），支体从 ~700 字符涨到 ~2000 —— 窗口 1200 是旧形状的巧合值，
        放宽到 3000；判据本意（后台分支存在且调 repaintFinishedMessage）一字未动。 */

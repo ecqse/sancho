@@ -847,6 +847,12 @@ function buildMessageNode(msg, sid) {
   const wrap = document.createElement('div');
   wrap.className = 'msg-wrap ' + (msg.role === 'user' ? 'msg-user' : 'msg-ai');
   wrap.dataset.mid = msg.id;
+  /* 真高账恢复（2026-12 抽搐二修①）：这条消息若量过真高，占位直接用真高 ——
+     切会话/重画不再从估值 420px 起步（地形逐片变 = 抽搐源，见 cvHeightLedger 头注）。
+     内容重建（takeOrBuild sig 不等）走不到这里的旧账：重建前已 cvForgetHeight 销账。
+     会话 id 由调用方显式递（repaintFinishedMessage 收尾的是**后台**会话，activeSession
+     拿的是用户正看着的那条 —— 用错账本比不用更糟）。 */
+  if (sid) cvApplyLedger(sid, wrap);
 
   const bubble = document.createElement('div');
   bubble.className = 'msg-bubble';
@@ -1487,18 +1493,167 @@ const cvWarmCursors = new WeakMap(); // box → 扫描游标（量到第几个�
 const cvEstAcc = new Map();          // sid → { sum, n } 真高样本账（校准用，跨片累计）
 const cvEstSid = new WeakMap();      // box → 估值当前归属的会话（换会话时清账/摘值的判据）
 const CV_ACC_MAX = 32;               // 与 SESS_CACHE_MAX 同量级：账是几十字节小对象，LRU 封顶
+/* ---------------- 真高持久账（2026-12 切会话抽搐二修，real-switch-probe 真库实锤） ----------------
+   症状：真库副本回放（213 会话 / 234MB）冷切最大会话 7 次帧间大跳（单帧 +55548px）、
+   scrollHeight 累计抖 15.4 万 px、连续 10 帧视口无文字（白屏）；快切落定后每 ~33ms 一次
+   dSh=-812/dSt=-385 的规律锯齿持续几十帧；上滚阅读→切走→切回落点偏 -12729px。
+   病灶：预热泵每空闲片量 3 个 wrap，**每片都改一次 scrollHeight**（估值 420 ↔ 真高几千 px
+   的差逐批兑现），而切会话落点复核链（restoreAnchor settle）同时在跑 —— 泵改地形 → 链补
+   位移 → 泵下一片又改 → 再补 = 抽搐；视口落在没量过的冷区 = 白屏；快照锚在估值坐标系里，
+   切回时预热进度不同 = 读回漂移。上一批「按会话清账」只治了 A 会话估值污染 B 会话，
+   没治「泵在链活着时持续改地形」—— 合成探针（短会话无冷区）全绿、真库照抽的原因。
+   处置（三件一体，缺一抽搐就回来）：
+   ① **量过的真高按 mid 持久记账**（cvHeightLedger，跨切会话存活），建节点/换屏时把账写进
+      wrap 的 inline contain-intrinsic-size（`auto <真高>px`：auto 记忆优先，账是兜底）——
+      热切占位即真高，地形不再逐片变，链不用追；
+   ② **估值校准只在首片落一次**（见 calibrateCvEst 头注）：旧版每片重写 --cv-est，
+      没量过的冷区占位跟着逐片变 = 泵自己制造的第二路地形抖动；
+   ③ 落点复核窗内泵照旧让路（isAnimating / is-scrolling，原有闸不动）。
+   失效纪律（账是「当前排版下的真高」，排版变了账就是错的）：
+   · 窗 resize / 侧栏开合（栏宽变 → 折行变）→ invalidateCvHeights 全清（inline 一并摘）；
+   · 流式帧改的是末轮（CSS 恒豁免 cv，inline 占位不参与），不逐帧动账；
+     **收尾**（repaintFinishedMessage / finalizeStream）与内容重建（takeOrBuild 重建节点）
+     按 mid 销账 —— 新内容新高度，下一轮预热重量；
+   · 展开思考的 wrap 恒豁免 cv，量它无意义 → 跳过且不记账（原有纪律不变）。
+   上限：每会话账 ≤ CV_LEDGER_MAX 条（超长会话只记前 N 条，其余靠 ② 的会话均高兜底），
+   会话数 ≤ CV_ACC_MAX（与样本账同量级，LRU）。 */
+const cvHeightLedger = new Map();    // sid → Map(mid → 真高 px)，LRU 封顶 CV_ACC_MAX
+const CV_LEDGER_MAX = 600;           // 每会话最多记几条真高（一条 ≈ 十几字节，600 条 ≈ 10KB 级）
+function cvLedgerOf(sid) {
+  let m = cvHeightLedger.get(sid);
+  if (!m) {
+    m = new Map();
+    cvHeightLedger.delete(sid); cvHeightLedger.set(sid, m); // 先删再插 = LRU 触碰
+    while (cvHeightLedger.size > CV_ACC_MAX) cvHeightLedger.delete(cvHeightLedger.keys().next().value);
+  }
+  return m;
+}
+// 记账 + 当场写 inline（量完即生效：本会话后续重画/切回都直接用真高占位）
+function cvNoteHeight(sid, w, h) {
+  if (!sid || !w || !w.dataset || !w.dataset.mid || !(h > 0)) return;
+  const m = cvLedgerOf(sid);
+  if (!m.has(w.dataset.mid) && m.size >= CV_LEDGER_MAX) return; // 超长会话封顶：不无限长账
+  m.set(w.dataset.mid, Math.round(h));
+  w.style.containIntrinsicSize = 'auto ' + Math.round(h) + 'px';
+}
+// 销账（内容变了：收尾/重建）：账 + inline 一起清，下一轮预热重量
+function cvForgetHeight(sid, mid) {
+  const m = sid && cvHeightLedger.get(sid);
+  if (m) m.delete(mid);
+}
+/* 切走前把屏上**已量过**的真高收进账（2026-12 抽搐三修）：cv:auto 的「auto 记忆」
+   在用户滚过的 wrap 上已存了真高，但那是浏览器内部账 —— 节点缓存 LRU 淘汰（只留 3 条）
+   或换屏重建后就丢了，切回来又从估值 420 起步 = 再抖一遍。这里把「浏览器已见过真高」
+   的 wrap（cvMeasured 记着）的 offsetHeight 收进持久账：只读几何不写 DOM，
+   且只读**屏上这棵**（离屏缓存子树读几何会强制整页布局，不碰）。
+   未量过的 wrap 不读（读它 = 替浏览器付整页布局，正是预热要摊掉的成本）。
+   ⚠ 快切时本函数会在一条会话还没画完（ensureLoaded 未回）就又被切走 —— 屏上只有
+   占位/半棵子树，量到的不是那条会话的真高。所以只收「屏上确实是这条会话」的账：
+   判据 = 屏上第一个 wrap 的 data-mid 属于 cur.messages（占位态 messages=[] 自然跳过）。 */
+function cvHarvestOnLeave(sid) {
+  if (!sid) return;
+  const box = $('#messages');
+  if (!box) return;
+  const sess = state.sessions.find((s) => s && s.id === sid);
+  if (!sess || !sess.messages || !sess.messages.length) return;
+  const first = box.querySelector('.msg-wrap');
+  if (!first || !sess.messages.some((m) => m.id === first.dataset.mid)) return;
+  for (const w of box.querySelectorAll('.msg-wrap')) {
+    if (!cvMeasured.has(w) || !w.dataset.mid) continue;
+    if (w.querySelector('.thinking-details[open]')) continue; // 豁免 cv 的高度不是占位高
+    const h = w.offsetHeight;
+    if (h > 0) cvNoteHeight(sid, w, h);
+  }
+}
+/* 冷切同步量高（2026-12 抽搐四修）：第一次切进一条会话时持久账是空的，上百个 wrap 全从
+   420px 估值起步 —— 落点钉在假地形上，预热泵边量边改、复核链边追边补 = 白屏 + 横跳
+   （真库回放 cold blankMax=15 帧实锤）。换屏分支在落点**之前**把整屏一次量完：
+   全挂 cv-measure → 纯读一遍 offsetHeight（只付一趟布局）→ 记账写 inline → 统一摘类。
+   代价是冷切那一下的整页渲染（百毫秒级，一次性），换掉的是随后一秒多的抽搐 + 白屏；
+   热切账全在，这个函数只补 inline 不付布局。展开思考的 wrap 恒豁免 cv，量它无意义 → 跳过。 */
+function cvColdMeasureNow(box, sess) {
+  if (!box || !sess || !sess.messages || !sess.messages.length) return;
+  const ledger = cvHeightLedger.get(sess.id);
+  let acc = cvEstAcc.get(sess.id);
+  if (!acc) {
+    acc = { sum: 0, n: 0 };
+    cvEstAcc.delete(sess.id); cvEstAcc.set(sess.id, acc); // 先删再插 = LRU 触碰
+    while (cvEstAcc.size > CV_ACC_MAX) cvEstAcc.delete(cvEstAcc.keys().next().value);
+  }
+  const pending = [];
+  for (const w of box.querySelectorAll('.msg-wrap')) {
+    if (!w.dataset || !w.dataset.mid) continue;
+    if (w.querySelector('.thinking-details[open]')) { cvMeasured.add(w); continue; }
+    const known = ledger && ledger.get(w.dataset.mid);
+    if (known > 0) { // 账里有：只补 inline（LRU 复用节点可能带别会话的旧值），不付布局
+      cvMeasured.add(w);
+      if (w.style.containIntrinsicSize !== 'auto ' + known + 'px') w.style.containIntrinsicSize = 'auto ' + known + 'px';
+      acc.sum += known; acc.n++;
+      continue;
+    }
+    pending.push(w);
+  }
+  if (pending.length) {
+    for (const w of pending) w.classList.add('cv-measure');
+    const heights = pending.map((w) => w.offsetHeight); // 纯读阶段：首个读付一趟布局，其余命中缓存
+    pending.forEach((w, k) => {
+      cvMeasured.add(w);
+      const h = heights[k];
+      if (h > 0) { acc.sum += h; acc.n++; cvNoteHeight(sess.id, w, h); } // 写阶段：可见态写 inline 不改几何
+    });
+    for (const w of pending) w.classList.remove('cv-measure'); // 摘类后占位=真高（auto 记忆 + inline 兜底）
+  }
+  calibrateCvEst(box, sess.id, acc);
+}
+// 建节点/换屏时按账恢复 inline 占位（一个 wrap 一次查账，O(1)）
+function cvApplyLedger(sid, wrap) {
+  const m = sid && cvHeightLedger.get(sid);
+  const h = m && wrap.dataset && m.get(wrap.dataset.mid);
+  if (h > 0) wrap.style.containIntrinsicSize = 'auto ' + h + 'px';
+}
+// 排版失效（窗 resize / 侧栏开合）：全部账作废 + 屏上 inline 全摘 + 预热游标归零重扫。
+// 不做「按新宽度折算」的聪明账 —— 折行是非线性的，折算就是新一轮假高度。
+// ⚠ 缓存里**离屏**的会话子树也要摘 inline（2026-12 抽搐三修）：只摘屏上那棵，
+//    切回缓存会话时旧宽度真高又原样上屏（账已清、inline 还在 = 假地形复活）。
+function invalidateCvHeights() {
+  cvHeightLedger.clear();
+  cvEstAcc.clear();
+  const strip = (root) => {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('.msg-wrap').forEach((w) => {
+      if (w.style.containIntrinsicSize) w.style.removeProperty('contain-intrinsic-size');
+    });
+  };
+  const box = $('#messages');
+  if (box) {
+    if (box.style.getPropertyValue('--cv-est')) box.style.removeProperty('--cv-est');
+    cvWarmCursors.delete(box);
+    strip(box);
+  }
+  for (const cache of sessNodeCaches.values()) {
+    for (const entry of cache.msg.values()) strip(entry.node);
+  }
+  scheduleCvWarm();
+}
 let cvWarmRaf = 0;
 function calibrateCvEst(box, sid, samples) {
   // 均高只认真高样本（预热时顺手采的 offsetHeight）。**不在这里读几何** ——
   // 对没量过的 wrap 读 offsetHeight 正是本函数要摊掉的整页布局，校准自己再付一遍就白干了。
   if (!samples || samples.n < 8) return; // 样本太少不校准（短会话/刚开屏，420 兜底够用）
+  /* 只落一次（2026-12 抽搐二修②）：旧版每片都重写 --cv-est —— 均高随样本累计逐片漂，
+     **没量过的冷区**占位跟着逐片变 = 预热泵自己制造的第二路地形抖动（真库快切实锤
+     每 ~33ms 一次 dSh 突变）。首片够样本就定值，之后不再动：占位稳定比占位精确更重要
+     （量过的 wrap 已有真高账兜着，见 cvHeightLedger；没量过的用首片均高，误差一次性付清）。 */
+  if (cvEstSid.get(box) === sid && box.style.getPropertyValue('--cv-est')) return;
   const est = Math.max(120, Math.min(2400, Math.round(samples.sum / samples.n)));
   const want = est + 'px';
   if (box.style.getPropertyValue('--cv-est') !== want) box.style.setProperty('--cv-est', want);
   cvEstSid.set(box, sid);
 }
-// 换会话对账（renderMessages 换屏分支 + cvWarmPump 开头都走它）：账不是本会话的 → 清账、
-// 摘 inline 估值。同会话重画不动（LRU 复用节点时本片可能 0 新样本，校准仍要用历史账）。
+// 换会话对账（renderMessages 换屏分支 + cvWarmPump 开头都走它）：估值不是本会话的 → 摘 inline。
+// 样本账**不清**（2026-12 抽搐二修）：cvEstAcc 按 sid 记账本就不会串会话，清掉反而让热切
+// 重新攒样本、--cv-est 迟迟落不下来（冷区占位退回 420 兜底 = 又一路地形抖动）。
+// 同会话重画不动（LRU 复用节点时本片可能 0 新样本，校准仍要用历史账）。
 function resetCvEstOnSwitch(box, sid) {
   if (cvEstSid.get(box) === sid) return;
   cvEstSid.set(box, sid);
@@ -1512,21 +1667,19 @@ function cvWarmPump(deadline) {
   if (!sess || document.body.classList.contains('no-msgs')) return;
   // 流式进行中让路：吐字帧的预算留给吐字（末轮本来就豁免 cv，冷区预热不急这一时）
   if (state.streams.size) { cvWarmSchedule(1200); return; }
-  /* 落点复核进行中让路（2026-12 切会话抽搐修）：
+  /* 让路闸（2026-12 抽搐二修后重写）：
      ① 缓动动画在飞（ScrollMap.isAnimating）—— 预热改视口上方高度，恰和缓动落点互拽；
-     ② 用户正在滚（is-scrolling 由 bind 的 wheel/touch 淡出挂摘，停手 1s 才摘）——
-        滚动帧的预算留给滚动。让路 300ms 后重试。
-     ⚠ isAnimating 不挂全局别名（陷阱 93/94/95 三件套：app.js 只经 ScrollMap.isAnimating()
-        读动画态）—— 裸调在真 DOM 里 ReferenceError，预热泵第一片即崩（sw-probe 五跑实锤）。
-     ⚠ 刻意**不**拿「程序落点登记窗」当闸（sw-probe 六跑实锤两宗罪）：
-        a) renderMessages 每次落底都登记，看门狗/对账周期性重画 ⇒ 安静窗永远等不到，
-           长会话冷区预热被饿死，首滚掉帧治理整体失效；
-        b) 就算豁免首跑，补量片仍会撞进 restoreAnchor 的跨帧复核窗（≤8 帧 ≈130ms），
-           在视口上方改高度 ⇒ 浏览器锚定 + 复核链各补一次 = 切完来回弹（anchorHeld=false 实锤）。
-        正确分工：**复核窗内的互拽由 scroll-map 侧管**（restore 开头 invalidateReadAnchor
-        开宽限窗 + settleGen 代际闸，见彼处），预热只避让「动画在飞/用户在滚」这两个
-        持续态；浏览器 overflow-anchor 负责把预热的高度变化钉住不动视口。 */
+     ② 用户正在滚（is-scrolling 由 bind 的 wheel/touch 淡出挂摘，停手 1s 才摘）；
+     ③ 落点复核链在飞（ScrollMap.settleActive，2026-12 抽搐二修新增）——
+        real-switch-probe 真库回放实锤：旧分工「复核窗互拽交给 scroll-map 侧管」守不住，
+        落定后泵仍每 ~33ms 改一次 scrollHeight（dSh=-675 锯齿 ×36 帧），settle 链逐片
+        追补 = 用户看到的抽搐。冷会话首跑的量高片（账上没数、地形真会变）绝不与落点链
+        同帧；真高账（cvHeightLedger）热后补量片地形变化≈0，这道闸几乎不拦 ——
+        旧禁令「拿落点窗当闸会饿死预热」（sw-probe 六跑）的前提是每片都改地形，
+        真高账 + 估值只落一次把那个前提拆了，饿死的只是冷区首次量高该让路的那几百毫秒。
+     ⚠ isAnimating/settleActive 不挂全局别名（陷阱 93/94/95）：只经 ScrollMap.* 读。 */
   if (ScrollMap.isAnimating() || document.body.classList.contains('is-scrolling')) { cvWarmSchedule(300); return; }
+  if (ScrollMap.settleActive && ScrollMap.settleActive()) { cvWarmSchedule(120); return; }
   resetCvEstOnSwitch(box, sess.id); // 换会话：旧会话的估值/样本账不许污染本会话（见 resetCvEstOnSwitch 头注）
   const kids = box.children;
   let i = cvWarmCursors.get(box) || 0;
@@ -1538,22 +1691,49 @@ function cvWarmPump(deadline) {
     while (cvEstAcc.size > CV_ACC_MAX) cvEstAcc.delete(cvEstAcc.keys().next().value);
   }
   let done = 0, scanned = 0, stopped = false;
-  while (i < kids.length && scanned < CV_SCAN_MAX && done < CV_BATCH && !stopped) {
+  /* 两段式量高（2026-12 抽搐三修，real-switch-probe 二跑实锤 dSt≈dSh 锯齿仍在）：
+     旧版「挂类→读高→摘类」逐个串行 —— 每读一次 offsetHeight 都强制一趟**全量**布局
+     （cv-measure 把屏外 wrap 强制可见，整页几何重算），且摘类后该 wrap 的占位从估值换真高，
+     **下一个** wrap 的强制布局又把这个高度变化兑现进 scrollHeight ⇒ 一片 6 个 = 6 次地形突变，
+     浏览器锚定/复核链逐次追补 = 抽搐。改成：先给本片全部待量 wrap 挂类 → **只读一次**
+     offsetHeight（一趟布局量完全部）→ 统一摘类 + 记账。一片只改一次地形，且改在
+     settleActive 闸外的空闲片里，锚定一次补完。 */
+  const batch = [];
+  while (i < kids.length && scanned < CV_SCAN_MAX && batch.length < CV_BATCH && !stopped) {
     const rd = kids[i]; scanned++;
     if (!rd.classList || !rd.classList.contains('round')) { i++; continue; }
     for (const w of rd.children) {
       if (!w.classList.contains('msg-wrap') || cvMeasured.has(w)) continue;
       if (w.querySelector('.thinking-details[open]')) { cvMeasured.add(w); continue; } // 豁免 cv 的不用量
-      if (deadline && deadline.timeRemaining && deadline.timeRemaining() < 3 && done > 0) { stopped = true; break; }
+      /* 账里已有真高（上次会话量过，inline 已按账恢复）→ 不重付布局，样本照进账
+         （均高账跨切会话累计，热切时首片就有足够样本落 --cv-est）。 */
+      const known = cvHeightLedger.get(sess.id) && cvHeightLedger.get(sess.id).get(w.dataset.mid);
+      if (known > 0) {
+        cvMeasured.add(w); acc.sum += known; acc.n++;
+        /* inline 兜底恢复：LRU 复用的节点可能带着**别的会话**的 inline 真高（账按 sid 记、
+           节点按会话缓存复用，两条线不重合）—— 不重写就是拿 A 的真高占 B 的位。 */
+        if (w.style.containIntrinsicSize !== 'auto ' + known + 'px') w.style.containIntrinsicSize = 'auto ' + known + 'px';
+        continue;
+      }
+      if (deadline && deadline.timeRemaining && deadline.timeRemaining() < 3 && batch.length > 0) { stopped = true; break; }
       w.classList.add('cv-measure');
-      const h = w.offsetHeight; // 可见态量真高；同片内多次读只付一趟布局（类摘掉后 cv 记忆接管）
-      w.classList.remove('cv-measure');
-      cvMeasured.add(w);
-      if (h > 0) { acc.sum += h; acc.n++; }
-      done++;
-      if (done >= CV_BATCH) break;
+      batch.push(w);
+      if (batch.length >= CV_BATCH) break;
     }
     if (!stopped) i++; // 预算中断时游标停在本轮：下片重扫它（已量的 cvMeasured 跳过，不重付）
+  }
+  if (batch.length) {
+    /* 纯读→写两段（2026-12 抽搐四修）：旧版读一个就 cvNoteHeight 写一次 inline ——
+       style 写使布局失效，下一个 offsetHeight 又强制重算，「一片一趟布局」是假的。
+       先把高度全读完（首个读付一趟布局，其余命中同帧缓存），再统一记账。 */
+    const heights = batch.map((w) => w.offsetHeight);
+    batch.forEach((w, k) => {
+      cvMeasured.add(w);
+      const h = heights[k];
+      if (h > 0) { acc.sum += h; acc.n++; cvNoteHeight(sess.id, w, h); } // 真高持久账（抽搐二修①）
+    });
+    for (const w of batch) w.classList.remove('cv-measure'); // 统一摘类：占位换真高只在这一刻发生一次
+    done = batch.length;
   }
   cvWarmCursors.set(box, i);
   calibrateCvEst(box, sess.id, acc);
@@ -1680,7 +1860,16 @@ function renderMessages(keepScroll) {
     if (hit && hit.sig === sig && !nextMsg.has(msg.id) && !nodePaintsShort(hit.node, msg)) {
       nextMsg.set(msg.id, hit); return hit.node;
     }
-    const node = buildMessageNode(msg);
+    /* 真高账销账只认「内容真变了」（2026-12 抽搐四修，真库回放 warm jumps=19 的根）：
+       旧版只要走重建就销账 —— 但**缓存缺席 ≠ 内容变了**：节点缓存 LRU 只留 3 条，
+       切回被淘汰的会话整棵重建，hit=undefined 把持久账逐条销光，cvApplyLedger 拿不到数，
+       上百个 wrap 全回 420 估值 ⇒ 热切地形照样逐片变（账白记了）。
+       现在只有 hit 在且 sig 不等（内容真改）才销；缓存缺席/重复节点/画短了重建都保留账。 */
+    if (hit && hit.sig !== sig) {
+      const s = activeSession();
+      if (s) cvForgetHeight(s.id, msg.id);
+    }
+    const node = buildMessageNode(msg, sess.id);
     // 同一条消息本轮出现两次（畸形数据）时不覆盖缓存：留下第一次那个，第二次每轮现建，
     // 免得两处共用同一个节点（appendChild 会把第一处搬走，屏上少一条）
     if (!nextMsg.has(msg.id)) nextMsg.set(msg.id, { node, sig });
@@ -1740,6 +1929,9 @@ function renderMessages(keepScroll) {
   if (lastPaint.sid !== sess.id || lastPaint.kind !== 'full') {
     cvWarmCursors.delete(box);
     resetCvEstOnSwitch(box, sess.id);
+    /* 冷切同步量高（抽搐四修）：落点之前把地形钉成真高 —— 首访整屏量一次，
+       热切只按账补 inline。落在假地形上再让泵边量边追 = 白屏 + 横跳的根。 */
+    cvColdMeasureNow(box, sess);
   }
   scheduleCvWarm(); // 首滚掉帧治理，见 calibrateCvEst 头注
   syncMsgSearch(); // 检索列表对账：换会话作废 + 高亮节点被换掉摘引用（O(1)，见 msg-search.js）
@@ -2421,7 +2613,7 @@ function switchSession(id) {
   }
   // 并行改造：切走不再打断生成——原会话在后台继续跑，跑完侧栏指示熄灭并闪任务栏
   // 切走前存阅读位（节点锚，非裸 scrollTop）：切回来按锚恢复，不落底、不钉假总高
-  if (cur && cur.loaded !== false) rememberScrollSnap(cur.id);
+  if (cur && cur.loaded !== false) { cvHarvestOnLeave(cur.id); rememberScrollSnap(cur.id); }
   clearToolConfirmUI(true); // 只摘掉确认条 DOM，不动后台流自己的待决项
   if (state.draft && state.draft.messages.length === 0) state.draft = null; // 空草稿丢弃
   state.draft = null;
@@ -3353,8 +3545,12 @@ function repaintFinishedMessage(sess, msg) {
   if (!sess || !msg) return;
   const old = document.querySelector(`[data-mid="${msg.id}"]`);
   if (!old || !old.parentNode) return; // 不在屏上（折叠 / 别的会话）：交给下一次 renderMessages
+  /* 收尾重建：真高账销掉（2026-12 抽搐二修）—— 流式期间画的是 st.shown 前缀，
+     收尾按 msg.content 重建，高度变了；旧账/旧 inline 留着就是假占位。 */
+  cvForgetHeight(sess.id, msg.id);
+  if (old.style && old.style.containIntrinsicSize) old.style.removeProperty('contain-intrinsic-size');
   let node;
-  try { node = buildMessageNode(msg); } catch { return; } // 建不出来就不动它，别把好节点弄没
+  try { node = buildMessageNode(msg, sess.id); } catch { return; } // 建不出来就不动它，别把好节点弄没
   old.parentNode.replaceChild(node, old);
   const cached = sessNodeCaches.get(sess.id);
   if (cached && cached.msg && cached.msg.has(msg.id)) {
@@ -5021,9 +5217,10 @@ function bind() {
   };
   globalThis.fitMessagesPadding = fitMessagesPadding;
   new ResizeObserver(fitMessagesPadding).observe($('#composer'));
-  window.addEventListener('resize', () => { invalidateInputFit(); fitMessagesPadding(); });
+  window.addEventListener('resize', () => { invalidateInputFit(); fitMessagesPadding(); invalidateCvHeights(); });
   // 侧栏开合不改窗宽、不触发 resize，但 #input 宽度变了折行数就变 —— 缓存必须作废
-  $('#rail-toggle').addEventListener('click', invalidateInputFit);
+  // （真高账同理：栏宽变 → 消息折行变 → 账全作废，见 invalidateCvHeights 头注）
+  $('#rail-toggle').addEventListener('click', () => { invalidateInputFit(); invalidateCvHeights(); });
   fitMessagesPaddingNow(); // 首帧同步垫好：boot 后第一次 renderMessages 的落底判定要用真避让值
   initImageViewer(); // 大图查看器：翻页钮/底栏/键盘（←/→/Esc）都在里面绑
 

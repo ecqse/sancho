@@ -88,8 +88,16 @@
      followBottom 语义与旧版逐字一致（占 id 会改「动画进行中」的对外口径）；与
      maintainReadAnchor 的互斥改走 restoreAnchor 开头的手势宽限窗（见彼处）。 */
   let settleGen = 0;
+  /* 在飞复核链计数（2026-12 抽搐二修）：app.js 的 cv 预热泵要避让「落点链活着」的窗口
+     （ScrollMap.settleActive）—— 冷会话首跑的量高片会真改地形，与复核链同帧 = 互拽。
+     计数只在**本代际**的链上增减：出生 +1，退出（收敛/超试/代际作废/离树）-1；
+     代际作废的旧链退出时不减新链的账（gen 不符只 return，不减 —— 它的 +1 记在旧代际，
+     cancelScrollAnim 递增代际时统一清零重记）。 */
+  let settleLive = 0;
+  function settleActive() { return settleLive > 0; }
   function cancelScrollAnim() {
     settleGen++; // 在飞的跨帧复核链下一帧自灭（捕获代际不符即退出，不再写 scrollTop）
+    settleLive = 0; // 旧代际的账一笔勾销（旧链退出时 gen 不符、不会再减）
     if (scrollAnimId) {
       caf(scrollAnimId);
       scrollAnimId = 0;
@@ -196,9 +204,10 @@
       // 代际闸（见 cancelScrollAnim 头注）：被 cancel / 新链顶替 / 锚节点离树（换会话）即自灭。
       let calm = 0, tries = 0;
       const gen = settleGen;
+      settleLive++;
       const settle = () => {
         // isConnected 严格 true 才判离树（undefined = 宿主没提供该键，如单测桩，不据此自灭）
-        if (gen !== settleGen || node.isConnected === false) return;
+        if (gen !== settleGen || node.isConnected === false) return; // 代际作废：账已在 cancel 清零，不减
         const a = anchor();
         if (Math.abs(a - box.scrollTop) >= 2) {
           box.scrollTop = a;
@@ -206,7 +215,7 @@
           void box.offsetHeight;
           calm = 0;
         } else calm++;
-        if (calm >= 2 || ++tries >= 8) { smoothScrollTo(anchor(), dur); return; }
+        if (calm >= 2 || ++tries >= 8) { settleLive--; smoothScrollTo(anchor(), dur); return; }
         raf(settle);
       };
       raf(settle);
@@ -496,9 +505,10 @@
     // 代际闸 + 离树闸（见 cancelScrollAnim 头注）：再切会话 / 锚节点被换掉即自灭，绝不拿旧锚拽新屏。
     let calm = 0, tries = 0;
     const gen = settleGen;
+    settleLive++;
     const settle = () => {
       // isConnected 严格 true 才判离树（undefined = 宿主没提供该键，如单测桩，不据此自灭）
-      if (gen !== settleGen || node.isConnected === false) return;
+      if (gen !== settleGen || node.isConnected === false) return; // 代际作废：账已在 cancel 清零，不减
       const a = anchor();
       if (Math.abs(a - box.scrollTop) >= 2) {
         box.scrollTop = a;
@@ -507,6 +517,7 @@
         calm = 0;
       } else calm++;
       if (calm >= 2 || ++tries >= 8) {
+        settleLive--;
         // 贴底快照收尾吸到真底：锚条真高与离开时可能差几像素，不吸就「差一口气没到底」
         if (snap.pinned && isPinned()) { box.scrollTop = box.scrollHeight; noteProgScroll(box.scrollTop); }
         return;
@@ -519,7 +530,7 @@
 
   return {
     configure,
-    isAnimating, cancelScrollAnim, smoothScrollTo, smoothScrollToNode,
+    isAnimating, cancelScrollAnim, smoothScrollTo, smoothScrollToNode, settleActive,
     captureAnchor, restoreAnchor,
     isPinned, followBottom, maybeScroll, resumeFollow, maintainAnchor, maintainReadAnchor, invalidateReadAnchor,
     reserveAnchorRoom, maintainSpacer, reclaimSpacer, noteProgScroll,
