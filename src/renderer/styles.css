@@ -387,7 +387,15 @@ body.rail-only #session-panel {
       豁免 cv 后立刻命中 ⇒ 不是 sticky 的锅，是 cv 相关性判定与「祖先盒出屏但 sticky 后代
       仍该可见」的组合 bug。豁免只影响**正展开思考**的那一两个 wrap（罕见且通常在读），
       性能收益不受损。别把这条豁免删了「优化」—— 删了就是吸顶胶囊点不动。 */
-.msg-wrap { content-visibility: auto; contain-intrinsic-size: auto none auto 420px; }
+.msg-wrap { content-visibility: auto; contain-intrinsic-size: auto none auto var(--cv-est, 420px); }
+/* cv 冷区预热（app.js cvWarmPump）：空闲片里分批挂这个类强制可见 → 量真高 → 摘掉，
+   cv:auto 的尺寸记忆留下，首滚不再付「估值→真值」的整页布局。只在预热瞬间挂着，
+   常驻样式不受影响；别拿它当常规豁免用（那等于退回无 cv 的整页布局）。 */
+.msg-wrap.cv-measure { content-visibility: visible; }
+/* --cv-est：每会话实测均高（app.js calibrateCvEst 写，inline 在 #messages 上，子 wrap 继承）。
+   420 是全局校准的兜底；会话轮高偏离它越远，首滚「估值→真值」的整页布局越贵 ——
+   sj-probe 实锤：冷区匀速滚 150 帧掉 12 帧（全是 33ms 双倍帧）、scrollHeight 缩水 2.4%，
+   同区第二遍只掉 1 帧。均高按会话校准后冷区占位 ≈ 真高，首滚掉帧与滚动条总长缩水一起收敛。 */
 .msg-wrap:has(.thinking-details[open]) { content-visibility: visible; }
 /* ⑤ **最后一轮必须豁免 cv**（2026-12 用户报「输入完界面纯白」「输出完了才跳回」，blank-probe 实锤）：
    发送/流式/收尾都发生在最后一轮，而它刚建出来时 cv 只有 420px 占位高 —— 「底部」是估值撑的

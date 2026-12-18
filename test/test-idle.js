@@ -514,12 +514,18 @@ function startOnce(params) {
     check('接线：渲染看门狗（不依赖 rAF 那一层）每轮都跑自检',
       idxDog > 0 && srcN.slice(idxDog, idxDog + 1200).indexOf('paintLagSweep(now)') > 0);
     const idxSweep = srcN.indexOf('function paintLagSweep(now)');
+    // 窗口按「函数起点到下一个顶层函数」取，不再钉死 3600 字符 —— 函数体长注释/加一行
+    // 都会把远处的接线挤出窗口造成假红（2026-12 tailPaintAt 清零行实锤过一次）。
+    const sweepEnd = srcN.indexOf('\nfunction ', idxSweep + 10);
+    const sweepSrc = srcN.slice(idxSweep, sweepEnd > 0 ? sweepEnd : idxSweep + 6000);
     check('接线：流式与已收尾两条路都就地重画（updateStreamingNode / repaintFinishedMessage）',
       idxSweep > 0 &&
-      srcN.slice(idxSweep, idxSweep + 3600).indexOf('updateStreamingNode(st)') > 0 &&
-      srcN.slice(idxSweep, idxSweep + 3600).indexOf('repaintFinishedMessage(sess, msg)') > 0);
+      sweepSrc.indexOf('updateStreamingNode(st)') > 0 &&
+      sweepSrc.indexOf('repaintFinishedMessage(sess, msg)') > 0);
     check('接线：流式那一侧重画前清 liveText（不清会命中尾段缓存被整段跳过）',
-      idxSweep > 0 && /st\.liveText = null;[\s\S]{0,200}?updateStreamingNode\(st\)/.test(srcN.slice(idxSweep, idxSweep + 3600)));
+      idxSweep > 0 && /st\.liveText = null;[\s\S]{0,300}?updateStreamingNode\(st\)/.test(sweepSrc));
+    check('接线：流式那一侧同时清尾段节流窗 tailPaintAt（自愈重画不许被节流欠账）',
+      idxSweep > 0 && /st\.tailPaintAt = 0;[\s\S]{0,300}?updateStreamingNode\(st\)/.test(sweepSrc));
     const stamps = (srcN.match(/dataset\.paintedLen = String\(/g) || []).length;
     check('两条渲染路径都记账（dataset.paintedLen，实测 ' + stamps + ' 处，须 ≥2）', stamps >= 2);
     check('接线：留痕走 app:note（渲染层没有写文件的能力，别指望 DevTools 控制台）',

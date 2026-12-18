@@ -1436,6 +1436,86 @@ function rememberScrollSnap(sid) {
   while (sessScrollSnaps.size > 32) sessScrollSnaps.delete(sessScrollSnaps.keys().next().value);
 }
 
+/* ---------------- cv 占位估值按会话校准（2026-12 sj-probe：首滚「一顿一顿」） ----------------
+   症状与实锤：content-visibility:auto 的冷区（没见过真高的 wrap）用 --cv-est 占位，首滚每进
+   一轮就把占位换成真高 —— 一次整页布局，帧被拉成 33ms 双倍帧（sj-probe：冷区 150 帧掉 12 帧，
+   同区第二遍只掉 1 帧；scrollHeight 缩水 2.4% = 滚动条总长边滚边变，thumb 跟着跳步）。
+   处置：把「屏外轮的真实高度」在**空闲时**分批付掉，首滚时占位≈真高，布局账已结清。
+   手法：给 wrap 挂 .cv-measure（content-visibility:visible 豁免，见 styles.css），挂一批 →
+   读一次 offsetHeight（一批只付一趟布局）→ 摘类。cv:auto 的「auto 记忆」在可见态量到的真高
+   会留下，摘类后占位即用真值。每帧至多 CV_BATCH 个、只在 requestIdleCallback 的空闲片里跑，
+   滚动/流式进行中让路（deadline.timeRemaining 不够就下一片）。
+   纪律：
+   ① 只量**当前会话**的 wrap，切会话即作废重来（WeakSet 记见过的节点，LRU 缓存复用的节点不重付）；
+   ② 末轮/展开思考的 wrap 本来就豁免 cv（styles.css），跳过不量；
+   ③ 量完顺手把均高写进 --cv-est（inline 在 #messages，子 wrap 继承）：**没来得及量的**冷区
+      占位也接近真高 —— 这是「估值校准」那一半，量真高是「预热」那一半，两半都收敛首滚掉帧。
+   ④ 只读几何 + 挂摘一个 class，不碰 scrollTop、不碰消息数据；渲染重画换掉的节点自然重进队列。 */
+const CV_BATCH = 6;               // 每空闲片最多量几个 wrap（一批一趟布局，实测 240 轮均高 ~800px，
+                                  // 6 个 ≈ 半屏内容，单片布局成本与一次滚轮帧同量级）
+const CV_SCAN_MAX = 48;           // 每片最多**看**多少个 wrap（找没量过的也要走查询，别把整会话扫穿）
+const cvMeasured = new WeakSet(); // 量过真高的 wrap（节点级记忆，随节点销毁自动消失）
+const cvWarmCursors = new WeakMap(); // box → 扫描游标（量到第几个孩子；LRU 缓存换树也不从头扫）
+const cvEstAcc = new WeakMap();      // box → { sum, n } 真高样本账（校准用，跨片累计）
+let cvWarmRaf = 0;
+function calibrateCvEst(box, samples) {
+  // 均高只认真高样本（预热时顺手采的 offsetHeight）。**不在这里读几何** ——
+  // 对没量过的 wrap 读 offsetHeight 正是本函数要摊掉的整页布局，校准自己再付一遍就白干了。
+  if (!samples || samples.n < 8) return; // 样本太少不校准（短会话/刚开屏，420 兜底够用）
+  const est = Math.max(120, Math.min(2400, Math.round(samples.sum / samples.n)));
+  const want = est + 'px';
+  if (box.style.getPropertyValue('--cv-est') !== want) box.style.setProperty('--cv-est', want);
+}
+function cvWarmPump(deadline) {
+  cvWarmRaf = 0;
+  const box = $('#messages');
+  if (!box || !box.isConnected) return;
+  const sess = activeSession();
+  if (!sess || document.body.classList.contains('no-msgs')) return;
+  // 流式进行中让路：吐字帧的预算留给吐字（末轮本来就豁免 cv，冷区预热不急这一时）
+  if (state.streams.size) { cvWarmSchedule(1200); return; }
+  const kids = box.children;
+  let i = cvWarmCursors.get(box) || 0;
+  // 样本账按 box 累计（LRU 缓存复用节点时本片可能 0 新样本，校准仍要用历史账）
+  let acc = cvEstAcc.get(box);
+  if (!acc) { acc = { sum: 0, n: 0 }; cvEstAcc.set(box, acc); }
+  let done = 0, scanned = 0, stopped = false;
+  while (i < kids.length && scanned < CV_SCAN_MAX && done < CV_BATCH && !stopped) {
+    const rd = kids[i]; scanned++;
+    if (!rd.classList || !rd.classList.contains('round')) { i++; continue; }
+    for (const w of rd.children) {
+      if (!w.classList.contains('msg-wrap') || cvMeasured.has(w)) continue;
+      if (w.querySelector('.thinking-details[open]')) { cvMeasured.add(w); continue; } // 豁免 cv 的不用量
+      if (deadline && deadline.timeRemaining && deadline.timeRemaining() < 3 && done > 0) { stopped = true; break; }
+      w.classList.add('cv-measure');
+      const h = w.offsetHeight; // 可见态量真高；同片内多次读只付一趟布局（类摘掉后 cv 记忆接管）
+      w.classList.remove('cv-measure');
+      cvMeasured.add(w);
+      if (h > 0) { acc.sum += h; acc.n++; }
+      done++;
+      if (done >= CV_BATCH) break;
+    }
+    if (!stopped) i++; // 预算中断时游标停在本轮：下片重扫它（已量的 cvMeasured 跳过，不重付）
+  }
+  cvWarmCursors.set(box, i);
+  calibrateCvEst(box, acc);
+  if (i < kids.length) cvWarmSchedule(0); // 没量完：下一空闲片从游标继续
+}
+let cvWarmTimer = 0;
+function cvWarmSchedule(delayMs) {
+  if (cvWarmRaf || cvWarmTimer) return;
+  const go = () => {
+    cvWarmTimer = 0;
+    if (typeof requestIdleCallback === 'function') cvWarmRaf = requestIdleCallback(cvWarmPump, { timeout: 800 });
+    else cvWarmRaf = requestAnimationFrame(() => cvWarmPump(null));
+  };
+  if (delayMs > 0) cvWarmTimer = setTimeout(go, delayMs);
+  else go();
+}
+/* 入口：renderMessages 画完真身后调（空态/占位不调）。不立即量 —— 排进空闲片，
+   把「首滚前的布局账」摊到用户还没开始滚的那几百毫秒里。 */
+function scheduleCvWarm() { cvWarmSchedule(180); }
+
 function renderMessages(keepScroll) {
   const box = $('#messages');
   watchInsert(box, 'messages'); // 产房留痕：同一条消息若绕过 round 直接插进来，这里能抓到栈
@@ -1592,6 +1672,10 @@ function renderMessages(keepScroll) {
     for (const el of cur) if (!want.has(el)) el.remove();
   }
   retainSessionCache(sess.id, nextMsg, nextRound, nextDiv);
+  // cv 冷区预热：换了一屏内容（切会话/首次加载）游标归零重扫；同会话重画节点多半复用，
+  // 游标接着走（新节点若插在游标前，下次换屏重扫兜住；cvMeasured 按节点记，不重付）
+  if (lastPaint.sid !== sess.id || lastPaint.kind !== 'full') cvWarmCursors.delete(box);
+  scheduleCvWarm(); // 首滚掉帧治理，见 calibrateCvEst 头注
   syncMsgSearch(); // 检索列表对账：换会话作废 + 高亮节点被换掉摘引用（O(1)，见 msg-search.js）
   if (keepScroll) { box.scrollTop = prevTop; noteProgScrollTop(box.scrollTop); }
   else {
@@ -1824,6 +1908,12 @@ function splitBlocks(text) {
   return blocks;
 }
 
+/* 尾段全量重画的节流窗（2026-12 sj2-probe）：非纯散文尾段每帧 marked+DOMPurify 全量重建，
+   是流式期间滚动掉帧的主负载之一（150 帧掉 8 帧）。90ms ≈ 5~6 帧一档：结构尾段（标题/围栏/
+   表格）的视觉更新本来就以「块」为粒度，90ms 内的中间态人眼分辨不出；纯散文快路不经此窗。
+   上限纪律：必须远小于 paintLagSweep 的 PAINT_LAG_MIN_MS(1000)，欠账才轮不到自愈层出手。 */
+const TAIL_REBUILD_MS = 90;
+
 /* 尾段「追加式快路」的准入判定（纯函数，test-stream-append 直测）。
    为什么要有这条快路（2026-12「Word 的就是看着丝滑」）：旧实现尾段每变一次就
    marked.parse + DOMPurify + innerHTML 整段重建 —— 断行点每帧重算，长段落每帧全量重排，
@@ -1926,6 +2016,30 @@ function renderStreamingMarkdown(node, st) {
   const liveText = blocks[blocks.length - 1];
   if (st.liveText !== liveText) {
     const prev = st.liveText;
+    /* 尾段重画降频（2026-12 sj2-probe 实锤：带标题/围栏的尾段进不了纯散文快路，每帧
+       marked+DOMPurify 全量重建，流式期间上滚阅读 150 帧掉 8 帧）：非快路的重画至多
+       每 TAIL_REBUILD_MS 一次，跳过的帧只欠账不画。四条纪律：
+       ① 纯散文快路不受节流（Word 手感逐帧保留，g3/g7 断言钉着）；
+       ② **块边界帧必画**（blocks.length 变了）：新块当帧建骨架、旧尾块当帧转 done ——
+          节流只作用于「同一尾块内长字」，块结构与全量路径逐帧一致；节流窗内跨过块边界时
+          prev 是旧尾块文本，新尾块首帧 prev 不匹配 → 必走全量建骨架，正确性不依赖前缀；
+       ③ 节流只在「纯延长」时生效：文本被改写（看门狗补绘/重试回退）必须当帧重画，
+          不许拿旧画面欠账；
+       ④ 欠账兜底：paintedLen 只在真画后写，paintLagSweep 的 1s 门槛远大于节流窗；
+          收尾走 finalize 整条重画，最后一笔不会丢。
+       ⚠ 本块只决定「画不画」，**不写 st.liveText** —— 缓存键在下面真画的分支里记，
+       必须只记「画上去的」，否则下一帧 prev=没画过的文本，快路 tn.nodeValue === prev
+       恒假、全量路径拿错基线。 */
+    const nowTs = performance.now();
+    const isExtend = typeof prev === 'string' && liveText.startsWith(prev);
+    if (isExtend && st.tailBlocks === blocks.length && !canFastAppend(prev, liveText) &&
+        st.tailPaintAt && nowTs - st.tailPaintAt < TAIL_REBUILD_MS) {
+      /* 欠账帧：尾段 DOM 一律不碰（光标也不挪 —— 它钉在「已画文字的末尾」才诚实，
+         挪进旧文本的行尾反而悬在字中间）。paintedLen 不写，paintLagSweep 的账照旧。 */
+      return;
+    }
+    st.tailPaintAt = nowTs;
+    st.tailBlocks = blocks.length;
     st.liveText = liveText;
     /* 快路：单行纯散文的纯延长 → 只追加末位文本节点。liveEl 里必须是「恰好一个 <p>、
        p 里恰好一个文本节点」的骨架（上一次全量渲染留下的）；形状对不上就回落全量。
@@ -2267,6 +2381,7 @@ function switchSession(id) {
     st.lastReleaseAt = performance.now();
     st.lastSec = -1; // 等待期走秒的节流键：置 -1 让下一帧重画一次
     st.liveText = null;
+    st.tailPaintAt = 0; // 尾段节流窗一并清零：新搭的节点第一帧必须全量画（别拿旧时钟欠账）
     updateStreamingNode(st); // 按 st.shown / st.thinkBuf / st.phase 把气泡补绘出来
   }
   // 切到一个正等你点确认的会话：立刻补弹确认条（它之前只在侧栏亮着标记）。
@@ -3921,6 +4036,7 @@ function paintLagSweep(now) {
     // 不清的话「同一段文字」会命中缓存被整段跳过（switchSession 的补绘踩过同一个坑）。
     if (st) {
       st.liveText = null;
+      st.tailPaintAt = 0; // 节流窗清零：自愈重画必须当帧全量（欠账不能欠到自愈头上）
       try { updateStreamingNode(st); } catch (e) { noteRenderError('paintLagSweep.updateStreamingNode', e); }
     } else if (msg) {
       try { repaintFinishedMessage(sess, msg); } catch (e) { noteRenderError('paintLagSweep.repaintFinishedMessage', e); }

@@ -65,13 +65,21 @@ if (process.env.STREAM_APPEND_CHILD) {
     L.push('(new Function(P.tableRepair))();');
     L.push('const style = document.createElement("style"); style.textContent = P.css; document.head.appendChild(style);');
     L.push('const state = { streaming: null, sessions: [] };');
+    // TAIL_REBUILD_MS：从 app.js 源码切真值（尾段重画节流窗，2026-12 sj2-probe）——不复制字面量，
+    // 产品改窗这里跟着变；切不到就红（护栏在父进程侧另钉一条）。
+    const tailMs = /const TAIL_REBUILD_MS = (\d+);/.exec(appSrc);
+    if (!tailMs) throw new Error('app.js 里找不到 TAIL_REBUILD_MS');
+    L.push('const TAIL_REBUILD_MS = ' + tailMs[1] + ';');
+    // 注入的函数住在 new Function 的作用域里，外层 const 对它们不可见 —— 常量必须拼进函数源串
     L.push('(new Function("state", "marked", "DOMPurify", "TableRepair", "hljs",');
-    L.push('  P.fns + NL + "this.splitBlocks=splitBlocks;this.canFastAppend=canFastAppend;this.isPlainProse=isPlainProse;" +');
+    L.push('  "const TAIL_REBUILD_MS = " + ' + JSON.stringify(tailMs[1]) + ' + ";" + NL + P.fns + NL + "this.splitBlocks=splitBlocks;this.canFastAppend=canFastAppend;this.isPlainProse=isPlainProse;" +');
     L.push('  "this.renderMarkdown=renderMarkdown;this.renderStreamingMarkdown=renderStreamingMarkdown;"');
     L.push(')).call(window, state, window.marked, window.DOMPurify, window.TableRepair, { highlightElement() {} });');
     L.push('const mk = () => { for (const old of Array.from(document.body.querySelectorAll(".md"))) old.remove(); const d = document.createElement("div"); d.className = "md"; document.body.appendChild(d); return d; };');
-    L.push('const st0 = () => ({ shown: "", liveText: null, phase: "answer", fastAppends: 0, tailRebuilds: 0 });');
+    L.push('const st0 = () => ({ shown: "", liveText: null, phase: "answer", fastAppends: 0, tailRebuilds: 0, tailPaintAt: 0, tailBlocks: 0 });');
     L.push('const feed = (node, st, text) => { st.shown = text; renderStreamingMarkdown(node, st); };');
+    // 强制画帧：把节流时钟拨回窗外（组 4/5 的「下一帧必须画出来」断言用；节流本身组 8 专测）
+    L.push('const feedNow = (node, st, text) => { st.tailPaintAt = 0; feed(node, st, text); };');
     L.push('const cursorOf = (node) => node.querySelector(".stream-cursor");');
     L.push('const liveBlock = (node) => { const bs = node.querySelectorAll(":scope > .md-block"); return bs[bs.length - 1]; };');
     // 组 1：canFastAppend 纯函数正反例
@@ -141,12 +149,12 @@ if (process.env.STREAM_APPEND_CHILD) {
     L.push('{');
     L.push('  const node = mk(); const st = st0();');
     L.push('  feed(node, st, "前面是散文");');
-    L.push('  feed(node, st, "前面是散文，后面**加粗**");');
+    L.push('  feedNow(node, st, "前面是散文，后面**加粗**");');
     L.push('  const strong = liveBlock(node).querySelector("strong");');
-    L.push('  feed(node, st, "前面是散文，后面**加粗**" + NL + NL + "| a | b |" + NL + "| --- | --- |" + NL + "| 1 | 2 |");');
+    L.push('  feedNow(node, st, "前面是散文，后面**加粗**" + NL + NL + "| a | b |" + NL + "| --- | --- |" + NL + "| 1 | 2 |");');
     L.push('  const table = node.querySelector("table");');
     L.push('  const fence = String.fromCharCode(96, 96, 96);');
-    L.push('  feed(node, st, st.shown + NL + NL + fence + "js" + NL + "const a = 1;");');
+    L.push('  feedNow(node, st, st.shown + NL + NL + fence + "js" + NL + "const a = 1;");');
     L.push('  out.g4 = {');
     L.push('    strongRendered: !!strong && strong.textContent === "加粗",');
     L.push('    tableRendered: !!table,');
@@ -182,6 +190,55 @@ if (process.env.STREAM_APPEND_CHILD) {
     L.push('  const withoutCursor = getComputedStyle(p).marginBottom === "0px";');
     L.push('  out.g6 = { withCursor, withoutCursor };');
     L.push('}');
+    // 组 8：尾段重画节流（2026-12 sj2-probe）——结构尾段同块长字按窗节流；块边界/改写/清缓存必画；
+    // 纯散文快路不受节流；窗过后欠账补上且与全量渲染逐字等价
+    L.push('{');
+    L.push('  const node = mk(); const st = st0();');
+    L.push('  const fence = String.fromCharCode(96, 96, 96);');
+    // ⚠ 围栏必须**闭合**：splitBlocks 的 inFence 态下空行不分块 —— 不闭合的话下面
+    // full2 的 \\n\\n 会被吸进围栏，「块边界帧」根本不存在（上一版 boundaryPainted 恒红的根因）。
+    L.push('  const base = fence + "js" + NL + "const a = 1;" + NL + fence;');
+    L.push('  feed(node, st, base);');
+    L.push('  const rb0 = st.tailRebuilds;');
+    L.push('  feed(node, st, base + NL + "const b = 2;");');
+    L.push('  const throttled = st.tailRebuilds === rb0;');
+    L.push('  const paintedOld = node.dataset.paintedLen === String(base.length);');
+    L.push('  st.tailPaintAt = 0;');
+    L.push('  feed(node, st, base + NL + "const b = 2;" + NL + "const c = 3;");');
+    L.push('  const caughtUp = node.dataset.paintedLen === String(st.shown.length);');
+    L.push('  const node2 = mk(); const st2 = st0();');
+    L.push('  feed(node2, st2, base);');
+    L.push('  const full2 = base + NL + NL + "新块带**记号**继续长";');
+    L.push('  feed(node2, st2, full2);');
+    // 块边界帧：新块骨架当帧建、旧尾块当帧转 done（节流只欠「同一尾块内长字」的账）。
+    // 新尾块若是纯散文，骨架已把全文画上（paintedLen 走快路语义），断言只钉块结构。
+    L.push('  const boundaryPainted = node2.querySelectorAll(":scope > .md-block").length === 2 && node2.children[0].dataset.done === "1";');
+    L.push('  st2.tailPaintAt = 0; feed(node2, st2, full2);');
+    L.push('  const boundaryCaughtUp = node2.dataset.paintedLen === String(full2.length);');
+    L.push('  const node3 = mk(); const st3 = st0();');
+    L.push('  feed(node3, st3, base + NL + "const a = 1;");');
+    L.push('  feed(node3, st3, base + NL + "const z = 9;");');
+    L.push('  const rewritePainted = node3.dataset.paintedLen === String(st3.shown.length);');
+    L.push('  const node4 = mk(); const st4 = st0();');
+    L.push('  const prose = "这是一段没有任何记号的中文散文它应当逐帧走快路不受节流窗影响";');
+    L.push('  feed(node4, st4, prose.slice(0, 10));');
+    L.push('  for (let i = 11; i <= prose.length; i++) feed(node4, st4, prose.slice(0, i));');
+    L.push('  const proseFast = st4.fastAppends >= prose.length - 11;');
+    L.push('  const ref8 = document.createElement("div"); ref8.className = "md-block";');
+    L.push('  renderMarkdown(ref8, st.shown, false);');
+    L.push('  const cl8 = liveBlock(node).cloneNode(true); const cc8 = cl8.querySelector(".stream-cursor"); if (cc8) cc8.remove();');
+    L.push('  out.g8 = {');
+    L.push('    throttledSameBlock: throttled,');
+    L.push('    paintedLenNotAdvanced: paintedOld,');
+    L.push('    caughtUpAfterWindow: caughtUp,');
+    L.push('    blockBoundaryAlwaysPaints: boundaryPainted,');
+    L.push('    boundaryCaughtUpAfterWindow: boundaryCaughtUp,');
+    L.push('    rewriteAlwaysPaints: rewritePainted,');
+    L.push('    proseFastPathUnthrottled: proseFast,');
+    L.push('    equalsFullRender: cl8.innerHTML.trim() === ref8.innerHTML.trim(),');
+    L.push('  };');
+    L.push('  notes.push("g8 rebuild=" + st.tailRebuilds + " fast=" + st4.fastAppends);');
+    L.push('}');
     // 组 7：P0-3 光标入行 —— 与末字同一行（Word 验收判据）+ 快路帧零 DOM 操作
     L.push('{');
     L.push('  const node = mk(); const st = st0();');
@@ -207,7 +264,7 @@ if (process.env.STREAM_APPEND_CHILD) {
     L.push('})()');
     const result = await win.webContents.executeJavaScript(L.join('\n')).catch((e) => ({ fatal: 'EXEC-REJECT ' + String((e && e.stack) || e) }));
     console.log('STREAM-APPEND-RESULT ' + JSON.stringify(result));
-    const groups = ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7'];
+    const groups = ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8'];
     const allOk = !result.fatal && groups.every((g) => result[g] && Object.values(result[g]).every(Boolean));
     app.exit(allOk ? 0 : 1);
   });
@@ -225,6 +282,10 @@ if (process.env.STREAM_APPEND_CHILD) {
   const rsm = cutFn('renderStreamingMarkdown');
   assert.ok(rsm.includes('canFastAppend(prev, liveText)'), '快路必须真接在尾段渲染上');
   assert.ok(rsm.includes('nodeValue = liveText'), '快路必须是文本节点追加，不是 innerHTML');
+  // 护栏 2b：尾段节流窗必须在（2026-12 sj2-probe：结构尾段每帧全量重建 = 流式滚动掉帧主负载）
+  assert.ok(/const TAIL_REBUILD_MS = \d+;/.test(appSrc), 'TAIL_REBUILD_MS 必须在（尾段重画节流窗）');
+  assert.ok(rsm.includes('TAIL_REBUILD_MS'), '节流窗必须真接在尾段重画上');
+  assert.ok(rsm.includes('st.tailBlocks === blocks.length'), '块边界帧必须绕过节流（新块当帧建骨架）');
   // 护栏 3：CSS 末块规则必须跳过光标（:last-child 会认到光标 span 上）
   const css = fs.readFileSync(path.join(root, 'src', 'renderer', 'styles.css'), 'utf8');
   assert.ok(css.includes('.md-block:not(:has(~ .md-block))'), '末块 margin 收口必须用 :not(:has(~ .md-block))（跳过光标）');
@@ -245,7 +306,7 @@ if (process.env.STREAM_APPEND_CHILD) {
   const r = JSON.parse(m[1]);
   assert.ok(!r.fatal, '子进程抛错：' + r.fatal);
   let pass = 0, fail = 0;
-  for (const g of ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7']) {
+  for (const g of ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8']) {
     for (const [k, v] of Object.entries(r[g] || {})) {
       if (v === true) { pass++; console.log('  ok  ' + g + '.' + k); }
       else { fail++; const line = 'FAIL  ' + g + '.' + k + ' :: ' + JSON.stringify(v); console.log(line); console.error(line); }
