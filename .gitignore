@@ -67,6 +67,21 @@ _scratch/
 *.pdf
 *.zip
 *.7z
+# 2026-12-18 补：WPS 老三样（et 表格 / wps 文字 / dps 演示）此前不在名单里，同属私人文档防线。
+*.et
+*.wps
+*.dps
 # 私人物品抽屉：个人文件只往这两个目录放，整目录忽略。
 personal/
 private/
+# 2026-12-18：简历等中文命名的个人 md 不在 _*.md 防线内，按「简历-*」前缀整类挡掉；
+# 以后私人 md 一律放 personal/ 或用「简历-」前缀命名。
+简历-*.md
+# 同日：搜索引擎抓页临时产物（查薪资行情留下的 html/xml），一次性参考，不入仓库。
+baidu_*.html
+bing_*.html
+bing_*.xml
+sogou_*.html
+so_*.html
+jobui_*.html
+maimai_*.html
