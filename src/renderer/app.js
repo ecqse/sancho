@@ -803,25 +803,47 @@ function attachedFilesOf(messages) {
 }
 
 // 缺失占位：虚线框 + 「图片缺失」，title 带引用前 12 位便于对账（老格式无引用则不带）
-function makeImgMissing(part) {
+// box（可选，2026-12 首开闪动修）：传入原 img 时占位框**继承它的显示尺寸** ——
+// 否则宽图（560×200）加载失败换成 84×84 小框，气泡矮一截、下方内容上移 = 首开「移了一下」。
+function makeImgMissing(part, box) {
   const ref = part && part.blobRef;
   const h = ref && ref.hash ? String(ref.hash).slice(0, 12) : '';
   const ph = document.createElement('div');
   ph.className = 'img-missing';
   ph.textContent = '图片缺失';
   ph.setAttribute('title', h ? `图片缺失（引用 ${h}…）` : '图片缺失');
+  if (box && box.w > 0 && box.h > 0) {
+    ph.style.width = Math.round(box.w) + 'px';
+    ph.style.height = Math.round(box.h) + 'px';
+    ph.style.display = 'flex';
+    ph.style.margin = '6px 6px 0 0';
+  }
   return ph;
 }
 
 // img.onerror：先把 src 解绑（否则某些路径下会自触发成重试死循环），再把节点换成占位框；只处理一次
 function onImgError(img, part) {
   img.addEventListener('error', () => {
+    const box = { w: img.offsetWidth, h: img.offsetHeight }; // 换节点前量显示尺寸（占位框继承，防高度跳）
     img.removeAttribute('src');
-    if (img.parentNode) img.parentNode.replaceChild(makeImgMissing(part), img);
+    if (img.parentNode) img.parentNode.replaceChild(makeImgMissing(part, box), img);
   }, { once: true });
 }
 
-function buildMessageNode(msg) {
+/* 缩略图显示尺寸（纯函数，test-thumb 钉着）：与 styles.css 的 max 约束同一把尺 ——
+   普通图 220×160、宽图（宽高比 ≥ 2.5）560×高不限，等比缩到框内。
+   为什么要在建节点时就定死尺寸：img 走 sancho-blob:// 自定义协议**异步**取字节，
+   不预设尺寸就是「加载前 0 高 → 解码后撑开」—— 首开量到的真高账是错的（偏小），
+   图到位后该条消息长高，下方内容被推走 = 用户报的「第一次打开移了一下/闪了一下」。
+   尺寸用 blobRef 里现成的 w/h（存图时主进程已解析），不等加载、不闪动。 */
+function thumbDisplaySize(br, wide) {
+  if (!br || !(br.w > 0) || !(br.h > 0)) return null;
+  const maxW = wide ? 560 : 220, maxH = wide ? Infinity : 160;
+  const k = Math.min(1, maxW / br.w, maxH / br.h);
+  return { w: Math.round(br.w * k), h: Math.round(br.h * k) }; // 取整与 inline px 同口径（亚像素差 <1px 不产生布局跳）
+}
+
+function buildMessageNode(msg, sid) {
   const wrap = document.createElement('div');
   wrap.className = 'msg-wrap ' + (msg.role === 'user' ? 'msg-user' : 'msg-ai');
   wrap.dataset.mid = msg.id;
@@ -847,14 +869,15 @@ function buildMessageNode(msg) {
         bubble.appendChild(span);
       } else if (part.type === 'image_url') {
         const src = displaySrcOfPart(part);
-        if (!src) { bubble.appendChild(makeImgMissing(part)); continue; } // 引用畸形：直接占位，不塞进 src
+        // 宽图自适应（2026-12）：UI 截图这类横条图（宽高比 ≥ 2.5）压进 220px 缩略图后小字全糊。
+        const br = part.blobRef;
+        const wide = !!(br && br.w > 0 && br.h > 0 && br.w / br.h >= 2.5);
+        const size = thumbDisplaySize(br, wide); // 显示尺寸建节点时定死（首开闪动修，见 thumbDisplaySize 头注）
+        if (!src) { bubble.appendChild(makeImgMissing(part, size)); continue; } // 引用畸形：直接占位，不塞进 src
         const img = document.createElement('img');
         img.className = 'thumb';
-        // 宽图自适应（2026-12）：UI 截图这类横条图（宽高比 ≥ 2.5）压进 220px 缩略图后小字全糊。
-        // 尺寸用 blobRef 里现成的 w/h（存图时主进程已解析），不等图片加载、不闪动；
-        // 老内嵌 dataUrl 图没有尺寸信息，维持原缩略图。放大只影响气泡显示，发送/存储字节不变。
-        const br = part.blobRef;
-        if (br && br.w > 0 && br.h > 0 && br.w / br.h >= 2.5) img.classList.add('is-wide');
+        if (wide) img.classList.add('is-wide');
+        if (size) { img.style.width = Math.round(size.w) + 'px'; img.style.height = Math.round(size.h) + 'px'; }
         img.src = src;
         img.alt = '图片';
         onImgError(img, part);

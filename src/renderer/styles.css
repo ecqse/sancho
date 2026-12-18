@@ -766,6 +766,9 @@ body.no-msgs #nav-bar { display: none; }
 .msg-user img.thumb {
   max-width: 220px;
   max-height: 160px;
+  /* 首开闪动修（2026-12）：有 blobRef 尺寸的图 app.js 已写 inline 宽高（加载前即占位）；
+     这里兜底没有尺寸的老内嵌 dataUrl 图 —— 至少占住缩略图框，加载后只缩不撑（高度不跳）。 */
+  min-height: 40px;
   border-radius: var(--radius-3);
   margin: 6px 6px 0 0;
   cursor: zoom-in;

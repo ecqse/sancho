@@ -368,6 +368,49 @@ console.log('\n[5] ctx-menu 的 copyImage / quote 分流');
     delete sandbox.window.getSelection;
   }
 
+  /* ---------------- [10] 缩略图显示尺寸（2026-12 首开闪动修） ----------------
+     报障：「第一次打开时对话框内容移了一下/闪了一下」—— img 走 sancho-blob:// 异步取字节，
+     不预设尺寸就是「加载前 0 高 → 解码后撑开」，首开真高账量到偏小值、图到位后长高推走下方内容。
+     修法：thumbDisplaySize 建节点时定死显示尺寸（blobRef 现成 w/h，与 CSS max 约束同一把尺）；
+     makeImgMissing 继承原图显示尺寸（宽图失败不再缩成 84×84 小框拽动布局）。 */
+  console.log('\n[10] thumbDisplaySize / makeImgMissing 尺寸继承');
+  {
+    const size = (w, h, wide) => inCtx(`thumbDisplaySize(${JSON.stringify({ w, h })}, ${!!wide})`);
+    check('普通图 220×160 框内等比：440×320 → 220×160', JSON.stringify(size(440, 320, false)) === '{"w":220,"h":160}');
+    check('普通竖图 1000×2000 → 80×160（高先顶框）', JSON.stringify(size(1000, 2000, false)) === '{"w":80,"h":160}');
+    check('小图 100×80 不放大（k≤1）', JSON.stringify(size(100, 80, false)) === '{"w":100,"h":80}');
+    check('宽图 2000×400 → 560×112（高不限）', JSON.stringify(size(2000, 400, true)) === '{"w":560,"h":112}');
+    check('宽图小图 300×100 不放大', JSON.stringify(size(300, 100, true)) === '{"w":300,"h":100}');
+    check('无尺寸（老内嵌 dataUrl）→ null（走 CSS 兜底）', size(0, 0, false) === null && inCtx('thumbDisplaySize(null, false)') === null);
+
+    const ph = inCtx('makeImgMissing({ blobRef: { hash: "' + H1 + '", ext: "png" } }, { w: 560, h: 112 })');
+    check('缺失占位继承显示尺寸（560×112，flex 块级）',
+      ph.style.width === '560px' && ph.style.height === '112px' && ph.style.display === 'flex', ph.style);
+    const ph2 = inCtx('makeImgMissing({ blobRef: { hash: "' + H1 + '", ext: "png" } })');
+    check('不传尺寸 → 老形状（84×84 由 CSS min 兜底，不写 inline）', !ph2.style.width && !ph2.style.height);
+
+    // onImgError：换节点前量显示尺寸 → 占位框继承（宽图失败不拽动布局）
+    // ⚠ 节点必须**在沙箱内**造并 fire：vm 跨 realm 的对象从外面改属性/调方法，
+    //    沙箱里的函数读不到（实测 style={} / handler 不触发）—— 一律 runInContext 串起来。
+    inCtx(`
+      var __img = document.createElement('img');
+      __img.offsetWidth = 560; __img.offsetHeight = 112;
+      var __parent = document.createElement('div');
+      __parent.appendChild(__img);
+      __parent.replaceChild = function (nw, old) { this.children[this.children.indexOf(old)] = nw; return old; };
+      __img.parentNode = __parent; // DOM 桩不自动维护 parentNode（真 DOM 有）—— 不补上 handler 走不到 replaceChild
+      onImgError(__img, { blobRef: { hash: '${H1}', ext: 'png' } });
+      __img.fire('error');
+    `);
+    // ⚠ 断言也在沙箱内算完再取回布尔/字符串：跨 realm 对象 JSON.stringify 成 {}（不可枚举），
+    //    拿回外面读属性不可靠 —— 只取原始值。
+    const phOk = inCtx(`(function(){ var s = __parent.children[0].style;
+      return __parent.children[0].className === 'img-missing' && s.width === '560px' && s.height === '112px'; })()`);
+    const phDump = inCtx(`__parent.children[0].className + '|' + __parent.children[0].style.width + '|' + __parent.children[0].style.height`);
+    check('error → 占位框继承 560×112（不是 84×84 小框）', phOk === true, phDump);
+    check('error 后 src 已解绑（防重试死循环）', inCtx('__img.src') === '' && inCtx('!__img._attrs.src'));
+  }
+
   console.log('\nIMAGE-VIEWER-TEST pass=' + pass + ' fail=' + fail);
   process.exitCode = fail ? 1 : 0;
 })();
