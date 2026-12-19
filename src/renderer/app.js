@@ -2630,6 +2630,7 @@ function switchSession(id) {
     });
   }
   renderMessages();
+  scheduleBlankCheck(); // 白屏九修快路：落点收敛后主动验一次绘制，没画立刻自愈（见 blankSweep 头注）
   const st = state.streaming;
   if (st) {
     // 切回来必须「补绘 + 秒数归零」（并行回归）：
@@ -4111,6 +4112,8 @@ function renderDog() {
   catch (e) { noteRenderError('renderDogStreams', e); }
   // 「屏上比数据短」自检：不依赖 rAF，所以帧停了它照样能发现、照样能就地补上（含已收尾的消息）
   try { paintLagSweep(now); } catch (e) { noteRenderError('paintLagSweep', e); }
+  // 「视口整块没绘制」巡检（白屏九修）：字数账全对但屏上没字的那一族，见 blankSweep 头注
+  try { blankSweep(now); } catch (e) { noteRenderError('blankSweep', e); }
 }
 
 function renderDogStreams(now, lateMs) {
@@ -4345,6 +4348,101 @@ try {
     try { paintLagSweep(performance.now()); } catch (e) { noteRenderError('visibilitychange', e); }
   });
 } catch { /* 同上 */ }
+
+/* ---------------- 白屏看门狗（2026-12 九修，用户实锤「内容本来在，点会话列表切过去整屏空白，
+   滑一下滚轮字才出来」） ----------------
+   病族与 blank7/8 同（cv:auto 冷区跳过绘制），但触发点是**切会话落点那一拍**：换屏 DOM +
+   程序写 scrollTop 在同一个任务里完成，cv 的「视口相关性」要等绘制帧才重算；落点复核链收敛后
+   不再写 scrollTop，若那几帧的相关性停在旧位置，视口就整块停在跳过绘制区 —— 数据/字数账全对
+   （paintLagSweep 判不出），直到用户滚轮带来新滚动事件才重算（= 「滑鼠标能出来」的形状）。
+   判据**不能**拿「rect 相交 + textContent 字数」：冷区 wrap 的 rect 是估值盒、字也在 DOM 里，
+   量出来「有字」是假绿（blank7 探针的 visTextOf 只够量「视口落在哪」，不够量「画没画」）。
+   这里用**命中测试**问绘制真相：cv 跳过绘制的子树不可命中 —— elementFromPoint 落进
+   .msg-bubble 里 = 真画了；落在 wrap/round/#messages 自己 = 没画（gap9/10 探针同口径）。
+   两层处置：
+   ① 快路：switchSession 落点后 300ms 主动验一次（settle ≤8 帧 ≈133ms 已收敛），没画立刻自愈；
+   ② 兜底：renderDog 每 500ms 巡检（不依赖 rAF），持续 ≥1s 没画即自愈。
+   自愈 = 整屏量高（账热时只补 inline）+ 按阅读位快照/真底重落 + 1px 往返逼相关性重算
+   （滚轮能治就是因为它带来了新滚动事件，这里人工造一个）；连自愈两次仍没画 → 整条重渲染
+   （重锤，同 paintLagSweep 纪律）。留痕 BLANK_SWEEP（同 PAINT_LAG：不许打断渲染）。
+   视图态不进 store；blankSweepStats 挂全局供探针行为级断言（blank9-probe ③）。 */
+const BLANK_MIN_MS = 1000;
+/* healsSinceOk：连续自愈次数（见到一帧真绘制即清零）——升级重锤的判据。
+   stats.heals 是累计取证账（只增不清），两者别混（blank9 三跑实锤：拿累计账当连续判据，
+   第一拍自愈就把 heals 顶到 ≥2，第二拍直接跳重锤，自愈路永远走不满两次）。 */
+const blankSweepStats = { checks: 0, heals: 0, rebuilds: 0, lastWhy: '' };
+let blankSince = 0;
+let blankHealsSinceOk = 0;
+let blankCheckTimer = 0;
+function viewportPainted() {
+  const box = $('#messages');
+  if (!box) return false;
+  const r = box.getBoundingClientRect();
+  if (r.height <= 0 || r.width <= 0) return false;
+  const x = r.left + r.width / 2;
+  // 三个采样点避开顶部标题带与底部输入区浮层（它们不在 #messages 流内，命中它们不算正文）
+  for (const f of [0.3, 0.5, 0.7]) {
+    const h = document.elementFromPoint(x, r.top + r.height * f);
+    if (h && h.closest && h.closest('.msg-bubble')) return true;
+  }
+  return false;
+}
+function healBlankViewport(why) {
+  const box = $('#messages');
+  const sess = activeSession();
+  if (!box || !sess || !sess.messages.length) return false;
+  blankSweepStats.heals++;
+  blankSweepStats.lastWhy = why;
+  try { cvColdMeasureNow(box, sess); } catch (e) { noteRenderError('blankSweep.cvColdMeasureNow', e); }
+  const snap = sessScrollSnaps.get(sess.id);
+  if (!(snap && restoreAnchor(snap))) {
+    box.scrollTop = box.scrollHeight; // 无快照：真底（末轮恒豁免 cv，真底可信）
+    noteProgScrollTop(box.scrollTop);
+  }
+  // 1px 往返：逼 cv 视口相关性重算（等价于用户滚一下滚轮，但阅读位一像素不丢）
+  const t = box.scrollTop;
+  box.scrollTop = t + 1;
+  void box.offsetHeight;
+  box.scrollTop = t;
+  noteProgScrollTop(box.scrollTop);
+  try {
+    if (window.api && window.api.note) {
+      window.api.note('BLANK_SWEEP', why + ' 视口无绘制 → 量高+重落+1px 往返（heals=' + blankSweepStats.heals + '）');
+    }
+  } catch { /* 留痕不许打断渲染 */ }
+  return true;
+}
+function blankSweep(now) {
+  const sess = activeSession();
+  const box = $('#messages');
+  if (!sess || !box || !sess.messages.length || sess.loaded === false ||
+      document.body.classList.contains('no-msgs')) { blankSince = 0; return; }
+  blankSweepStats.checks++;
+  if (viewportPainted()) { blankSince = 0; blankHealsSinceOk = 0; return; }
+  if (!blankSince) { blankSince = now; return; } // 第一次发现：只记时刻（瞬态空帧不算病）
+  if (now - blankSince < BLANK_MIN_MS) return;
+  blankSince = now; // 重新计时：自愈后仍没画，下一轮升级重锤
+  if (blankHealsSinceOk >= 2) {
+    blankHealsSinceOk = 0;
+    blankSweepStats.rebuilds++;
+    try { renderMessages(); } catch (e) { noteRenderError('blankSweep.renderMessages', e); }
+    try { if (window.api && window.api.note) window.api.note('BLANK_SWEEP', '自愈两次仍无绘制 → 整条重渲染'); } catch { /* 同上 */ }
+  } else {
+    blankHealsSinceOk++;
+    healBlankViewport('dog');
+  }
+}
+function scheduleBlankCheck() {
+  if (blankCheckTimer) clearTimeout(blankCheckTimer);
+  blankCheckTimer = setTimeout(() => {
+    blankCheckTimer = 0;
+    const sess = activeSession();
+    if (!sess || !sess.messages.length || sess.loaded === false) return;
+    if (document.body.classList.contains('no-msgs')) return;
+    if (!viewportPainted()) { blankSince = 0; healBlankViewport('switch'); }
+  }, 300);
+}
+Object.assign(globalThis, { viewportPainted, blankSweep, healBlankViewport, scheduleBlankCheck, blankSweepStats });
 
 /* ---------------- 从磁盘回拽当前会话：把「Ctrl+R」自动化 ----------------
    为什么必须另起一层：上面的 paintLagSweep 比的是「屏上 vs **渲染层内存里**的 msg」。如果内存本身就旧

@@ -63,8 +63,11 @@ if (report.longRestore) {
   if (!report.longRestore.anchorHeld) bad.push('长会话恢复后锚没钉住（off 漂 >8px）');
 }
 if (report.estIsolation) {
+  // 九修同批订正：「切后同帧必须已摘」自抽搐四修②（cvColdMeasureNow 同帧量整屏+校准）起
+  // 恒不成立 —— 摘完同帧落上的是**本会话自己的**估值，设计如此。真判据 = 归属对账
+  // （ownerIsShort：cvEstSid 记的是新会话）；值撞车（258/259 同夹具）不算污染。
   if (!report.estIsolation.estLanded) bad.push('长会话估值没落上（预热没跑，隔离断言无效）');
-  else if (!report.estIsolation.isolated) bad.push('估值隔离失败：切后=' + report.estIsolation.estRightAfterSwitch + ' 静置后=' + report.estIsolation.shortEstAfterSwitch + '（长会话值=' + report.estIsolation.longEst + '）');
+  else if (!report.estIsolation.isolated) bad.push('估值隔离失败：归属对账 ownerIsShort=' + report.estIsolation.ownerIsShort + ' 切后=' + report.estIsolation.estRightAfterSwitch + ' 静置后=' + report.estIsolation.shortEstAfterSwitch + '（长会话值=' + report.estIsolation.longEst + '）');
 }
 console.log(bad.length ? '⛔ ' + bad.join('；') : '✅ 切换稳定：无互拽写入、锚钉住、视口有内容、估值按会话隔离');
 process.exit(bad.length ? 1 : 0);
