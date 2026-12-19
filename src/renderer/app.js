@@ -1636,6 +1636,9 @@ function invalidateCvHeights() {
   scheduleCvWarm();
 }
 let cvWarmRaf = 0;
+/* 流式让路窗（白屏七修②③）：当前会话有流时，泵每片之间至少歇 120ms。
+   记时刻而不是排 timer —— cvWarmSchedule 的「已有排队就 return」闸会把让路 timer 吞掉/续期。 */
+let cvStreamYieldUntil = 0;
 function calibrateCvEst(box, sid, samples) {
   // 均高只认真高样本（预热时顺手采的 offsetHeight）。**不在这里读几何** ——
   // 对没量过的 wrap 读 offsetHeight 正是本函数要摊掉的整页布局，校准自己再付一遍就白干了。
@@ -1665,8 +1668,26 @@ function cvWarmPump(deadline) {
   if (!box || !box.isConnected) return;
   const sess = activeSession();
   if (!sess || document.body.classList.contains('no-msgs')) return;
-  // 流式进行中让路：吐字帧的预算留给吐字（末轮本来就豁免 cv，冷区预热不急这一时）
-  if (state.streams.size) { cvWarmSchedule(1200); return; }
+  /* 流式进行中让路，但**只让当前会话的流、且让路必须真能到期**（2026-12 白屏七修，blank7-probe 实锤）：
+     旧闸 `if (state.streams.size) { cvWarmSchedule(1200); return; }` 有三宗病：
+     ① 全局判据 —— 后台会话在跑（并行生成是常驻形态），用户正看的会话冷区**永远**不预热：
+        上百个 wrap 停在估值占位上，视口落在没量过的冷区 = 白屏；字数账全对 ⇒ paintLagSweep
+        判不出救不了；切走再切回走 cvColdMeasureNow 整屏量高才复活 —— 正是用户
+        「输出过程中白屏，滑滚轮没字，切别的对话再回来才有」的形状（探针 bg 场景 0/80 实锤）。
+     ② 1200ms 长让路 + 流式期间每帧重渲染路径反复 scheduleCvWarm —— 泵几乎不跑
+        （探针 fg 场景 3s 0/82 实锤），长流 + 上滚阅读照样落冷区白屏。
+     ③ 让路若走 cvWarmSchedule 的 timer，会被「已有排队就 return」的闸吞掉/续期，永远到不了期。
+     处置：后台流不占本屏布局预算，照常预热；当前会话有流时**每片之间歇 120ms**（≈7 帧，
+     吐字帧优先）—— 让路用「记时刻」而不是排 timer：窗内被调度到就直接 return（不重置时刻），
+     窗到点后的第一次调度照常量。泵本来就是分片带预算的（CV_BATCH + timeRemaining<3 即停），
+     与吐字帧互让靠片内预算，不是整段饿死。落点复核/用户滚动/缓动的让路闸在下面，原样不动。 */
+  if (state.streams.has(sess.id)) {
+    const now = performance.now();
+    if (now < cvStreamYieldUntil) { cvWarmSchedule(120); return; } // 让路窗内：排一片到点再来（不重置时刻）
+    cvStreamYieldUntil = now + 120;       // 本片放行，下一片至少歇 120ms
+  } else {
+    cvStreamYieldUntil = 0;
+  }
   /* 让路闸（2026-12 抽搐二修后重写）：
      ① 缓动动画在飞（ScrollMap.isAnimating）—— 预热改视口上方高度，恰和缓动落点互拽；
      ② 用户正在滚（is-scrolling 由 bind 的 wheel/touch 淡出挂摘，停手 1s 才摘）；
@@ -1727,12 +1748,31 @@ function cvWarmPump(deadline) {
        style 写使布局失效，下一个 offsetHeight 又强制重算，「一片一趟布局」是假的。
        先把高度全读完（首个读付一趟布局，其余命中同帧缓存），再统一记账。 */
     const heights = batch.map((w) => w.offsetHeight);
+    /* 视口上方地形补偿（2026-12 白屏七修④，用户「来回切 + 滚轮看，原对话位置有些会变」）：
+       本片把估值占位换成真高，视口**上方**的 wrap 高度一变，下方内容整体位移。浏览器
+       overflow-anchor 只锚**屏内可见**节点 —— 视口落在没量过的冷区（整屏跳过绘制）时
+       没有可锚节点，这一跳没人补；maintainReadAnchor 只在「当前会话有流且 follow=false」
+       时才跑，无流会话同样没人补。旧闸「有流就整段不预热」顺带掩盖了这条缝，泵恢复
+       干活后露出来。处置：摘类前记每个待量 wrap 的视口相对位置，摘类后对**顶线上方**
+       的 wrap 累加高度差，一次性补回 scrollTop（经 ScrollMap.noteProgScroll 登记，
+       scroll 监听不误判成用户上滚）。屏内/屏下的 wrap 不补（屏内交给 overflow-anchor，
+       屏下不影响视口）。只读几何不写 DOM 的两段式纪律不变：读在摘类前、补在摘类后。 */
+    const boxTop = box.getBoundingClientRect().top;
+    const aboveTops = batch.map((w) => w.getBoundingClientRect().top - boxTop);
     batch.forEach((w, k) => {
       cvMeasured.add(w);
       const h = heights[k];
       if (h > 0) { acc.sum += h; acc.n++; cvNoteHeight(sess.id, w, h); } // 真高持久账（抽搐二修①）
     });
     for (const w of batch) w.classList.remove('cv-measure'); // 统一摘类：占位换真高只在这一刻发生一次
+    let shift = 0;
+    batch.forEach((w, k) => {
+      if (aboveTops[k] < 0) shift += (w.getBoundingClientRect().top - boxTop) - aboveTops[k];
+    });
+    if (Math.abs(shift) >= 2) {
+      box.scrollTop = Math.max(0, box.scrollTop + shift);
+      ScrollMap.noteProgScroll(box.scrollTop);
+    }
     done = batch.length;
   }
   cvWarmCursors.set(box, i);
