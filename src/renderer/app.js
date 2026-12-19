@@ -1353,7 +1353,9 @@ function syncComposerLine() {
 // 该重排就得重排）—— 所以别把这条读成「换会话会变快很多」，下界在布局那儿。
 // 代价是内存：每条会话留一整棵 DOM 子树（最长那条 ~180 轮 ≈ 1.3 万节点），所以只留最近
 // SESS_CACHE_MAX 条，超出的按「最久没渲染」淘汰。淘汰掉的节点早被摘出 document，引用一断就回收。
-const SESS_CACHE_MAX = 3;
+/* 2026-12 视口分页同批 3→8：每棵缓存树现在只装视口窗那几十轮（见 sessViewFrom），
+   内存代价比整条会话时代低一个量级，8 条足够覆盖侧栏常用切换（热切不再整棵重建）。 */
+const SESS_CACHE_MAX = 8;
 const sessNodeCaches = new Map(); // sessId → { msg, round, div }（插入序即 LRU 序）
 
 // 轮容器内部的对齐：只在**节点身份**变了才动 DOM（回答收尾就只换那一条），
@@ -1456,6 +1458,60 @@ let lastPaint = { sid: null, kind: 'empty' };
    scrollTop —— cv 假总高下裸值跨会话必漂（论证在 scroll-map.js captureAnchor 头注）。
    上限与 SESS_CACHE_MAX 同量级即可：快照是几十字节的小对象，32 条足够覆盖侧栏常用切换。 */
 const sessScrollSnaps = new Map();
+
+/* ---------- 渲染视口分页（2026-12「用久了卡」的正解） ----------
+   只分页**视图**，不分页数据：sess.messages 全量在内存 —— send() 拼模型上下文、
+   sendSave/save-one 落盘、问题目录、对账读的都是它。在数据层截断轻则模型失忆，
+   重则拿截断历史覆盖磁盘真行（同阶段③「占位 [] 不许覆盖真行」一类事故）。
+   DOM 只建最近 VIEW_PAGE_ROUNDS 轮；「加载更早」每次向前扩一页（显式按钮，不做
+   滚到顶自动加载 —— 自动加载与跟随权/锚定泵抢 scrollTop，正是抽搐史的老雷区）。
+   sessViewFrom：sid → 窗起点（轮下标，0 = 全量）。视图态不进 store（同 composerOpen
+   先例）；上限 64 条 —— 记的是个数字，覆盖常用切换绰绰有余。 */
+const VIEW_PAGE_ROUNDS = 30;
+const sessViewFrom = new Map();
+function viewFromOf(sid, total) {
+  const v = sessViewFrom.get(sid);
+  if (v === undefined) return Math.max(0, total - VIEW_PAGE_ROUNDS); // 首访：只看最近一页
+  return Math.max(0, Math.min(v, Math.max(0, total - 1))); // 至少渲染最后一轮（流式豁免/真底判据都指着它）
+}
+function rememberViewFrom(sid, from) {
+  if (!sid) return;
+  sessViewFrom.delete(sid);
+  sessViewFrom.set(sid, from);
+  while (sessViewFrom.size > 64) sessViewFrom.delete(sessViewFrom.keys().next().value);
+}
+/* 「加载更早」：向前扩一页 + 锚定保位。锚 = 当前视口跨顶线那条消息（captureAnchor，
+   与切会话快照同一把尺）—— prepend 后按节点钉回原阅读位，免疫 cv 假总高；
+   拿不到锚（贴底/桩）退化为 scrollHeight 差值补偿。 */
+function loadEarlierRounds() {
+  const sess = activeSession();
+  if (!sess) return;
+  const total = groupRounds(sess.messages).length;
+  const from = viewFromOf(sess.id, total);
+  if (from <= 0) return;
+  const box = $('#messages');
+  const prevH = box ? box.scrollHeight : 0;
+  const prevTop = box ? box.scrollTop : 0;
+  const snap = captureAnchor();
+  rememberViewFrom(sess.id, Math.max(0, from - VIEW_PAGE_ROUNDS));
+  renderMessages(true); // 保位分支：先钉回旧 scrollTop，再由下面的锚/差值接管
+  if (!box) return;
+  if (snap && restoreAnchor(snap)) return;
+  box.scrollTop = prevTop + (box.scrollHeight - prevH);
+  noteProgScrollTop(box.scrollTop);
+}
+/* 问题目录跳转的「让命中轮进窗」注入点（msg-search.js 经 setExpandRound 喂，接线形状
+   沿用折叠时代）：命中轮在窗外时把窗扩到包含它，jumpToHit 随后的 renderMessages(true)
+   才找得到节点。窗内命中不动窗 —— 别把用户翻过的历史无谓抽走。 */
+function expandRoundForSearch(sid, roundKey) {
+  const sess = state.sessions.find((s) => s && s.id === sid) || (state.draft && state.draft.id === sid ? state.draft : null);
+  if (!sess) return;
+  const rounds = groupRounds(sess.messages);
+  const idx = rounds.findIndex((r) => r.user.id === roundKey);
+  if (idx < 0) return;
+  if (idx < viewFromOf(sid, rounds.length)) rememberViewFrom(sid, idx);
+}
+
 function rememberScrollSnap(sid) {
   if (!sid) return;
   const snap = captureAnchor();
@@ -1917,12 +1973,38 @@ function renderMessages(keepScroll) {
   }
 
   const rounds = groupRounds(sess.messages);
+  /* 视口分页（见 sessViewFrom 头注）：分组按全量算（纯数据，微秒级），**建 DOM 只建窗内**。
+     日期分隔线按全量轮序编号再切片 —— 按窗内序编号的话，翻页会让同一条分隔线换 key 重建
+     （批次 33 的教训：新建分隔条 = 一次插入 = 整片重布局）。 */
+  const viewFrom = viewFromOf(sess.id, rounds.length);
+  rememberViewFrom(sess.id, viewFrom);
   const plan = [];
+  if (viewFrom > 0) {
+    // 「加载更早」钮：keyed 复用（同分隔线的留用纪律），文案变了只改 textContent 不重建节点
+    const mk = 'earlier';
+    const label = '加载更早的消息（还有 ' + viewFrom + ' 轮）';
+    const hit = prevDiv.get(mk);
+    let el;
+    if (hit && hit.label === label) { el = hit.el; nextDiv.set(mk, hit); }
+    else if (hit) { el = hit.el; el.textContent = label; nextDiv.set(mk, { el, label }); }
+    else {
+      el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'load-earlier';
+      el.textContent = label;
+      el.addEventListener('click', () => loadEarlierRounds());
+      nextDiv.set(mk, { el, label });
+    }
+    plan.push(el);
+  }
   let lastDay = null, dayIdx = 0;
-  rounds.forEach((r) => {
+  rounds.forEach((r, ri) => {
     const day = dayLabel(r.user.createdAt || Date.now());
-    if (day !== lastDay) {
-      const dk = 'day#' + dayIdx++;
+    const isNewDay = day !== lastDay;
+    const dk = 'day#' + dayIdx;
+    if (isNewDay) { dayIdx++; lastDay = day; }
+    if (ri < viewFrom) return; // 窗外：只推进日期账，不建任何节点
+    if (isNewDay) {
       const hit = prevDiv.get(dk);
       let el;
       if (hit && hit.label === day) { el = hit.el; nextDiv.set(dk, hit); }
@@ -1933,7 +2015,6 @@ function renderMessages(keepScroll) {
         nextDiv.set(dk, { el, label: day });
       }
       plan.push(el);
-      lastDay = day;
     }
     const key = r.user.id;
     const rk = 'r:' + key;
@@ -2077,9 +2158,8 @@ Object.assign(globalThis, {
   syncMsgSearch: MsgSearch.syncMsgSearch,
   bindMsgSearch: MsgSearch.bindMsgSearch,
 });
-// 目录/过滤命中轮的跳转：折叠功能退役后（2026-12）所有轮恒展开，跳转不再需要「临时展开」登记。
-// 保留函数壳（msg-search.js 经 setExpandRound 喂它）：no-op，模块侧接线一字不改。
-function expandRoundForSearch() { /* 恒展开：无需登记 */ }
+// 目录/过滤命中轮的跳转：折叠退役后注入点改由**视口分页**接管（2026-12）——
+// expandRoundForSearch 实现在 sessViewFrom 一族里（命中轮在窗外时扩窗），接线形状不变。
 MsgSearch.configure({
   document: typeof document !== 'undefined' ? document : null, // 陷阱 95
   setTimeout: (fn, ms) => setTimeout(fn, ms),
