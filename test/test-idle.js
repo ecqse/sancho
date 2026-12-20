@@ -873,8 +873,8 @@ function startOnce(params) {
     }
 
     /* --- 接线静态护栏：三道硬闸门 + 补标只标已加载 + 对账跳过摘要行 --- */
-    check('接线：send() 在 decideRoute/push 之前 await ensureLoaded（拿空历史选型/覆盖历史都不许）',
-      /if \(!\(await ensureLoaded\(sess\)\)\) return;\s*const pick = decideRoute\(sess\.messages/.test(appSrcL));
+    check('接线：send() 在 push 之前 await ensureLoaded（拿空历史估算/覆盖历史都不许；⚡ 选型已退役，闸门后直接用手选模型）',
+      /if \(!\(await ensureLoaded\(sess\)\)\) return;[\s\S]{0,200}?const useModel = activeModel\(\);/.test(appSrcL));
     check('接线：exportSession 先 ensureLoaded，失败停手（不导出空文件）',
       /async function exportSession\(sess\) \{[\s\S]{0,400}?if \(!\(await ensureLoaded\(sess\)\)\) return;/.test(appSrcL));
     check('接线：switchSession 对摘要行 ensureLoaded 后重画（activeId 没变才画）',

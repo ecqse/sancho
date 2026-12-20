@@ -163,9 +163,9 @@ function makeDom() {
     'set-autotitle', 'set-encrypt-sessions', 'set-mask-secrets', 'set-mask-tool-out',
     'session-enc-note', 'set-debug-text', 'set-debug-resp',
     'data-status', 'data-summary', 'data-describe', 'debug-panel', 'set-flash', 'set-maxrounds',
-    'set-context-window', 'set-autoroute-optimize', 'set-autoroute-rules', 'set-vision',
+    'set-context-window', 'set-vision',
     'set-retention', 'set-retention-sessions', 'retention-note', 'perm-list', 'perm-status', 'perm-reset',
-    'key-security', 'set-theme', 'set-startup', 'theme-seg', 'startup-seg', 'autoroute-seg', 'retention-seg'];
+    'key-security', 'set-theme', 'set-startup', 'theme-seg', 'startup-seg', 'retention-seg'];
   for (const id of IDS) reg(id, id === 'settings-dialog' ? 'dialog' : (/^set-/.test(id) ? 'input' : 'div'));
   // provider-select 里要有 caret 子节点（renderProviderSelect 查 .mini-select-caret）
   const caret = makeNode('span'); caret.className = 'mini-select-caret'; caret.classList.add('mini-select-caret');
@@ -182,7 +182,6 @@ function makeDom() {
   };
   segBtns('theme-seg', 'themeOpt', ['light', 'dark', 'system']);
   segBtns('startup-seg', 'startupOpt', ['new', 'last']);
-  segBtns('autoroute-seg', 'opt', ['quality', 'balanced', 'cost']);
   segBtns('retention-seg', 'retentionOpt', ['7d', '30d', '90d', 'forever']);
   // 导航：.settings-body + 两个 .setnav-item + 两个分区
   const body = makeNode('div'); body.className = 'settings-body'; body.classList.add('settings-body'); root.appendChild(body);
@@ -250,7 +249,6 @@ function wire(dom, st, api, extra) {
     prettyModel: (id) => id,
     modelNote: () => '',
     activeProvider: () => (st.settings.providers || []).find((p) => p.id === st.settings.activeProviderId),
-    autoRoutePolicy: () => ({ optimize: 'balanced', rules: [] }),
     parseContextWindow: (v) => { const n = parseInt(v, 10); return Number.isFinite(n) && n >= 4096 && n <= 2000000 ? n : null; },
     applyTheme: () => {}, updateComposerModel: () => {}, updateBalanceUI: () => {},
     renderMessages: () => {}, showComposerWarn: (m) => warns.push(m),
@@ -331,12 +329,7 @@ console.log('\n[2] persistProviderChanges');
     st.settings.theme = 'bogus';
     SC.syncThemeSeg();
     check('白名单外的值回落默认（system）', dom.byId.get('set-theme').value === 'system');
-    // ⚡ 取向真源是隐藏输入，不写 state
-    dom.byId.get('set-autoroute-optimize').value = 'cost';
-    SC.bindAutorouteSeg(); SC.syncAutorouteSeg();
-    check('⚡ 同步读隐藏输入（真源）', dom.byId.get('autoroute-seg').children[2].classList.contains('on'));
-    dom.byId.get('autoroute-seg').children[0].fire('click');
-    check('⚡ 点击写隐藏输入、不写 state', dom.byId.get('set-autoroute-optimize').value === 'quality' && st.settings.autoRoute === undefined);
+    // ⚡ 取向分段已退役（2026-12）：设置窗不再有 autoroute-seg / 隐藏输入
     // 按钮数对不上要当场喊（哑失败会躺在那里）
     dom.byId.get('startup-seg').children.pop();
     SC.bindStartupSeg();

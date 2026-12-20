@@ -30,7 +30,7 @@
  * · app.js 侧 Object.assign(globalThis, …) 挂函数别名（bind()/boot/e2e 调用点不动）；
  * · state 活引用经 configure 喂；$ / document / requestAnimationFrame 喂引用（陷阱 95）；
  * · window.api 包成 api 依赖（saveSettings/fetchModels/setPermission）；
- * · 跨族函数（escapeHtml/prettyModel/modelNote/activeProvider/autoRoutePolicy/applyTheme/
+ * · 跨族函数（escapeHtml/prettyModel/modelNote/activeProvider/applyTheme/
  *   updateComposerModel/updateBalanceUI/renderMessages/showComposerWarn/parseContextWindow/
  *   fmtWhen/fmtBytes/intOr/renderSessionEncNote/setDataStatus/renderDataSummary）走箭头别名层；
  * · THEME_MODES / ICON_CARET 经 configure 喂值；window.SanchoRouter 经 router() 喂；
@@ -56,7 +56,7 @@
   let prettyModel = (id) => id;
   let modelNote = () => '';
   let activeProvider = () => null;
-  let autoRoutePolicy = () => ({ optimize: 'balanced', rules: [] });
+  // autoRoutePolicy 依赖已随 ⚡ 退役（2026-12）：设置窗不再有取向/规则控件
   let parseContextWindow = () => null;
   let applyTheme = () => {};
   let updateComposerModel = () => {};
@@ -83,7 +83,7 @@
       themeModes: (v) => (THEME_MODES = v), iconCaret: (v) => (ICON_CARET = v),
       escapeHtml: (v) => (escapeHtml = v), prettyModel: (v) => (prettyModel = v),
       modelNote: (v) => (modelNote = v), activeProvider: (v) => (activeProvider = v),
-      autoRoutePolicy: (v) => (autoRoutePolicy = v), parseContextWindow: (v) => (parseContextWindow = v),
+      parseContextWindow: (v) => (parseContextWindow = v),
       applyTheme: (v) => (applyTheme = v), updateComposerModel: (v) => (updateComposerModel = v),
       updateBalanceUI: (v) => (updateBalanceUI = v), renderMessages: (v) => (renderMessages = v),
       showComposerWarn: (v) => (showComposerWarn = v),
@@ -235,13 +235,7 @@
     get: () => (state.settings && state.settings.startupMode),
     set: (v) => { state.settings.startupMode = v; },
   };
-  const AUTOROUTE_SEG = {
-    seg: '#autoroute-seg', attr: 'opt', hidden: '#set-autoroute-optimize',
-    values: () => ['quality', 'balanced', 'cost'], fallback: 'balanced',
-    // ⚡ 取向的**真源是那个隐藏输入**（saveSettings 读它），state 里那份是解析结果 —— 这里读写它，不写 state
-    get: () => { const el = $('#set-autoroute-optimize'); return el ? el.value : null; },
-    set: (v) => { const el = $('#set-autoroute-optimize'); if (el) el.value = v; },
-  };
+  // AUTOROUTE_SEG 已随 ⚡ 退役（2026-12）：取向分段控件与隐藏输入都删了
   const RETENTION_SEG = {
     seg: '#retention-seg', attr: 'retentionOpt', hidden: '#set-retention',
     values: () => (state.retentionTiers || []).map((t) => t.key),
@@ -292,8 +286,6 @@
   function syncThemeSeg() { syncSeg(THEME_SEG); }
   function bindStartupSeg() { bindSeg(STARTUP_SEG); }
   function syncStartupSeg() { syncSeg(STARTUP_SEG); }
-  function bindAutorouteSeg() { bindSeg(AUTOROUTE_SEG); }
-  function syncAutorouteSeg() { syncSeg(AUTOROUTE_SEG); }
   function bindRetentionSeg() { bindSeg(RETENTION_SEG); }
   function syncRetentionSeg() { return syncSeg(RETENTION_SEG); }
 
@@ -532,9 +524,8 @@
   // 供 openSettings 调用的缓存失效钩子（bindSettingsNav 之前 openSettings 先跑也不炸：null 守卫）
   let navInvalidate = null;
 
-  /* ⚡ 取向分段控件：绑定与同步已并入上面那份通用实现（批次 19），配置见 AUTOROUTE_SEG，
-     调用名 bindAutorouteSeg / syncAutorouteSeg 保持不变。撤掉原生 select 的理由依然成立：
-     三档取向只有三个字，下拉要点两下还看不见全部选项，分段钮一眼三档、一次点击。 */
+  /* ⚡ 取向分段控件已退役（2026-12）：绑定/同步/配置全删。撤掉原生 select 的理由（分段钮
+     一眼三档、一次点击）由输入条上的会话模式钮继承 —— 那是三档轮换，连分段都不用。 */
 
   function openSettings(statusMsg) {
     const s = state.settings;
@@ -583,11 +574,7 @@
     $('#set-flash').checked = s.attentionFlash !== false; // 未设置过的新老库都按「开」
     $('#set-maxrounds').value = s.maxToolRounds || 48;
     $('#set-context-window').value = typeof s.contextWindow === 'number' && s.contextWindow > 0 ? s.contextWindow : '';
-    const ar = autoRoutePolicy();
-    $('#set-autoroute-optimize').value = ['quality', 'balanced', 'cost'].indexOf(ar.optimize) >= 0 ? ar.optimize : 'balanced';
-    $('#set-autoroute-rules').value = router() ? router().formatRuleText(ar.rules) : '';
     $('#set-vision').value = router() ? router().formatVisionCaps(s.visionCaps) : '';
-    syncAutorouteSeg(); // 取向分段控件跟隐藏输入的值
     syncThemeSeg();     // 主题三档（浅色/深色/跟随系统，批次 17）
     syncStartupSeg();   // 启动落点（新对话 / 上次的对话，批次 17）
     // 保存期限（清单第 5 条）：勾选态与高亮分开回填；说明句每次开设置都重算一遍（它含「上次清理」的事实）
@@ -871,11 +858,8 @@
       })(),
       // 上下文窗口 override：留空/非法/超出 [4096, 2000000] → null（按模型自动判断，见 contextWindowFor）
       contextWindow: parseContextWindow($('#set-context-window').value),
-      // 自动路由：只保存用户在设置窗里能编辑的两项，enabled 由 ⚡ 管，这里不覆盖
-      autoRoute: Object.assign({}, (state.settings && state.settings.autoRoute) || {}, {
-        optimize: $('#set-autoroute-optimize').value,
-        rules: router() ? router().parseRuleText($('#set-autoroute-rules').value) : [],
-      }),
+      // ⚡ autoRoute 已退役（2026-12）：不再保存取向/规则；老库里的 autoRoute 字段原样留着不动
+      // （不主动删用户数据 —— 与「余额查询被删」那次教训同一条纪律），只是没有任何消费方了。
       // 视觉能力声明（P0.5-4）：解析在 router.js（一份真源）。路由器没加载（热加载途中）时**保留原值** ——
       // 不能像「规则」那样落成空表，那等于把用户手写的逃生口悄悄清掉。
       visionCaps: router() ? router().parseVisionCaps($('#set-vision').value) : (state.settings.visionCaps || {}),
@@ -926,10 +910,10 @@
     getFetchedModels, setFetchedModels, getPickerEmptyMsg, getActiveSettingsProviderId,
     renderProviderSelect, closeProviderMenu, switchSettingsProvider,
     syncProviderToFields, syncFieldsToProvider, persistProviderChanges,
-    THEME_SEG, STARTUP_SEG, AUTOROUTE_SEG, RETENTION_SEG,
+    THEME_SEG, STARTUP_SEG, RETENTION_SEG,
     segValuesOf, segValueOf, syncSeg, bindSeg,
     bindThemeSeg, syncThemeSeg, bindStartupSeg, syncStartupSeg,
-    bindAutorouteSeg, syncAutorouteSeg, bindRetentionSeg, syncRetentionSeg,
+    bindRetentionSeg, syncRetentionSeg,
     renderRetentionNote, renderPermissionList, permRowOf, paintPermRow, bindPermissions,
     bindSettingsNav, openSettings, renderKeySecurityNote, checkBaseUrlHint, checkProtocolHint,
     insecureBaseUrl, warnInsecureTransport,

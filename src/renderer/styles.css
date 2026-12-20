@@ -172,7 +172,7 @@ html[data-theme='dark'] body::before { opacity: 0.35; }
 #send-btn:active:not(:disabled),
 #attach-btn:active,
 #composer-model:active,
-#composer-auto:active,
+#composer-mode:active,
 .chip:active,
 .copy-btn:active,
 .msg-tools button:active,
@@ -198,7 +198,7 @@ dialog button:active,
   transform: translateY(1px);
   opacity: 0.7;
 }
-.rail-btn, #send-btn, #attach-btn, #composer-model, #composer-auto, .chip, .copy-btn,
+.rail-btn, #send-btn, #attach-btn, #composer-model, #composer-mode, .chip, .copy-btn,
 .msg-tools button, .rail-btn-small,
 #model-menu-list button, #model-picker-list button,
 dialog button, .session-menu button,
@@ -1733,31 +1733,82 @@ body.is-ephemeral #composer.drop-on #composer-line {
 /* 菜单打开：箭头翻转 180°，从「朝上（将弹出方向）」变「朝下（点击收回）」 */
 #composer-model .model-caret.open { transform: rotate(180deg); }
 #composer-model:hover { color: var(--accent-hi); background: var(--hover); }
-/* 自动选模型开关（四角星图标）：关着时只有轮廓（暗色），开着时赭橙高亮——
-   一眼能看出「我现在是不是在自动换模型」。 */
-#composer-auto {
+/* 会话模式钮（2026-12 顶替 ⚡ 四角星）：与模型 pill 同族的幽灵钮 —— label + caret，点开下拉。
+   ⚠ 第一版 color:var(--dim)+opacity:.7 叠出来淡得像禁用态（用户截图「这个写ui是什么鬼」），
+   已改成与 #composer-model 同一浓度（var(--accent)，无 opacity 折减）。
+   ⚠ 第二版干活模式加常驻底色+600 加粗，用户反馈「不协调：有背景颜色，字体还是加粗的」——
+   撤掉：常态与模型 pill 完全同族（无底色、正常字重），底色只在 hover/按下/菜单展开时出现。 */
+#composer-mode {
   flex: none;
   align-self: center;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  font-size: 13px;
-  line-height: 1;
-  color: var(--dim);
+  gap: 4px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  color: var(--accent);
   border: none;
   background: transparent;
   border-radius: var(--radius-2);
-  padding: 0;
+  padding: 5px 8px;
   cursor: pointer;
   margin-bottom: 2px;
   /* #composer 是 pointer-events:none，其内元素必须自行打开命中（陷阱 2） */
   pointer-events: auto;
-  opacity: .55;
 }
-#composer-auto:hover { background: var(--hover); opacity: .85; }
-#composer-auto.on { color: var(--accent); opacity: 1; background: var(--hover); }
+/* label = 线稿图标 + 文字（2026-12 emoji 换单色 SVG，用户「换成符合这个软件的图标」）：
+   inline-flex 让图标与文字基线对齐，currentColor 跟着钮的 accent 色走 */
+#composer-mode .mode-label { display: inline-flex; align-items: center; gap: 5px; }
+#composer-mode .mode-icon { flex: none; }
+#composer-mode .mode-caret { flex: none; display: inline-flex; opacity: .75; transition: transform 150ms ease-out; }
+#composer-mode .mode-caret.open { transform: rotate(180deg); }
+#composer-mode:hover,
+#composer-mode[aria-expanded="true"] { color: var(--accent-hi); background: var(--hover); }
+/* 模式下拉：与模型下拉同族（向上弹出、缩放淡入、visibility 延迟切换绕开全局 [hidden]） */
+#mode-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: 260px;
+  z-index: 40;
+  pointer-events: auto;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  box-shadow: var(--shadow-sm);
+  padding: 5px;
+  transform-origin: bottom right;
+  transition: opacity 150ms ease-out, transform 150ms ease-out, visibility 0s;
+}
+#mode-menu[hidden] {
+  display: block !important;
+  opacity: 0;
+  transform: scale(0.96);
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease-in, transform 120ms ease-in, visibility 0s linear 120ms;
+}
+#mode-menu button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  border-radius: var(--radius-2);
+}
+#mode-menu button:hover { background: var(--hover); }
+#mode-menu button.active { background: var(--hover); }
+#mode-menu .mode-item-name { display: inline-flex; align-items: center; gap: 7px; }
+#mode-menu .mode-icon { flex: none; opacity: .85; }
+#mode-menu button.selected .mode-item-name { color: var(--accent); font-weight: 600; }
+#mode-menu .mode-item-tip { font-size: 11.5px; color: var(--dim); line-height: 1.4; }
 
 /* 模型下拉：悬浮于输入条上方，方向键可选 */
 /* 下拉以锚点为原点缩放淡入 150ms / 收起 120ms；用 visibility 延迟切换绕开全局 [hidden] 的 display:none */
@@ -1919,7 +1970,7 @@ body.is-ephemeral #composer.drop-on #composer-line {
 .ms-hit:focus-visible,
 #open-msg-search:focus-visible,
 #composer-model:focus-visible,
-#composer-auto:focus-visible,
+#composer-mode:focus-visible,
 #send-btn:focus-visible,
 .rail-btn:focus-visible,
 .chip:focus-visible,

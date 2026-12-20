@@ -103,10 +103,6 @@ const state = {
   attachments: [], // [{ name, ref }]：图片已外置到 userData/blobs，附件只留引用（不留 base64）
   modelList: null, // 缓存的模型 ID 列表，供输入框 pill 下拉复用
   providerModels: {}, // { providerId: [modelId, ...] }：按 provider 缓存模型列表
-  // 智能选模型（⚡）：lastRoute 是粘性判定的输入（上一轮真正用了哪个模型、干的是什么活），
-  // lastDecision 只给悬停提示用，不参与任何逻辑；两者都不落盘——重启后第一轮重新决策即可。
-  lastRoute: null,
-  lastDecision: null,
   secureStorage: false, // 密钥是否已用系统钥匙串加密落盘（app:get-state 告知）
 };
 
@@ -967,9 +963,8 @@ function buildMessageNode(msg, sid) {
           // 重新发起流式请求
           const sess = sessionOfMessage(msg.id); // 会话按消息 id 现查（buildMessageNode 只拿到 msg；早先这里用了不存在的 sess → 点「重试」必抛 ReferenceError）
           if (!sess) return;
-          // 重试也要走选型：不带模型的话 ⚡ 白开（beginStream 退回手选模型），且 state.lastRoute.task 会被写成 '' 污染粘性
-          const pick = decideRouteForAssistant(sess, msg.id);
-          beginStream(sess, msg.id, undefined, routeOpts(pick));
+          // 重试：⚡ 选型已退役（2026-12），直接用手选模型重发；模式跟着会话走（beginStream 里读）
+          beginStream(sess, msg.id, undefined, undefined);
         });
         e.appendChild(btn);
       }
@@ -1210,6 +1205,9 @@ function updateNavTitle() {
   // 临时会话标记跟着「输入框现在归谁」走（清单第 20 条）：renderMessages 会调本函数，
   // 而新建 / 切换 / 发送 / 改标题都经由 renderMessages —— 挂在这里就不必在五处各加一遍。
   syncEphemeralMark();
+  // 会话模式钮同理（2026-12）：模式按会话记，切会话/新建/发送都经 renderMessages → 这里，
+  // 不必在每条路径各刷一遍（与 syncEphemeralMark 同一条挂法）。
+  updateModeButton();
 }
 
 // 轮次折叠功能已整体退役（2026-12，用户原话「整个按钮加功能删」）：nav-bar 那颗一键收起钮、
@@ -3110,154 +3108,134 @@ function modelNote(id, providerId) {
   return (hit && hit.price && hit.price.note) || '';
 }
 
-// 价目表偏好序：价目表里列过的模型（按表中先后）= 同档决胜时的偏好（见 router 的 rankPool / pickWinner）。
-// 为什么从价目表派生：那张表就是「用户点名过、愿意花钱用」的清单（顺序 = 设置窗里从上到下），
-// 比名字的代码字母序有语义得多 —— 标定里最便宜那一档 89 个模型并列，全靠字母序在决胜。
-// 拆 pk / 去重都在 pricing.js（一份真源）；脚本没加载就返回空表 = 与升级前逐轮相同，
-// 不在这里另抄一份拆键规则（抄一份就是第二套会漂移的标准）。
-function pricingPrefOrder() {
-  const P = window.SanchoPricing;
-  const table = (state.settings && state.settings.pricing) || {};
-  return P && P.prefOrder ? P.prefOrder(table) : [];
-}
+// 价目表偏好序已随 ⚡ 自动选型退役（2026-12 用户拍板「没一次用过」→ 整块换成会话模式选择器）。
+// pricing.js 的 prefOrder 保留（离线标定工具还在用），产品里不再有消费方。
 
-/* ---------- 智能选模型（⚡ 自动路由） ----------
-   判定真源在 src/shared/router.js（纯函数、可单测）。这里只做两件事：
-   ① 把上下文喂给它（候选有哪些、这一轮多大、上一轮用了谁）；② 把拿回来的模型用进发送链路。
-   不在这里重复实现任何判定规则，免得出现两套会漂移的「智能」。 */
-
-// 策略：设置里的 autoRoute 是唯一真源，缺项用路由器的 DEFAULT_POLICY 补齐，
-// 免得两边各写一份默认值、日后改一处忘一处。
-function autoRoutePolicy() {
-  const R = window.SanchoRouter;
-  return Object.assign({}, (R && R.DEFAULT_POLICY) || {}, (state.settings && state.settings.autoRoute) || {});
+/* ---------- 会话模式（聊天 / 工作目录 / 文档目录，单色线稿图标见 MODE_ICON_PATHS） ----------
+   2026-12 顶替 ⚡ 自动选型（用户拍板：「默认会去找工作目录，很多活跟工作目录没关系」）。
+   ⚡ 的五层猜测式决策整块退役（router.js 文件保留：离线标定工具与视觉声明解析还在用它）；
+   这里换成**确定性开关**：模式是会话级的（sess.mode，落盘/导出导入跟着走），
+   聊天 = 请求根本不带 tools 字段（模型没有工具可调，物理上不会去翻目录，还省掉每轮
+   工具 schema 那笔固定 token）；工作目录/文档目录 = 带工具，但只认对应那一个根。
+   缺字段 = 聊天（新默认，用户拍板）；老会话要干活就点一下模式钮 —— 行为变更是明说的。 */
+const SESSION_MODES = ['chat', 'work', 'docs'];
+function sessionMode(sess) {
+  const m = sess && sess.mode;
+  return SESSION_MODES.indexOf(m) >= 0 ? m : 'chat';
 }
-
-// 视觉能力显式声明（P0.5-4）：判定层对看图的硬约束是「候选自带 supportsVision 优先，否则按名字猜」。
-// 名字里没线索的模型（自建网关别名 / 代际旗舰）以前只能眼睁睁看它在看图任务里被整段换掉；反过来，
-// 名字像多模态、实际收不了图的模型又会被顶上去让请求直接报错。这里把设置窗里那几行声明翻译到**候选**上
-// （supportsVision），判定层一个字不用改；解析与回写都在 router.js（parseVisionCaps / formatVisionCaps，
-// 一份真源），不在这里另抄一套。
-// 未声明的模型**不加**这个字段 = 判定层照旧按名字猜 —— 没填过声明的人逐轮行为与升级前相同。
-function visionCaps() {
-  const m = state.settings && state.settings.visionCaps;
-  return m && typeof m === 'object' ? m : {};
+const MODE_META = {
+  chat: { label: '聊天', tip: '纯聊天：不带文件/命令工具，模型不会去翻目录' },
+  work: { label: '工作目录', tip: '带工具干活：文件/命令只认工作目录' },
+  docs: { label: '文档目录', tip: '带工具读文档：只认文档目录（Word/Excel/PPT/PDF 可提取正文）' },
+};
+// 模式图标：单色描边 SVG，与 ICON_CARET / 回形针同一几何语言（24 viewBox、currentColor、
+// 圆头圆角）。2026-12 用户原话「把这几个丑陋的图标去掉，或者换成符合这个软件的图标」——
+// 第一版用 💬🛠📄 emoji：彩色贴图混进整套单色线稿里，风格断裂（截图里像三张贴纸）。
+// 形状取通用语义：气泡=聊天、扳手=带工具干活、带字行的文档=读文档。静态字符串，innerHTML 安全。
+const MODE_ICON_PATHS = {
+  chat: '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>',
+  work: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  docs: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
+};
+function modeIcon(m, size) {
+  return '<svg class="mode-icon" viewBox="0 0 24 24" width="' + size + '" height="' + size +
+    '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    MODE_ICON_PATHS[m] + '</svg>';
 }
-// 声明的键大小写不敏感（手敲的键与 /models 返回的大小写常常对不上）；查不到 → undefined（交给名字猜）。
-// 键的粒度（P0.5-6）：裸模型名 = 全局；`providerId::模型名` = 只对那一条接口生效（pk 优先于裸名）。
-// 同名模型在两条线上一条能看图、一条不能时，只有按 pk 才说得清 —— 与「按 pk 计价」同一条优先级。
-// 查键规则在 router.js 一份真源（visionCapFor）；路由器没加载（热加载途中）才退化成旧的内联查法。
-function declaredVision(model, providerId) {
-  const caps = visionCaps();
-  const R = window.SanchoRouter;
-  if (R && R.visionCapFor) {
-    const pid = providerId === undefined ? ((state.settings && state.settings.activeProviderId) || '') : providerId;
-    return R.visionCapFor(caps, model, pid);
+function updateModeButton() {
+  const el = $('#composer-mode');
+  if (!el) return;
+  const m = sessionMode(activeSession());
+  const meta = MODE_META[m];
+  // 与模型 pill 同构：label span + caret（菜单开合时箭头翻转）。重建后 caret 回默认朝上 = 菜单已关。
+  el.innerHTML = `<span class="mode-label">${modeIcon(m, 13)}${escapeHtml(meta.label)}</span><span class="mode-caret">${ICON_CARET}</span>`;
+  // 干活模式不再加常驻高亮（.on 底色+加粗，2026-12 用户反馈「不协调」已撤）：
+  // 图标+文字本身已表明当前模式；底色只在 hover / 菜单展开（aria-expanded）时出现。
+  const tip = meta.tip + ' · 点击选择模式';
+  el.setAttribute('title', tip);
+  el.setAttribute('aria-label', tip);
+}
+// 下拉三选一（2026-12 用户拍板「我要的是个下拉菜单」—— 第一版做成点击轮换，理解错了）。
+// 选到没配置的目录就地黄条说话（不静默换成一个空根让模型对着「未设置工作目录」报错），
+// 但**模式照切**：用户看得见自己选了什么，补配置的路径黄条里说了 ——
+// 与 send() 的「配置不完整就地说话」同一套方式。
+async function pickSessionMode(next) {
+  const sess = activeSession();
+  if (!sess || SESSION_MODES.indexOf(next) < 0) return;
+  if (next === 'chat') delete sess.mode; else sess.mode = next;
+  updateModeButton();
+  closeModeMenu();
+  scheduleSave(sess); // 只动这一条会话的 mode：save-one，不整库
+  const s = state.settings || {};
+  if (next === 'work' && !String(s.workspace || '').trim()) {
+    showComposerWarn('⚠ 工作目录还没设置 —— 工具会拒绝执行。点侧栏齿轮（API 设置）→ 文件目录 → 工作目录，选一个文件夹。');
+  } else if (next === 'docs' && !String(s.docDir || '').trim()) {
+    showComposerWarn('⚠ 文档目录还没设置 —— 工具会拒绝执行。点侧栏齿轮（API 设置）→ 文件目录 → 文档目录，选一个文件夹。');
+  } else {
+    clearComposerWarn();
   }
-  if (!model) return undefined;
-  if (typeof caps[model] === 'boolean') return caps[model];
-  const low = String(model).toLowerCase();
-  for (const k of Object.keys(caps)) {
-    if (k.toLowerCase() === low && typeof caps[k] === 'boolean') return caps[k];
-  }
-  return undefined;
 }
-
-// 候选模型只取「当前 Provider 的模型列表」：跨 Provider 路由要先换 Base URL 与密钥，
-// 那是另一条链路（凭证 / 余额 / 计费全跟着变），不在自动路由的职责里。
-// 列表没拉过或拉失败时，至少把当前模型放进去，让路由器有个能选的东西。
-//
-// **先剔非对话模型**：`/models` 是全量返回，语音/图像/嵌入/重排也在池里 —— 它们和对话模型
-// 按同一张家族表打分、同价并列时靠名字的代码单元序决胜，真被选中还会让请求直接报错
-// （判定规则在 router.js 的 nonChatMarker / filterChatModels，与判定层共用一份真源）。
-// 手选的那个模型**永远补回池里**：用户明确要用它，就不该被「它不像对话模型」挡掉 ——
-// 这也是这个过滤器的逃生口（`gpt-4o-audio-preview` 这类名字像语音、其实能对话的）。
-function routeCandidates() {
-  const pid = (state.settings && state.settings.activeProviderId) || '';
-  const R = window.SanchoRouter;
-  const raw = ((state.providerModels && state.providerModels[pid]) || []).slice();
-  // 路由器没加载（index.html 少个 script / 热加载途中）：不过滤。
-  // 这里宁可不筛，也不自成第二套「什么算对话模型」——判定层拿不到 route()，池子再干净也没用。
-  const list = (R && R.filterChatModels) ? R.filterChatModels(raw) : raw;
-  const cur = activeModel();
-  if (cur && list.indexOf(cur) < 0) list.unshift(cur);
-  return list.filter(Boolean).map((m) => {
-    const c = { providerId: pid, model: m, contextWindow: contextWindowFor(m) };
-    // 显式声明（P0.5-4）压过名字猜测：声明了才盖 supportsVision，没声明就不盖
-    // （判定层见不到这个字段 = 照旧按名字猜，升级前后逐轮相同）。
-    const v = declaredVision(m, pid);
-    if (typeof v === 'boolean') c.supportsVision = v;
-    return c;
+// 模式菜单：与模型下拉同族（#composer-row 为定位锚，向上弹出），右缘对齐模式钮右缘。
+// 每项两行：图标+名字 / 一句话说明（三档语义差别大，光名字不够 —— 悬停 title 在触屏上摸不到）。
+let modeMenuItems = [];
+let modeMenuActive = -1;
+function closeModeMenu() {
+  const menu = $('#mode-menu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  modeMenuItems = [];
+  modeMenuActive = -1;
+  $('#composer-mode').setAttribute('aria-expanded', 'false');
+  const caret = document.querySelector('#composer-mode .mode-caret');
+  if (caret) caret.classList.remove('open');
+}
+function openModeMenu() {
+  const menu = $('#mode-menu');
+  if (!menu) return;
+  if (!menu.hidden) { closeModeMenu(); return; }
+  closeModelMenu(); // 两个下拉不同时开（互斥，同 📎 菜单的口径）
+  const cur = sessionMode(activeSession());
+  menu.innerHTML = '';
+  modeMenuItems = [];
+  modeMenuActive = -1;
+  SESSION_MODES.forEach((m, i) => {
+    const meta = MODE_META[m];
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mode-item';
+    b.dataset.mode = m;
+    b.setAttribute('role', 'menuitem');
+    b.innerHTML = `<span class="mode-item-name">${modeIcon(m, 15)}${escapeHtml(meta.label)}</span><span class="mode-item-tip">${escapeHtml(meta.tip)}</span>`;
+    if (m === cur) { b.classList.add('selected'); modeMenuActive = i; }
+    b.addEventListener('click', () => pickSessionMode(m));
+    menu.appendChild(b);
+    modeMenuItems.push(b);
   });
+  if (modeMenuActive < 0) modeMenuActive = 0;
+  paintModeMenuActive();
+  const btnRect = $('#composer-mode').getBoundingClientRect();
+  const rowRect = $('#composer-row').getBoundingClientRect();
+  menu.style.right = Math.max(0, Math.round(rowRect.right - btnRect.right)) + 'px';
+  menu.hidden = false;
+  $('#composer-mode').setAttribute('aria-expanded', 'true');
+  const caret = document.querySelector('#composer-mode .mode-caret');
+  if (caret) caret.classList.add('open');
+}
+function paintModeMenuActive() {
+  modeMenuItems.forEach((b, i) => b.classList.toggle('active', i === modeMenuActive));
 }
 
-// 候选池里「名字认不出」的模型（家族表落 default）：它们的 code 0.60 / 成本 0.30 都是**猜**出来的
-// ——可能是被低估的新旗舰，也可能是名字里认不出的生成类（`wan2.2-i2v-plus` 这种，过滤器也认不出）。
-// 标定工具（tools/route-audit.js 的 [C3]）为此报警；产品里只做「说出来」：⚡ 悬停提示 + 取证里带一句，
-// **不改任何判定** —— 要纠正得走显式声明通道（设置窗那几个逃生口），不在判定层偷偷替用户决定。
-function unknownFamilyOf(cands) {
-  const R = window.SanchoRouter;
-  if (!R || !R.familyNameOf) return [];
-  return (cands || []).filter((c) => c && c.model && R.familyNameOf(c.model) === 'default').map((c) => c.model);
-}
+// 视觉能力声明的解析/回写（设置窗那格 textarea）仍走 router.js 的 parseVisionCaps /
+// formatVisionCaps（一份真源）；产品侧的消费方已随 ⚡ 退役 —— 声明字段保留在设置里，
+// 离线标定工具（tools/route-audit.js）还在用，日后若做「看图自动换模型」也从这里接。
 
 /* 「本轮真会发出去的那份消息」一族（textOfContent / wireHistoryOf / routeMessagesOf /
    routeMessagesFor / routeEstTokens / routeEstTokensFull）：2026-11-21 拆 app.js 第四刀，
    搬进 route-wire.js（UMD，同前三刀）。「两处必须同源」「为什么不估全量」「prefix 必须算进」
    的完整论证随实现住在那个文件的头注释与各函数上方（P0.5-3 / P0.5-6 ①）。
-   这里经 globalThis 别名调用（见下方 RouteWire 的 Object.assign + configure 接线）。 */
-
-// 决策。返回 { decision, debug }：
-//   decision 为 null 表示「不动，用你选的那个模型」——关闭 / 硬约束全落空，都走这条；
-//   debug 是本轮判定的取证快照（router.routeRecord：记的是入参，可离线回放），随 chat:start 交给主进程
-//         写进 debug 日志。它**不影响任何判定**，只把「为什么选它」留成文件——门槛（0.15 / 0.6）定得对不对，
-//         只能靠「候选 + 分数 + 门槛差值」和实际发出去的模型落在同一份文件里对账（tools/replay-route.js）。
-// 路由器没加载 → null：连取证都无从谈起（调用方照旧用手选模型）。
-function decideRoute(history, userContent, hasImage, prefix) {
-  const R = window.SanchoRouter;
-  if (!R) return null;
-  const text = typeof userContent === 'string'
-    ? userContent
-    : (userContent || []).filter((p) => p && p.type === 'text' && p.text).map((p) => p.text).join('\n');
-  // ⚡ 关着也照样调 route()：它自己会返回 ok:false（「自动路由已关闭」）。
-  // 判定只许有一份真源（router.js），这里绝不另写「关了就返回 null」的短路——
-  // 那样日志里就只剩一句空白，而「为什么这轮没换模型」恰恰是要查的东西。
-  const req = {
-    text,
-    hasImage,
-    candidates: routeCandidates(),
-    // 决策只用 estTokens（= 本地精简后那份，见 routeEstTokens）；estTokensFull 不参与判定，
-    // 只让日志能回答「这一轮本来有多大、会被砍掉多少」（两个值的差就是砍掉的量）。
-    estTokens: routeEstTokens(history, userContent, prefix),
-    estTokensFull: routeEstTokensFull(history, userContent, prefix),
-    // 偏好序由价目表派生（不是落盘设置，所以不写进 settings.autoRoute），在这里**注进策略**：
-    // 取证记的就是这份策略（routeRecord 记入参），回放才能算出同一个赢家 —— 否则同一批候选，
-    // 拿日志回放会得出「另一个模型本该被选中」的假警报。
-    policy: Object.assign(autoRoutePolicy(), { prefer: pricingPrefOrder() }),
-    last: state.lastRoute,
-  };
-  const decision = R.route(req);
-  state.lastDecision = decision; // ⚡ 悬停提示用
-  updateComposerModel(); // 决策一出就把「⚡ 实际选的模型」摆到输入条上（效果可见，2026-12）
-  const debug = R.routeRecord ? R.routeRecord(req, decision) : null; // 旧版路由器（热加载途中）没这个函数：取证缺席，发送照旧
-  // 候选池里名字认不出的模型（[C3] 告警的产品侧那一半）：挂成**一条注解**，不参与判定、也不冒充入参
-  // （routeRecord 记的仍是原样入参 → 离线回放读的是 inputs 那一段，回放结论不受影响）。
-  if (debug) {
-    const unk = unknownFamilyOf(req.candidates);
-    if (unk.length) {
-      debug.poolNote = '候选池里 ' + unk.length + ' 个模型名字认不出（default 家族，能力/成本都是猜的）：' +
-        unk.slice(0, 5).join(' / ') + (unk.length > 5 ? ' …' : '');
-    }
-  }
-  return { decision: decision.ok ? decision : null, debug };
-}
-
-// decideRoute 的返回值 → beginStream 的 opts。
-// model 只在真做了决定时给；为 undefined 时 beginStream 自己回退 activeModel()（你手选的那个）。
-function routeOpts(pick) {
-  const d = (pick && pick.decision) || null;
-  return { model: d ? d.model : undefined, route: d, routeDebug: (pick && pick.debug) || null };
-}
+   这里经 globalThis 别名调用（见下方 RouteWire 的 Object.assign + configure 接线）。
+   ⚡ 退役后 routeEstTokens* 的产品消费方没了（截断/闸门走 context-guard 那条路），
+   模块与别名保留：离线标定工具与 vm 沙箱测试还按这个形状取。 */
 
 // 按消息 id 反查它所在的会话（含尚未落盘的草稿）：消息节点上没存会话引用，
 // 「从一条既有消息重新发起请求」（重试 / 续写）这类路径只能现查。
@@ -3266,65 +3244,13 @@ function sessionOfMessage(mid) {
   return state.sessions.find((x) => x.messages.some((m) => m.id === mid)) || null;
 }
 
-// 重试 / 继续生成也要走同一套选型——它们同样经 beginStream 发请求。不带上模型有两处代价：
-//   ① ⚡ 开着也白开：beginStream 里 `o.model || activeModel()` 会退回用户手选的那个模型；
-//   ② state.lastRoute 记成 { task: '' }，下一轮本该「同任务沿用」的粘性判定会误认为任务变了。
-// 任务文本取该助手消息**前一条用户消息**（历史 = 它之前的部分）：那正是这一轮用户在问的东西。
-// prefix：续写时这条消息**已经写出的那半截** —— 它是这一轮请求的一部分（beginStream 把它当 assistant
-// 消息接回历史），所以估算必须带上它，否则续写轮会被低估一屏回答的量级（P0.5-6 ①）。
-function decideRouteForAssistant(sess, aiMsgId, prefix) {
-  const idx = sess.messages.findIndex((m) => m.id === aiMsgId);
-  if (idx <= 0) return null;
-  const userMsg = sess.messages[idx - 1];
-  if (!userMsg || userMsg.role !== 'user') return null;
-  const hasImage = Array.isArray(userMsg.content) && userMsg.content.some((p) => p && p.type === 'image_url');
-  return decideRoute(sess.messages.slice(0, idx - 1), userMsg.content, hasImage, prefix);
-}
-
-// ⚡ 开关：默认关——不给老用户悄悄换模型；按一次才开，状态落进设置。
-function updateAutoRouteButton() {
-  const el = $('#composer-auto');
-  if (!el) return;
-  const on = !!autoRoutePolicy().enabled;
-  el.classList.toggle('on', on);
-  el.setAttribute('aria-pressed', on ? 'true' : 'false');
-  const d = state.lastDecision;
-  // 候选池里名字认不出的模型：一句**提醒**而不是错误（[C3] 告警的产品侧那一半，P0.5-6）——
-  // 它们的 code/成本都是家族表猜的，可能是被低估的新旗舰、也可能是名字里认不出的生成类；
-  // 要纠正得靠设置窗的声明通道 / 自定义规则，不从判定层偷偷修。
-  const unk = unknownFamilyOf(routeCandidates());
-  const unkTip = unk.length
-    ? ' · ⓘ 候选池 ' + unk.length + ' 个模型名字认不出（按 default 能力分）：' + unk.slice(0, 3).join(' / ') + (unk.length > 3 ? ' …' : '')
-    : '';
-  // 气泡只说一件事（2026-12 UI 统一）：状态 + 点击动作。上次决策理由/认不出的候选
-  // 不再塞进 hover 小作文 —— 决策结果 pill 上已可见，候选告警走设置窗的声明通道。
-  const tip = on
-    ? '自动选模型：开 · 点击关闭' + unkTip
-    : '自动选模型：关 · 点击开启';
-  el.setAttribute('title', tip);
-  el.setAttribute('aria-label', tip);
-}
-
-async function toggleAutoRoute() {
-  // 只落盘「开关」这一个字段：其余默认值留在路由器里，日后调默认值能跟着生效
-  state.settings.autoRoute = Object.assign({}, state.settings.autoRoute || {}, { enabled: !autoRoutePolicy().enabled });
-  updateAutoRouteButton();
-  await window.api.saveSettings(state.settings);
-}
-
 function updateComposerModel() {
   const m = activeModel();
   const el = $('#composer-model');
-  // 自动选模型开着时把「⚡ + 实际会用的模型」摆到明面（用户原话「看起来毫无用处」= 效果不可见）：
-  // 有上次决策就显示它选的模型，没有就显示「自动」，让人一眼知道这颗钮在起作用、起在哪。
-  const arOn = !!autoRoutePolicy().enabled;
-  const d = state.lastDecision;
-  const label = arOn
-    ? '⚡ ' + (d && d.ok ? (prettyModel(d.model) || d.model) : '自动')
-    : (prettyModel(m) || '选择模型');
+  const label = prettyModel(m) || '选择模型';
   el.innerHTML = `<span class="model-label">${escapeHtml(label)}</span><span class="model-caret">${ICON_CARET}</span>`;
   el.setAttribute('aria-label', m || '点击选择模型');
-  updateAutoRouteButton();
+  updateModeButton(); // 模式钮跟着会话走：切会话/新建/发送都经这里刷新
 }
 
 // 下拉箭头随菜单开合翻转：菜单在输入条上方弹出，闭合时箭头朝上（指向菜单将出现的方向），
@@ -3397,6 +3323,7 @@ async function openModelMenu() {
     closeModelMenu();
     return;
   }
+  closeModeMenu(); // 两个下拉互斥（模式下拉在左、模型下拉在右，同时开着会叠在一起）
   const pid = state.settings.activeProviderId;
   const provider = (state.settings.providers || []).find(p => p.id === pid);
   if (!provider) {
@@ -3528,11 +3455,9 @@ async function send() {
 
   // 单轮超窗闸门（作业 1.5）：放在「建会话 / 清空输入框」之前——被拦下时不留下空会话，
   // 输入框与附件原样保留（不静默丢用户内容）。想让历史去腾地方也腾不出来：这一轮就是最新一轮。
-  // 智能选模型：必须落在「单轮闸门」之前——闸门与截断都按模型的窗口算，
-  // 若先用旧模型量完再换模型，量出来的「装得下」就是谎话。
   /* 阶段③硬闸门（数据安全的关键一处）：目标会话可能还是摘要行（messages 是占位 []）。
-     不先取回正文，decideRoute 拿空历史选型、push 把百轮历史覆盖成只剩这一轮 —— 最坏的静默丢内容。
-     所以闸门放在**选型/单轮闸门之前**（它们都要读真历史）。老库/草稿 loaded!==false →
+     不先取回正文，push 会把百轮历史覆盖成只剩这一轮 —— 最坏的静默丢内容。
+     所以闸门放在**单轮闸门之前**（它要读真历史）。老库/草稿 loaded!==false →
      ensureLoaded 同步 resolve(true)，await 一个已决议 Promise 只让出一拍微任务，
      「点发送 → 当场切停止态」的同步契约对 DOM 的可见时序不变（e2e 的断言在事件循环下一拍读 DOM）。 */
   let sess = activeSession();
@@ -3541,8 +3466,8 @@ async function send() {
     sess = state.draft;
   }
   if (!(await ensureLoaded(sess))) return;
-  const pick = decideRoute(sess.messages || [], userContent, state.attachments.length > 0);
-  const useModel = pick && pick.decision ? pick.decision.model : activeModel();
+  // ⚡ 自动选型已退役（2026-12）：模型就是你手选的那个，不再有人替你换。
+  const useModel = activeModel();
 
   const gate = singleRoundGuard(userContent, useModel);
   if (!gate.ok) {
@@ -3575,7 +3500,7 @@ async function send() {
   renderMessages(true); // 发送保位：提问留在原位（五修「立马到顶部太突兀」），不跳底也不置顶
 
   // model 显式带上闸门算过的那一个（同一把尺：闸门 / 截断 / 请求 / 记账都用 useModel）
-  beginStream(sess, aiMsg.id, undefined, Object.assign(routeOpts(pick), { model: useModel }));
+  beginStream(sess, aiMsg.id, undefined, { model: useModel });
   // ⚠ 必须在 beginStream **之后**（2026-12 四修教训保留）：questionMid 挂在流上、
   //   吸顶条也读 streaming() —— beginStream 之前 state.streaming 是 null，挂上去全是死接线。
   anchorToRound(userMsg); // 五修：最小滚动兜底 + 挂吸顶条身份；答案由 followBottom 带着平滑下移
@@ -3656,9 +3581,11 @@ function effectiveSystemPrompt(sess) {
 // 截断与单轮闸门必须用同一个口径，否则两边对「这一轮塞不塞得下」的判断会打架。
 // 它留在 app.js（要读 state / activeSession / TOOLS），经 configure 喂给 ContextGuard ——
 // 模块里的 estimateCtxTokens 用的就是这一份，不另拼第二份（P0.5-3 的口径分叉禁忌）。
+// 会话模式（2026-12）：聊天模式不带 tools 字段 → schema 那笔开销也不该算进来，
+// 否则「预算按带工具算、请求发的是不带」又是口径分叉（与 beginStream 的 tools 判据同一份 sessionMode）。
 function fixedOverheadTokens() {
-  return estimateTextTokens(effectiveSystemPrompt(activeSession()) || '') +
-    estimateTextTokens(JSON.stringify(TOOLS)) + 16;
+  const toolsCost = sessionMode(activeSession()) === 'chat' ? 0 : estimateTextTokens(JSON.stringify(TOOLS));
+  return estimateTextTokens(effectiveSystemPrompt(activeSession()) || '') + toolsCost + 16;
 }
 
 // 接线：模块的估算/窗口经这两个回调读渲染层真源。estimateCtxTokens 也走别名（三处估算的唯一入口
@@ -3698,18 +3625,13 @@ function continueGeneration(aiMsgId) {
   msg.truncated = false;
   msg.stopped = false;
   renderMessages();
-  // 续写同样要走选型（同重试）：不然 ⚡ 白开、退回手选模型，且 state.lastRoute.task 被覆写成 ''
-  // 会让下一轮「同任务沿用」的粘性判定误以为任务变了。
-  // 续写那半截进估算：不传 prefix 就会少算「已经写出来的这一屏」（选到的模型可能装不下）
-  const pick = decideRouteForAssistant(sess, aiMsgId, msg.content || '');
-  beginStream(sess, aiMsgId, msg.content || '', routeOpts(pick));
+  // 续写：⚡ 选型已退役（2026-12），直接用手选模型；模式跟着会话走（beginStream 里读）
+  beginStream(sess, aiMsgId, msg.content || '', undefined);
 }
 
-// opts.model —— 本轮实际使用的模型（自动路由的决策优先，其次用户当前选择）。
+// opts.model —— 本轮实际使用的模型（用户手选；⚡ 自动选型 2026-12 已退役）。
 //   模型一换窗口就换：截断 / 超窗提示 / 请求 / 记账四处必须同一个值，
 //   所以这里定一次 useModel，下面一路用它，别再各自去调 activeModel()（那样中途切模型会串账）。
-// opts.route —— 路由决策（可空）：只用来在消息上留一句「这条为什么是这个模型」。
-// opts.routeDebug —— 该决策的取证快照（可空）：随请求送进主进程，debugMode 下与请求写进同一份 JSON。
 function beginStream(sess, aiMsgId, prefix, opts) {
   const s = state.settings;
   const o = opts || {};
@@ -3747,7 +3669,6 @@ function beginStream(sess, aiMsgId, prefix, opts) {
     fixedTokens: 0, // 本次请求的本地固定开销估算（批③：calibrate 要先扣它，cal 只学内容侧偏差）
     reqModel: useModel, // 发起时锁定的模型：收尾记账用它，避免生成期间切模型导致记错
     reqProviderId: s.activeProviderId || '', // 发起时锁定的接口：与 reqModel 同理，收尾按 pk 查价要用
-    route: o.route || null, // 自动选型的决策（含 reason），收尾时钉到消息上
   });
   setSendMode('stop');
   syncComposerLine(); // 线尾风车当场亮（2026-12 流式线态）：重试/续写不经 send() 的收回，这里自己对账
@@ -3794,13 +3715,14 @@ function beginStream(sess, aiMsgId, prefix, opts) {
     }
   }
 
-  // 记下本轮实况：下一轮判粘性要用「上一轮真正用了哪个模型、干的是什么活」
-  state.lastRoute = { model: useModel, providerId: s.activeProviderId, task: o.route ? o.route.task : '' };
-  if (o.route) updateAutoRouteButton(); // ⚡ 悬停提示换成这一轮的理由
+  // ⚡ 粘性记账已退役（2026-12）：不再记「上一轮用了谁」，模型永远是你手选的那个。
 
   window.api.chatStart({
     requestId,
     sessionId: sess.id,
+    // 会话模式（2026-12 顶替 ⚡）：聊天 = 不带工具；工作目录/文档目录 = 带工具、只认对应那一个根。
+    // 主进程按它收窄 rootsOf/cwd（ipc.js），这里再按它决定带不带 tools 字段 —— 两处同一个值。
+    sessionMode: sessionMode(sess),
     // 崩溃对账锚（2026-12「刷新丢流」最小档）：主进程快照据此知道「这条流在写哪条消息」。
     // 不传 = 渲染层刷新后对账找不到落点，只能记账不能把已生成内容写回（功能残废）。
     messageId: aiMsgId,
@@ -3811,9 +3733,6 @@ function beginStream(sess, aiMsgId, prefix, opts) {
       && sess.messages.filter((m) => m.role === 'user').length === 1,
     providerId: s.activeProviderId,
     model: useModel,
-    // 判定取证：主进程在 debugMode 下把它与请求写进同一份 debug JSON（可离线回放对账）。
-    // 少传这一项 = 「这轮为什么是它」在日志里查无此事，方案 A 的价值全系于此。
-    routeDebug: o.routeDebug || null,
     temperature: typeof s.temperature === 'number' ? s.temperature : undefined,
     // 防重复罚项（2026-10-26）：默认 undefined = 主进程不发。原因见 chat-service 那段注释：
     // 无条件发 0.6/0.6 会让模型躲重复 → 表格/分隔行/代码块被挤成符号垃圾（「重复惩罚退化」）。
@@ -3826,8 +3745,11 @@ function beginStream(sess, aiMsgId, prefix, opts) {
     // 「📎 已附加文件：<路径>」行（与 attachmentPart 写进去的前缀同一份口径）。
     // 主进程 read_file 据此放行登记过的越界路径；内容闸门一道不少。
     attachedFiles: attachedFilesOf(history),
-    tools: TOOLS,
-    tool_choice: 'auto',
+    // 聊天模式根本不带 tools 字段：模型没有工具可调，物理上不会去翻目录（用户痛点
+    // 「很多活跟工作目录没关系，模型默认去找」），还省掉每轮工具 schema 那笔固定 token。
+    // chat-service 的 `if (tools && tools.length > 0)` 天然认 undefined = 不带。
+    tools: sessionMode(sess) === 'chat' ? undefined : TOOLS,
+    tool_choice: sessionMode(sess) === 'chat' ? undefined : 'auto',
     // 工具轮次上限：设置里填了就用，没填走主进程默认（chat-service.roundLimit 内兜底并封顶）
     maxToolRounds: s.maxToolRounds || undefined,
   });
@@ -3968,11 +3890,8 @@ function finalizeStream(payload, isError) {
     // 接口盖章：费用按「哪个接口的哪个模型」查价（同名模型在两条接口上是两个价，见 src/shared/pricing.js）。
     // 取**发起时锁定**的那个接口，不是收尾这一刻的当前选择——生成期间切接口不会串账。
     msg.providerId = st.reqProviderId || '';
-    // 自动选型留痕：这条为什么用这个模型（悬停看完整 reason）。
-    // 服务器盖章的模型若与决策不一致（网关改写）以盖章为准，理由照样保留。
-    if (st.route) {
-      msg.route = { model: st.route.model, task: st.route.task, reason: st.route.reason, source: st.route.source };
-    }
+    // ⚡ 选型留痕已退役（2026-12）：不再写 msg.route。老消息上已有的 route 字段照旧渲染
+    // （buildMessageNode 的 meta-route 分支保留 = 历史如实），新消息不再产生。
     // 上下文校准：用服务端返回的真实 prompt_tokens / 本次本地估算，修正后续估算的固定偏差。
     // 公式（EMA 各半 + clamp 0.5~3）收编在 ContextGuard.calibrate —— 存放与更新都在模块里，
     // 这里只把真实用量递过去；没有 usage / 没记估算值时它一个字节都不改。
@@ -5028,7 +4947,7 @@ Object.assign(globalThis, {
   syncSeg: SettingsCore.syncSeg, bindSeg: SettingsCore.bindSeg,
   bindThemeSeg: SettingsCore.bindThemeSeg, syncThemeSeg: SettingsCore.syncThemeSeg,
   bindStartupSeg: SettingsCore.bindStartupSeg, syncStartupSeg: SettingsCore.syncStartupSeg,
-  bindAutorouteSeg: SettingsCore.bindAutorouteSeg, syncAutorouteSeg: SettingsCore.syncAutorouteSeg,
+  // bindAutorouteSeg / syncAutorouteSeg 已随 ⚡ 退役（2026-12）：设置窗不再有取向分段控件
   bindRetentionSeg: SettingsCore.bindRetentionSeg, syncRetentionSeg: SettingsCore.syncRetentionSeg,
   renderRetentionNote: SettingsCore.renderRetentionNote,
   renderPermissionList: SettingsCore.renderPermissionList,
@@ -5141,7 +5060,7 @@ SettingsCore.configure({
   prettyModel: (id) => prettyModel(id),
   modelNote: (id, pid) => modelNote(id, pid),
   activeProvider: () => activeProvider(),
-  autoRoutePolicy: () => autoRoutePolicy(),
+  // autoRoutePolicy 接线已随 ⚡ 退役（2026-12）
   parseContextWindow: (v) => parseContextWindow(v),
   applyTheme: (m) => applyTheme(m),
   updateComposerModel: () => updateComposerModel(),
@@ -5279,7 +5198,30 @@ function bind() {
     const n = parseInt(e.target.value, 10);
     if (Number.isFinite(n) && n > 200) e.target.value = '200';
   });
-  $('#composer-auto').addEventListener('click', toggleAutoRoute);
+  $('#composer-mode').addEventListener('click', (e) => { e.stopPropagation(); openModeMenu(); });
+  // 点菜单与钮之外的空白处关闭；Esc 关闭并把焦点还给钮；↑↓/Enter 键盘导航（同模型下拉）
+  document.addEventListener('click', (e) => {
+    const menu = $('#mode-menu');
+    if (!menu || menu.hidden) return;
+    if (e.target.closest('#mode-menu') || e.target.closest('#composer-mode')) return;
+    closeModeMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    const menu = $('#mode-menu');
+    if (!menu || menu.hidden) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      modeMenuActive = (modeMenuActive + (e.key === 'ArrowDown' ? 1 : -1) + modeMenuItems.length) % modeMenuItems.length;
+      paintModeMenuActive();
+    } else if (e.key === 'Enter') {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (modeMenuItems[modeMenuActive]) pickSessionMode(modeMenuItems[modeMenuActive].dataset.mode);
+    } else if (e.key === 'Escape') {
+      closeModeMenu();
+      $('#composer-mode').focus();
+    }
+  });
   $('#new-chat').addEventListener('click', newChat);
   $('#theme-toggle').addEventListener('click', async () => {
     // 三档轮换（批次 17）：浅色 → 深色 → 跟随系统 → 浅色。**必须走 nextThemeMode** ——
@@ -5292,7 +5234,7 @@ function bind() {
   });
   $('#open-settings').addEventListener('click', () => openSettings());
   bindSettingsNav(); // 设置窗左分区导航：点击定位 + 滚动反向高亮
-  bindAutorouteSeg(); // ⚡ 取向分段控件：点击写隐藏输入，saveSettings 照旧读它
+  // ⚡ 取向分段控件已退役（2026-12）：模式选择器在输入条上（#composer-mode），不进设置窗
   bindThemeSeg(); // 主题三档：浅色 / 深色 / 跟随系统（批次 17）
   renderPermissionList(); // 权限清单（清单第 11 条）：行由主进程下发的清单渲染
   bindPermissions();      // 开关点一下立即生效（走 app:set-permission，不等「保存」）

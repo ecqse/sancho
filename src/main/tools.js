@@ -267,6 +267,22 @@ function rootsOf(workspace, docDir) {
    check_syntax 不在表里：它只解析不执行、路径走同一套 validatePathIn，与 read_file 同一性质。 */
 const READONLY_BLOCKED_TOOLS = new Set(['write_file', 'edit_file', 'run_command', 'run_tests', 'run_script', 'git']);
 
+/* 「没有工作目录」的拒绝文案（四个命令类工具共用一份）。
+   两种成因必须分开说，否则**拒绝理由会把模型指到错的方向**：
+   · 真没设 → 老话逐字不变（tool-audit 的 RE_BLOCKED / readable-audit 分档 / 历史落盘结果都按它读）；
+   · 文档目录会话（docsOnly 把 workspace 置空）→ 工作目录明明设着，是这条会话主动收窄的。
+     照抄「请让用户先选一个文件夹」会让模型去劝用户改设置，而真正该做的是切会话模式。
+   「拒绝要说清三件事：为什么、能做什么、怎么办」（同 permissions.js 的 denyReason）。 */
+function noWorkspaceError(docsOnly, why) {
+  if (docsOnly) {
+    return '文档目录会话：' + why + '。这条会话只认文档目录里的文件，命令类工具（run_command / run_tests / git / run_script）一律不执行。'
+      + '看文档请用 read_file / list_dir / search_text（相对路径按文档目录解析）；'
+      + '确实要跑命令或改代码，请让用户把这条会话的模式切到「工作目录」再试 —— '
+      + '工作目录本身是设好的，不用去改设置；也不要换个工具名或换个写法重试同一个动作，结果一样。';
+  }
+  return '未设置工作目录：' + why + '。请让用户先在「高级设置 → 工作目录」选一个文件夹再重试；不要换个写法重试同一个动作。';
+}
+
 /* git（安全批次批②·参数化工具族）：把「查状态/看改动/暂存/提交」从 run_command 接走。
    参数化的本质：op 是白名单枚举、路径过 validatePathIn、message 走 execFile 实参（不经 shell，
    引号/元字符都只是字面量）—— 与自由命令的区别是可核对、可拒绝。
@@ -497,12 +513,16 @@ function validatePath(workspace, relativePath) {
    要用文档目录就给绝对路径（path.resolve 遇到绝对路径直接返回它本身）。
    全落空时的文案把根**摊出来**：模型只有知道能写到哪儿，才会去纠正自己那条路径；
    否则它只会换个写法重试同一个越界位置（「拒绝要说清三件事」，见 permissions.js 的 denyReason）。 */
-function validatePathIn(roots, relativePath) {
+function validatePathIn(roots, relativePath, label) {
   if (!roots || !roots.length) {
     return { ok: false, error: '未设置工作目录' };
   }
+  // label：单根时那个根叫什么（默认「工作目录」，老调用点逐字不变）。
+  // 文档目录会话把它改成「文档目录」—— 否则模型看到「不允许访问工作目录外的文件」，
+  // 会以为该回工作目录去写，而这条会话根本不许碰那里。
+  const single = label || '工作目录';
   for (const r of roots) {
-    const v = checkInsideRoot(r, relativePath, roots.length > 1 ? '可访问目录' : '工作目录');
+    const v = checkInsideRoot(r, relativePath, roots.length > 1 ? '可访问目录' : single);
     if (v.ok) return v;
   }
   return { ok: false, error: '路径越界：只允许访问这些目录内的文件：' + roots.join('、') };
@@ -1053,6 +1073,15 @@ async function executeToolInner(name, args, workspace, opts) {
      一个能一键打开的状态，比指望用户每次在那一眼里做对判断可靠得多。
      拒绝文案要说清三件事：为什么、能做什么、怎么办 —— 否则模型只会换个写法重试同一个动作。 */
   const readOnly = !!(opts && opts.readOnly === true);
+  /* 会话模式（2026-12 顶替 ⚡ 自动选型）：'docs' = 这条会话只认文档目录。
+     收窄在这里做（主进程握着的 opts，与 readOnly 同一条纪律）：
+     · 文件工具的根只剩 docDir —— 相对路径也按它解析（rootsOf 的第一根就是它）；
+     · workspace 置空 ⇒ run_command / run_tests / git / run_script 全部硬拒
+       （它们各自开头就有 `if (!workspace)` 那道闸，不另造第二套判定）——
+       「读文档」的会话不该握着能改代码、跑命令的工具。
+     'work' / 缺省（老调用点/旧测试）：逐字走老行为（两根都收），这条必须成立。 */
+  const docsOnly = !!(opts && opts.sessionMode === 'docs');
+  if (docsOnly) { workspace = ''; }
   if (readOnly && READONLY_BLOCKED_TOOLS.has(name)) {
     return {
       error: '只读会话：' + name + ' 在只读会话里不执行。'
@@ -1062,6 +1091,10 @@ async function executeToolInner(name, args, workspace, opts) {
     };
   }
   const roots = rootsOf(workspace, opts && opts.docDir);
+  // 文档目录模式：相对路径按**文档目录**解析（工具表那句「按工作目录解析」在这个模式下不适用，
+  // 拒绝文案里把根摊出来，模型才知道该往哪儿写）。docsOnly 时 workspace 已置空，rootsOf 只收 docDir。
+  // 单根时那个根的名字也跟着改（越界文案说「工作目录」会把模型指回它根本不许碰的地方）。
+  const rootLabel = docsOnly ? '文档目录' : '';
   switch (name) {
     case 'read_file': {
       // 外置输出读回（安全批次第 4 步）：path 是 spill_ref（64 位哈希.json）时走专用分支 ——
@@ -1073,7 +1106,7 @@ async function executeToolInner(name, args, workspace, opts) {
         if (!sr.ok) return { error: sr.error };
         return pageText(sr.raw, args, '外置输出 ' + spillName);
       }
-      let v = validatePathIn(roots, args.path);
+      let v = validatePathIn(roots, args.path, rootLabel);
       // 文件附件（2026-12）：用户在 📎 对话框里亲手挑的文件，登记簿里有它 —— 视同授权。
       // 真身对账（软链两侧同一把尺），禁碰/写死规则/文档目录照常走下面的闸门。
       if (!v.ok) { const av = attachedFileResolve(args.path, opts); if (av) v = av; }
@@ -1111,7 +1144,7 @@ async function executeToolInner(name, args, workspace, opts) {
       }
     }
     case 'list_dir': {
-      const v = validatePathIn(roots, args.path);
+      const v = validatePathIn(roots, args.path, rootLabel);
       if (!v.ok) return { error: v.error };
       { const gate = denyGate(v.resolved, opts, workspace); if (gate) return gate; }
       try {
@@ -1153,7 +1186,7 @@ async function executeToolInner(name, args, workspace, opts) {
         }
         return { matches, truncated, note: '搜索对象是外置输出 ' + spillName + '（共 ' + lines.length + ' 行）；要上下文用 read_file 传同一引用分页读。' };
       }
-      const v = validatePathIn(roots, args.path);
+      const v = validatePathIn(roots, args.path, rootLabel);
       if (!v.ok) return { error: v.error };
       { const gate = denyGate(v.resolved, opts, workspace); if (gate) return gate; }
       const denyRules = opts && Array.isArray(opts.denyPaths) ? opts.denyPaths : [];
@@ -1262,7 +1295,7 @@ async function executeToolInner(name, args, workspace, opts) {
       return result;
     }
     case 'write_file': {
-      const v = validatePathIn(roots, args.path);
+      const v = validatePathIn(roots, args.path, rootLabel);
       if (!v.ok) return { error: v.error };
       { const gate = denyGate(v.resolved, opts, workspace); if (gate) return gate; }
       // 写死规则：Office/WPS/PDF 等工作文档拒绝写入 —— write_file 是按 utf8 整份覆盖写，
@@ -1278,7 +1311,7 @@ async function executeToolInner(name, args, workspace, opts) {
       }
     }
     case 'edit_file': {
-      const v = validatePathIn(roots, args.path);
+      const v = validatePathIn(roots, args.path, rootLabel);
       if (!v.ok) return { error: v.error };
       { const gate = denyGate(v.resolved, opts, workspace); if (gate) return gate; }
       // 空串 / 仅空白：split 统计与 replace 的落点都不可预期，直接拒绝，绝不落盘
@@ -1313,7 +1346,7 @@ async function executeToolInner(name, args, workspace, opts) {
       // 而启动目录常常就是应用自己的源码树。文件工具在无 workspace 时本来就一律拒（validatePath），
       // 命令这条最宽的路反而放行，等于边界上最宽的一条没有闸 —— 这里补齐成同一条纪律。
       if (!workspace) {
-        return { error: '未设置工作目录：命令不知道会在哪个文件夹里运行，拒绝执行。请让用户先在「高级设置 → 工作目录」选一个文件夹再重试；不要换个写法重试同一个动作。' };
+        return { error: noWorkspaceError(docsOnly, '命令不知道会在哪个文件夹里运行，拒绝执行') };
       }
       // 活体信号（2026-12「一半天不动」）：opts.onProgress 是 ipc 随 chat:tool-progress 下发的
       // 节流回调（只推 UI、不进模型上下文）。exec 是收齐才回，长命令中途一个字都看不见 ——
@@ -1520,7 +1553,7 @@ async function executeToolInner(name, args, workspace, opts) {
       // 活体信号（2026-12「一半天不动」）：全量单测几分钟、e2e 更久，收齐才回的话界面上
       // 只有一行静止的「执行中…」。每 2s 经 opts.onProgress 报一次秒数/字节数（只推 UI）。
       const progT = opts && typeof opts.onProgress === 'function' ? opts.onProgress : null;
-      if (!workspace) return { error: '未设置工作目录：测试入口按工作目录解析（tools/run-tests.js / e2e-run.ps1）' };
+      if (!workspace) return { error: noWorkspaceError(docsOnly, '测试入口按工作目录解析（tools/run-tests.js / e2e-run.ps1）') };
       const e2e = args.e2e === true;
       const filter = typeof args.filter === 'string' ? args.filter.trim() : '';
       if (filter && /[&|<>;"'`$]/.test(filter)) return { error: 'filter 只认测试名子串，不许带命令符号' };
@@ -1610,7 +1643,7 @@ async function executeToolInner(name, args, workspace, opts) {
        超时沿用 run_command 的 60s + 杀整棵树；输出走同一套 16KB 截断。
        确认条：add/commit 每次确认（写 .git），status/diff/log/show 只读免确认 —— 分表在 tool-confirm.js。 */
     case 'git': {
-      if (!workspace) return { error: '未设置工作目录：git 仓库按工作目录解析' };
+      if (!workspace) return { error: noWorkspaceError(docsOnly, 'git 仓库按工作目录解析') };
       const built = gitArgvOf(args, roots);
       if (built.error) return { error: built.error };
       // 禁碰名单：显式 paths 命中 → 硬拒；**不带 paths 的整仓操作**（status/diff/log/show/add -u/commit）
@@ -1677,7 +1710,7 @@ async function executeToolInner(name, args, workspace, opts) {
       // 无工作目录 = 硬拒（与 run_command 同一条纪律，2026-12）：脚本的相对路径读写、
       // 子进程 cwd 全跟着工作目录走；没有它就是跑在用户没指定的地方。
       if (!workspace) {
-        return { error: '未设置工作目录：脚本不知道会在哪个文件夹里运行，拒绝执行。请让用户先在「高级设置 → 工作目录」选一个文件夹再重试；不要换个写法重试同一个动作。' };
+        return { error: noWorkspaceError(docsOnly, '脚本不知道会在哪个文件夹里运行，拒绝执行') };
       }
       const progS = opts && typeof opts.onProgress === 'function' ? opts.onProgress : null;
       const built = scriptArgsOf(args);

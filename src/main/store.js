@@ -275,9 +275,8 @@ const DEFAULTS = {
     closeGuard: true,
     maxToolRounds: 48, // 工具调用轮次上限；长施工链（改多个文件+跑测试）常超 16，故给足并允许在设置里调
     contextWindow: null, // 上下文窗口 override（tokens）；null = 按 provider×model 自动判断（见 renderer contextWindowFor）
-    // 智能选模型（⚡）：enabled 默认 false —— 不给老用户悄悄换模型，用户按一次才开。
-    // 完整语义见 src/shared/router.js 的 DEFAULT_POLICY（此处只落用户改过的字段，缺项由它补）。
-    autoRoute: { enabled: false, optimize: 'balanced', rules: [] },
+    // ⚡ autoRoute 已退役（2026-12 用户拍板「没一次用过」→ 换成会话模式选择器 sess.mode）。
+    // 新库不再落 autoRoute；老库已有的原样留着（不主动删用户数据），只是没有消费方了。
     pricing: DEFAULT_PRICING,
     theme: 'light', // 'light' | 'dark' | 'system'（跟随系统）—— 批次 17
     // 启动落点（批次 17）：'new' = 打开软件落在新对话主页；'last' = 回到上次那个对话

@@ -293,24 +293,60 @@ function collectRounds(store) {
 }
 
 /* ---------------- 单条线的复算上下文 ---------------- */
+// ⚡ 产品侧退役（2026-12 用户拍板「没一次用过」→ 会话模式选择器）：routeCandidates / autoRoutePolicy /
+// pricingPrefOrder 已从 app.js 删除。本工具是**离线反事实复算**（假设 ⚡ 开着，看门槛/决胜会怎样），
+// 这三个函数改为工具自备 —— 判定规则仍全部来自 shared/router.js 与 shared/pricing.js（一份真源），
+// 这里只补「候选池怎么摆」「策略怎么拼」这两件产品侧的胶水，不复制任何判定逻辑。
+// 估算/截断/预算（routeEstTokens* / truncateHistory / ctxBudget）仍走真 app.js —— 那几把尺没退役。
+function auditCandidates(ctx, store, provId, pool) {
+  const raw = (pool || []).slice();
+  const list = R.filterChatModels ? R.filterChatModels(raw) : raw;
+  const hand = ((store.settings.providers || []).find((p) => p && p.id === provId) || {}).model || '';
+  if (hand && list.indexOf(hand) < 0) list.unshift(hand); // 手选永远补回（逃生口，同旧 routeCandidates）
+  const caps = (store.settings.visionCaps && typeof store.settings.visionCaps === 'object') ? store.settings.visionCaps : {};
+  return list.filter(Boolean).map((m) => {
+    const c = { providerId: provId, model: m, contextWindow: ctx.contextWindowFor(m) };
+    const v = R.visionCapFor ? R.visionCapFor(caps, m, provId) : undefined;
+    if (typeof v === 'boolean') c.supportsVision = v;
+    return c;
+  });
+}
+function auditCandidatesUnfiltered(ctx, store, provId, pool) {
+  // [C2]「不筛会怎样」：旧实现靠摘掉路由器让 routeCandidates 走不过滤分支；工具自备版直接不筛
+  // （同一份候选摆法，只是跳过 filterChatModels —— 不是第二套过滤规则）。
+  const raw = (pool || []).slice();
+  const hand = ((store.settings.providers || []).find((p) => p && p.id === provId) || {}).model || '';
+  if (hand && raw.indexOf(hand) < 0) raw.unshift(hand);
+  const caps = (store.settings.visionCaps && typeof store.settings.visionCaps === 'object') ? store.settings.visionCaps : {};
+  return raw.filter(Boolean).map((m) => {
+    const c = { providerId: provId, model: m, contextWindow: ctx.contextWindowFor(m) };
+    const v = R.visionCapFor ? R.visionCapFor(caps, m, provId) : undefined;
+    if (typeof v === 'boolean') c.supportsVision = v;
+    return c;
+  });
+}
+function auditPolicy(store) {
+  return Object.assign({}, R.DEFAULT_POLICY || {}, (store.settings && store.settings.autoRoute) || {},
+    { enabled: true, prefer: P.prefOrder((store.settings && store.settings.pricing) || {}) });
+}
+
 // setSandbox：把 state 摆成「这条线是活跃接口」的样子（escape hatch 用的是该 provider 自己的 model）
 function setSandbox(ctx, store, prov, pool, cal) {
   const settings = Object.assign({}, store.settings || {}, { activeProviderId: prov.id });
   vm.runInContext('state.settings = ' + JSON.stringify(settings) + ';', ctx);
   vm.runInContext('state.providerModels = ' + JSON.stringify({ [prov.id]: pool }) + ';', ctx);
-  vm.runInContext('state.lastRoute = null; state.lastDecision = null; state.draft = null; state.activeId = null;', ctx);
+  // ⚡ 退役后固定开销按会话模式算（聊天不算工具 schema）。本工具复算的是「带工具干活」那套口径
+  // （TOOLS schema 一直计入），所以摆一条 work 草稿会话 —— 不摆的话估算比旧口径少一笔 schema，
+  // [D] 的派生数字会整体漂移（那把尺必须与产品干活模式同源）。
+  vm.runInContext('state.draft = { id: "__audit", title: "audit", messages: [], mode: "work" }; state.activeId = null;', ctx);
   vm.runInContext('ctxCalibration = ' + JSON.stringify(cal) + ';', ctx);
 }
 
 function buildRounds(ctx, store, prov, pool, cal) {
   setSandbox(ctx, store, prov, pool, cal);
-  // 现口径的候选池 = **产品里跑的那个函数**（过滤 + 逃生口 + contextWindow + 显式声明）
-  const cands = ctx.routeCandidates();
-  // 「不筛会怎样」（[C2]）：把路由器摘掉 → routeCandidates 走它自己那条「路由器没加载则不过滤」的分支
-  // （不另抄一份未过滤逻辑——那正是这个项目的禁忌）
-  vm.runInContext('window.__auditSavedR = window.SanchoRouter; window.SanchoRouter = undefined;', ctx);
-  const candsUnfiltered = ctx.routeCandidates();
-  vm.runInContext('window.SanchoRouter = window.__auditSavedR; window.__auditSavedR = null;', ctx);
+  // 候选池摆法 = 工具自备（见上），判定/声明解析仍走 shared 真源
+  const cands = auditCandidates(ctx, store, prov.id, pool);
+  const candsUnfiltered = auditCandidatesUnfiltered(ctx, store, prov.id, pool);
 
   const handModel = ctx.activeModel() || '';
   const { rounds, orderedByTs, sessions } = collectRounds(store);
@@ -735,7 +771,7 @@ function suggestCal(ctx, store, prov, pool, cal) {
     const calUse = calAuto && cf.median != null ? cf.median : calFixed;
     const base = buildRounds(ctx, store, prov, poolAcq.models, calUse);
     if (!base.rows.length) { line('  （这个 store 里没有 user 消息 → 无可复算的轮次）'); continue; }
-    const policy = Object.assign({}, ctx.autoRoutePolicy(), { enabled: true, prefer: ctx.pricingPrefOrder() });
+    const policy = auditPolicy(store);
     const rounds = recount(base.rows, policy, base.handModel);
     base.rounds = rounds;
     const st = stats(rounds);

@@ -382,6 +382,10 @@ function register(getWin) {
     chat().startChat(getWin(), Object.assign({}, cred, params, {
       workspace: st.workspace,
       readOnly,
+      // 会话模式（2026-12 顶替 ⚡）：渲染层发送那一刻带的即时真值（chat / work / docs）。
+      // 与 readOnly 同一条纪律：主进程握着它（toolContexts → resumeChat 沿用同一份 params），
+      // 工具执行时据此收窄根（tools.js 的 docsOnly）。缺省/陌生值 = 老行为（两根都收）。
+      sessionMode: typeof params.sessionMode === 'string' ? params.sessionMode : '',
       // 文件附件登记簿（2026-12「📎 传文件」）：渲染层把本轮消息里 file part 的绝对路径
       // 汇总带来（只认字符串数组、去重、上限 64 条）。它是「用户亲手在对话框里点过」的清单，
       // read_file 据此放行登记过的越界路径；内容闸门（禁碰/敏感/写死规则）一道不少。
@@ -755,7 +759,10 @@ function register(getWin) {
       // attachedFiles（2026-12「📎 传文件」）：本轮登记簿从**主进程握着的 params** 取
       // （chat:start 注入，resumeChat 沿用同一份）—— 不信渲染层现报，与 readOnly 同一条纪律。
       const attachedNow = (chat().paramsOf(requestId) || {}).attachedFiles;
-      const result = await tools().executeTool(r.name, args, st.workspace, { readOnly: roNow, denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [], docDir: typeof st.docDir === 'string' ? st.docDir : '', attachedFiles: Array.isArray(attachedNow) ? attachedNow : [], allowNetCommand: permissions.allowed(st, 'commandNetwork'), allowInstallCommand: r.allowInstallCommand === true, allowAdhocCommand: r.allowAdhocCommand === true, allowOutsideRedirect: r.allowOutsideRedirect === true, allowOutsideCommand: r.allowOutsideCommand === true, onProgress: sendProgress });
+      // 会话模式同理从主进程握着的 params 取（不信渲染层现报）：docs 模式在 tools.js 里
+      // 把根收窄到文档目录、命令类工具硬拒。
+      const modeNow = (chat().paramsOf(requestId) || {}).sessionMode;
+      const result = await tools().executeTool(r.name, args, st.workspace, { readOnly: roNow, sessionMode: typeof modeNow === 'string' ? modeNow : '', denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [], docDir: typeof st.docDir === 'string' ? st.docDir : '', attachedFiles: Array.isArray(attachedNow) ? attachedNow : [], allowNetCommand: permissions.allowed(st, 'commandNetwork'), allowInstallCommand: r.allowInstallCommand === true, allowAdhocCommand: r.allowAdhocCommand === true, allowOutsideRedirect: r.allowOutsideRedirect === true, allowOutsideCommand: r.allowOutsideCommand === true, onProgress: sendProgress });
       toolResults.push({
         tool_call_id: r.tool_call_id,
         content: JSON.stringify(result)

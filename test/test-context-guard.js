@@ -170,8 +170,17 @@ const estBigSys = call('truncateHistory', [{ role: 'user', content: 'hi' }], 'gp
 check('systemPrompt 计入固定开销（3500 西文 ≈ 1000 tokens）', Math.abs((estBigSys - estNoSys) - 1000) <= 2,
   { estNoSys, estBigSys, diff: estBigSys - estNoSys });
 setSettings({ systemPrompt: '', contextWindow: null });
+// 会话模式（2026-12）：固定开销里的工具 schema 只在**干活模式**算 —— 聊天模式（新默认）
+// 请求根本不带 tools 字段，预算也不许替它算这笔（与 beginStream 的 tools 判据同一份 sessionMode）。
+// 沙箱里没有活跃会话 = 聊天模式，所以先摆一条 work 会话再量（否则这条断言量的是一把不存在的尺）。
+run('state.draft = { id: "d-mode", title: "t", messages: [], mode: "work" }; state.activeId = null;');
+const estWork = call('truncateHistory', [{ role: 'user', content: 'hi' }], 'gpt-4o').estTokens;
+run('state.draft = { id: "d-mode", title: "t", messages: [] };');
+const estChat = call('truncateHistory', [{ role: 'user', content: 'hi' }], 'gpt-4o').estTokens;
+run('state.draft = null;');
 const toolsTokens = call('estimateTextTokens', JSON.stringify(constOf('TOOLS')));
-check('tools schema 计入固定开销', estNoSys > toolsTokens, { estNoSys, toolsTokens });
+check('tools schema 计入固定开销（干活模式）', estWork > toolsTokens, { estWork, toolsTokens });
+check('聊天模式不算工具 schema（差值 = schema 那笔）', Math.abs((estWork - estChat) - toolsTokens) <= 2, { estWork, estChat, toolsTokens });
 
 /* ---------------- 组 4：长中文 ---------------- */
 console.log('\n[组 4] 长中文');

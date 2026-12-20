@@ -590,6 +590,83 @@ console.log('\n[14] 双根（第二根 2026-12 起 = 文档目录 docDir）：�
     check('[14] edit_file 认 opts.docDir', rEdit.success === true, rEdit);
   }
 
+  // ── [14b] 会话模式 docs：根收窄到文档目录（2026-12 顶替 ⚡ 自动选型）──
+  // 用户痛点「默认会去找工作目录，很多活跟工作目录没关系」→ 新默认聊天（请求不带工具），
+  // 另有 work / docs 两档。docs 的收窄在 executeTool 里做（opts.sessionMode，主进程握着的值）。
+  // 这一组钉的是**真跑 executeTool**（不是 validatePathIn 单测）：
+  //   ① 文档目录里读得到、相对路径按它解析（不是按工作目录）；
+  //   ② 工作目录里的文件读不到也写不了（根真被摘了，不是靠碰巧）；
+  //   ③ 四个命令类工具全硬拒，且拒绝文案指向「切会话模式」而不是「去设置工作目录」；
+  //   ④ work / 缺省 / 陌生值 → 老行为逐字不变（tools 是被 replay/audit 重放的最热一层）。
+  console.log('\n[14b] 会话模式 docs：只认文档目录，命令类工具硬拒');
+  {
+    const dm = path.join(tmp, 'docs-root');
+    fs.mkdirSync(dm, { recursive: true });
+    fs.writeFileSync(path.join(dm, 'rel.md'), '# 文档目录里的相对路径', 'utf8');
+    const DOCS = { docDir: dm, sessionMode: 'docs' };
+
+    // ① 相对路径按**文档目录**解析（工作目录里放一份同名、内容不同 → 读错根一眼看出）
+    fs.writeFileSync(path.join(ws, 'rel.md'), '# 工作目录里的同名文件', 'utf8');
+    fs.writeFileSync(path.join(ws, 'a.txt'), '工作目录里的普通文件', 'utf8'); // 本组 ws 只建了目录，自己造夹具
+    const dRel = await tools.executeTool('read_file', { path: 'rel.md' }, ws, DOCS);
+    check('[14b.1] docs 模式：相对路径按文档目录解析（不是工作目录）',
+      typeof dRel.content === 'string' && dRel.content.indexOf('文档目录里的相对路径') >= 0 && dRel.content.indexOf('工作目录') < 0, dRel);
+    const dAbs = await tools.executeTool('read_file', { path: path.join(dm, 'rel.md') }, ws, DOCS);
+    check('[14b.2] docs 模式：文档目录的绝对路径照常读得到', typeof dAbs.content === 'string', dAbs);
+    const dList = await tools.executeTool('list_dir', { path: '.' }, ws, DOCS);
+    check('[14b.3] docs 模式：list_dir 相对路径也落在文档目录',
+      Array.isArray(dList.items) && dList.items.some((x) => x.name === 'rel.md'), dList);
+    const dSearch = await tools.executeTool('search_text', { pattern: '文档目录里的相对路径', path: '.' }, ws, DOCS);
+    check('[14b.4] docs 模式：search_text 在文档目录里搜得到，命中 file 是相对它的短路径',
+      Array.isArray(dSearch.matches) && dSearch.matches.length === 1 && dSearch.matches[0].file === 'rel.md', dSearch);
+
+    // ② 工作目录被真摘掉：读不到、写不进（且一个字节都没落盘）
+    const dWsRead = await tools.executeTool('read_file', { path: path.join(ws, 'a.txt') }, ws, DOCS);
+    check('[14b.5] docs 模式：工作目录里的文件读不到（根真被摘了）', !!dWsRead.error, dWsRead);
+    // 单根落空走的是「把根摊出来」那条（roots.join），所以判据是**摊出的根只有文档目录**：
+    // 模型据此知道能写哪儿；若工作目录还在名单里，它就会往这条会话不许碰的地方写。
+    check('[14b.6] 越界文案摊出的根只有文档目录（工作目录不在名单里）',
+      String(dWsRead.error).indexOf(dm) >= 0 && String(dWsRead.error).indexOf(ws + '\\') < 0 && String(dWsRead.error).split('：').pop().indexOf(ws) < 0, dWsRead.error);
+    const dWsWrite = await tools.executeTool('write_file', { path: path.join(ws, 'docs-leak.txt'), content: 'x' }, ws, DOCS);
+    check('[14b.7] docs 模式：往工作目录写被拒', !!dWsWrite.error, dWsWrite);
+    check('[14b.8] 而且真的没落盘（拒在执行前）', !fs.existsSync(path.join(ws, 'docs-leak.txt')));
+    // 文档目录里**写得进**（docs 不是只读：readOnly 是另一个开关，两件事别混）
+    const dWrite = await tools.executeTool('write_file', { path: 'd-new.md', content: '文档目录内写入' }, ws, DOCS);
+    check('[14b.9] docs 模式：文档目录内写得进（docs ≠ 只读，readOnly 是另一个开关）',
+      dWrite.success === true && fs.readFileSync(path.join(dm, 'd-new.md'), 'utf8') === '文档目录内写入', dWrite);
+
+    // ③ 四个命令类工具全硬拒（复用各工具自己的 if (!workspace) 闸，不另造第二套判定）
+    const cmds = [
+      ['run_command', { cmd: 'echo hi' }],
+      ['run_tests', {}],
+      ['git', { op: 'status' }],
+      ['run_script', { lang: 'node', code: 'console.log(1)' }],
+    ];
+    for (const [name, args] of cmds) {
+      const r = await tools.executeTool(name, args, ws, DOCS);
+      check('[14b.10] docs 模式：' + name + ' 硬拒', !!r.error, r);
+      check('[14b.11] ' + name + ' 的拒绝理由指向「切会话模式」，不是「去设置工作目录」（工作目录明明设着）',
+        /文档目录会话/.test(String(r.error)) && /工作目录」/.test(String(r.error)) && !/未设置工作目录/.test(String(r.error)), r.error);
+    }
+
+    // ④ 老行为逐字不变：work / 缺省 / 陌生值都收两个根
+    for (const mode of ['work', undefined, '乱写的']) {
+      const o = mode === undefined ? { docDir: dm } : { docDir: dm, sessionMode: mode };
+      const rw = await tools.executeTool('read_file', { path: path.join(ws, 'a.txt') }, ws, o);
+      check('[14b.12] mode=' + String(mode) + ' → 工作目录仍读得到（老调用点/旧测试不因此收窄）',
+        typeof rw.content === 'string', rw);
+      const rd = await tools.executeTool('read_file', { path: path.join(dm, 'rel.md') }, ws, o);
+      check('[14b.13] mode=' + String(mode) + ' → 文档目录也读得到（两根都收）', typeof rd.content === 'string', rd);
+    }
+    const rcWork = await tools.executeTool('run_command', { cmd: 'echo hi' }, ws, { docDir: dm, sessionMode: 'work' });
+    check('[14b.14] work 模式：run_command 不被 docs 那道闸拦（收窄只发生在 docs）',
+      !/文档目录会话/.test(String(rcWork.error || '')), rcWork);
+    // 真没设工作目录时，文案必须逐字保持老话（tool-audit / readable-audit / 历史落盘结果都按它读）
+    const rcNone = await tools.executeTool('run_command', { cmd: 'echo hi' }, '', { docDir: dm });
+    check('[14b.15] 真没设工作目录 → 文案逐字保持「未设置工作目录」（老口径不许漂）',
+      /^未设置工作目录：/.test(String(rcNone.error)), rcNone.error);
+  }
+
   // ── [13] 占位符闸门（隐私批次 11）：不许把被掩码的内容写回工作区 ──
   // 为什么必须有它：掩码生效后，「我手里只有占位符」这个事实会沿着工具循环反过来伤到用户 ——
   // 模型读了含凭证的文件（读到的是占位符），又被要求「把配置整体重写一遍」，写回的就是占位符版：

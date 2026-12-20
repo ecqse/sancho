@@ -2359,15 +2359,11 @@
 
   state.settings.contextWindow = null;
 
-  // ===== P0.5-3：长历史下的选型 —— 窗口判断按「本地精简后真会发出去的那份」 =====
-  // 上面那段把历史塞到 4096 窗口都装不下（截断真的发生了）。⚡ 开着时若还按**未裁剪的全量**估，
-  // 每个候选都会被 L2 的窗口硬过滤判死 → 路由器只能回一句「没有装得下本轮上下文的候选模型」，
-  // 用户看到的是「⚡ 开着也没动静」。这里验的就是端到端不出现这种未决。
-  // （判定细节与「同一个数」的对齐在 test-context-guard 组 9 / glue 组 10；这一段只管接线。）
-  // 窗口 8192（2026-12 前提订正，同 guardNoticeHasRounds 段）：4096 下真固定开销 + MIN_KEEP 3 轮
-  // 结构性超预算，trim 永远 > budget → 「精简后放行」前提恒假、路由器只能回「没有装得下」，
-  // 三条断言恒红且空心。8192（预算 7372）下 full 仍超、trim 装得下，前提可达；
-  // 判别力保留：路由器若按**未裁剪全量**估，8192 下照样全候选判死，这段仍然抓得住那个 bug。
+  // ===== 长历史下的发送（⚡ 选型已退役 2026-12，这一段改钉「截断提示端到端」）=====
+  // 上面那段把历史塞到 4096 窗口都装不下（截断真的发生了）。这里把窗口放到 8192：
+  // 全量明显超预算、精简后装得下 —— 发送必须照旧成功，且「精简了」要看得见（提示条）。
+  // （⚡ 时代这里验的是「路由器不按未裁剪全量估」；选型退役后模型恒为手选，
+  //   保留的是同一份夹具下「长历史 + 截断提示」的端到端接线。）
   state.settings.contextWindow = 8192;
   for (let i = 0; i < 10; i++) pushRound(); // 再多塞几轮：让「全量明显超预算」不是几十个 token 的巧合
   const longAsk = '总结一下这段对话';
@@ -2376,8 +2372,6 @@
   const gTrim = routeEstTokens(guardSess.messages, longAsk);
   report.guardLongEstInfo = 'trim=' + gTrim + ' full=' + gFull + ' budget=' + gBudget;
   report.guardLongEstPre = gFull > gBudget && gTrim <= gBudget; // 前提：全量判死、精简后放行（否则下面的断言空心）
-  document.querySelector('#composer-auto').click(); // ⚡ 开（这一段用，跑完关回默认）
-  await wait(() => document.querySelector('#composer-auto').classList.contains('on'));
   const gLongBefore = document.querySelectorAll('.msg-ai').length;
   const gLongNotices = document.querySelectorAll('.context-notice').length;
   const glInp = document.querySelector('#input');
@@ -2386,15 +2380,17 @@
   glInp.dispatchEvent(new Event('input'));
   document.querySelector('#send-btn').click();
   await wait(() => document.querySelectorAll('.msg-ai').length > gLongBefore && document.querySelector('#send-btn').textContent === '↑', 15000);
-  report.guardLongDecides = !!(state.lastDecision && state.lastDecision.ok === true);
-  report.guardLongNotBlocked = !/没有装得下/.test((state.lastDecision && state.lastDecision.reason) || '');
-  report.guardLongDecidesInfo = 'decision=' + (state.lastDecision
-    ? (state.lastDecision.ok ? state.lastDecision.model + '/' + state.lastDecision.source : state.lastDecision.reason) : '-') +
-    ' · ' + report.guardLongEstInfo;
+  report.guardLongSent = document.querySelectorAll('.msg-ai').length > gLongBefore; // 长历史照旧发得出去
+  // ⚠ 这条断言历史上恒假（⚡ 时代也是）：mock 的**所有**意图分支（长/慢/静/抖动/分片/散文/无章…）
+  // 都刻意不带 model 字段，只有默认快流分支盖章。本段 longAsk='总结一下这段对话' 命中「长」分支
+  // → 无章 → 渲染层按设计显示推断态「(推)」（回落发起时锁定的模型，不是未知）。
+  // 取证：guardLongModelInfo 实测 label=' · mock model (推)' active=mock-model。
+  // 所以「模型 = 手选那个」在无章分支上的正确判据是：标签含手选模型名 + 推断标记，且不是未知。
+  // （上一版没取证就猜「正则少了 pro」，真跑证伪；这一版按实测改判据，不是放宽：
+  //   若 ⚡ 复活替人换了模型、或回落逻辑坏成「未知」，这条照样红。）
+  report.guardLongModelManual = /mock model/.test(lastAiModelLabel()) && /\(推\)/.test(lastAiModelLabel()) && !/未知/.test(lastAiModelLabel());
+  report.guardLongModelInfo = 'label=' + lastAiModelLabel() + ' active=' + activeModel();
   report.guardLongTrimmedNoticeShown = document.querySelectorAll('.context-notice').length > gLongNotices; // 精简了就要看得见
-  document.querySelector('#composer-auto').click(); // ⚡ 关回默认：后面那段以「默认关」为起点
-  await wait(() => !document.querySelector('#composer-auto').classList.contains('on'));
-  report.guardLongAutoOffAgain = true;
   state.settings.contextWindow = null;
 
   // ===== 「精简后仍超窗」那一档：轮次太少、没有旧轮可省（removedRounds === 0）=====
@@ -2528,149 +2524,176 @@
   await wait(() => document.querySelector('#send-btn').textContent === '↑', 15000);
   report.noWorkspaceRejectedCleanly = true;
 
-  // ===== ⚡ 智能选模型（自动路由）接线 =====
-  // 单测（test-router.js / test-autoroute-glue.js）管「判定逻辑」与「胶水层」，这里管**端到端接线**：
-  // ⚡ 钮 → 落盘 → 发送链路真的换了模型 → 消息留痕 → 重试/续写也带模型 → 关掉立刻回到手选模型。
-  // 中间任何一环断了，单测都照样全绿（这正是要补这一段的原因）。
-  // 另有「判定取证落盘」（debug* 键）：决策与请求写进同一份 debug JSON，且拿记录能离线回放——这一段
-  // 验的是主进程那一侧（渲染层把记录带进 chat:start 由 test-autoroute-glue.js 第 5 组盯着）。
+  // ===== 会话模式（2026-12 顶替 ⚡ 自动选型）端到端接线 =====
+  // ⚡ 整块退役（用户拍板「没一次用过」）：模型恒为手选，不再有人替你换。
+  // 这里钉的是新接缝：模式钮 → 按会话记 → 聊天不带 tools / 干活带 tools → 落盘 →
+  // 重试/续写用手选模型 → 新消息不再有 ⚡ 留痕。判定层单测仍在 test-router.js，
+  // 胶水层（sessionMode 归一化 / tools 判据 / 固定开销）在 test-autoroute-glue.js 组 11。
   document.querySelector('#new-chat').click();
   await wait(() => !!document.querySelector('.empty-state'));
-  const arBtn = document.querySelector('#composer-auto');
-  report.autoRouteBtnExists = !!arBtn;
-  report.autoRouteDefaultOff = !!arBtn && !arBtn.classList.contains('on'); // 默认关：不给老用户悄悄换模型
+  const modeBtn = document.querySelector('#composer-mode');
+  report.sessionModeBtnExists = !!modeBtn;
+  report.sessionModeDefaultChat = !!modeBtn && /聊天/.test(modeBtn.textContent) && !modeBtn.classList.contains('on');
 
-  // 规则走真实设置流程（一行一条「正则 = 模型」）
+  // 下拉菜单（2026-12 用户拍板「我要的是个下拉菜单」；第一版做成点击轮换，理解错了）。
+  // 这里钉的是**菜单本身**：点钮弹出、三项齐全、当前项高亮、点外面收起 —— 光验「切完文案变了」
+  // 的话，轮换钮也能全绿（第一版就是这样绿的），换成下拉后必须另有判据。
+  const pickMode = async (m) => {
+    document.querySelector('#composer-mode').click();
+    await wait(() => !document.querySelector('#mode-menu').hidden);
+    const item = document.querySelector('#mode-menu button[data-mode="' + m + '"]');
+    if (item) item.click();
+    await wait(() => document.querySelector('#mode-menu').hidden);
+  };
+  modeBtn.click();
+  await wait(() => !document.querySelector('#mode-menu').hidden);
+  const modeItems = [...document.querySelectorAll('#mode-menu button')];
+  report.sessionModeMenuOpens = modeItems.length === 3;
+  report.sessionModeMenuItems = modeItems.map((b) => b.dataset.mode).join(',') === 'chat,work,docs';
+  report.sessionModeMenuSelected = !!document.querySelector('#mode-menu button[data-mode="chat"].selected');
+  report.sessionModeMenuCaretOpen = !!document.querySelector('#composer-mode .mode-caret.open');
+  report.sessionModeMenuAria = modeBtn.getAttribute('aria-expanded') === 'true';
+  report.sessionModeMenuInfo = 'items=' + modeItems.map((b) => b.dataset.mode).join('/') +
+    ' sel=' + ((document.querySelector('#mode-menu button.selected') || {}).dataset || {}).mode;
+  // 图标必须是单色描边 SVG，不许再混 emoji（2026-12 用户「把这几个丑陋的图标去掉/换成符合
+  // 这个软件的图标」—— 💬🛠📄 彩色贴图混进单色线稿界面被否）。钮上 1 个 + 菜单每项 1 个，
+  // 且可见文案里不残留 emoji（ surrogate 区间粗筛就够：这三个 emoji 都在 U+1F300+）。
+  report.sessionModeIconsSvg = !!modeBtn.querySelector('svg.mode-icon') &&
+    modeItems.every((b) => !!b.querySelector('svg.mode-icon')) &&
+    !/[\u{1F300}-\u{1FAFF}]/u.test(modeBtn.textContent + modeItems.map((b) => b.textContent).join(''));
+  // 设置钮 = 拨动开关（2026-12 八修「这个图标我实在喜欢不起来」：七修竖三轨滑杆 9 条线
+  // 在 17px 下读成栅栏）。钉「简单」的形状判据：1 rect（胶囊）+ 1 circle（旋钮）、
+  // 无 path/line/polyline/mask —— 齿轮（path+circle）、实心版（mask+rect）、扳手
+  // （evenodd path）、滑杆（9 line）谁回来都红；fill=none + stroke 1.8 钉与 rail 线稿族同参数。
+  const setSvg = document.querySelector('#open-settings svg');
+  report.settingsToggleSimple = !!setSvg && setSvg.getAttribute('fill') === 'none' &&
+    setSvg.getAttribute('stroke') === 'currentColor' && setSvg.getAttribute('stroke-width') === '1.8' &&
+    setSvg.querySelectorAll('rect').length === 1 && setSvg.querySelectorAll('circle').length === 1 &&
+    !setSvg.querySelector('path') && !setSvg.querySelector('line') &&
+    !setSvg.querySelector('polyline') && !setSvg.querySelector('mask');
+  // 点菜单外的空白处收起（不选任何一项 → 模式不变）
+  document.querySelector('#messages').click();
+  await wait(() => document.querySelector('#mode-menu').hidden);
+  report.sessionModeMenuOutsideCloses = document.querySelector('#mode-menu').hidden &&
+    modeBtn.getAttribute('aria-expanded') === 'false' && /聊天/.test(modeBtn.textContent);
+
+  // debugMode 走真实设置流程打开（下面「聊天不带 tools」要读主进程写的真 debug JSON）
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
   document.querySelector('#settings-advanced').open = true;
-  report.autoRouteFieldsExist = !!document.querySelector('#set-autoroute-optimize') && !!document.querySelector('#set-autoroute-rules');
-  document.querySelector('#set-autoroute-rules').value = '报错 = mock-model';
-  // 判定取证要落进 debug 日志 → 先按真实设置流程打开 debugMode（不直接改 state）
+  report.autoRouteFieldsGone = !document.querySelector('#set-autoroute-optimize') && !document.querySelector('#set-autoroute-rules') && !document.querySelector('#autoroute-seg');
   document.querySelector('#set-debug').checked = true;
   document.querySelector('#settings-form').requestSubmit();
   await wait(() => !document.querySelector('#settings-dialog').open);
-  document.querySelector('#open-settings').click();
-  await wait(() => document.querySelector('#settings-dialog').open);
-  report.autoRouteRulesRoundTrip = document.querySelector('#set-autoroute-rules').value === '报错 = mock-model';
-  document.querySelector('#settings-cancel').click();
-  await wait(() => !document.querySelector('#settings-dialog').open);
 
-  // 手选一个「比规则目标更强」的模型，再开 ⚡：要看见模型真被换掉，才算接线成功
+  // 聊天（默认）：请求根本不带 tools 字段 —— 读主进程刚写的真 debug JSON 对账。
+  // ⚠ 必须认领**本轮**那份日志：只等「有 request.body」会读到上一次留下的旧文件（那份可能
+  //   带着 tools），于是「聊天不带工具」会假绿/假红都有可能。
+  //   认领锚 = 本轮问话文本（主进程把 messages 原样写进日志，只截长度不改内容；本句全文唯一）。
+  //   不用 requestId：state.streaming 是「当前视图那条活流」的 getter，收尾 removeStream 后恒 null，
+  //   而 sendAndSettle 等的就是收尾 —— 拿它当锚永远认领不到（第一版就栽在这，真跑前源码核实抓出）。
   await pickModelInPill('mock-model-pro');
-  document.querySelector('#composer-auto').click();
-  await wait(() => document.querySelector('#composer-auto').classList.contains('on'));
-  report.autoRouteButtonOn = true;
-  let arStored = null;
+  const chatAsk = '随便聊聊，不用动文件';
+  await sendAndSettle(chatAsk);
+  const logHasAsk = (lg, ask) => {
+    const ms = lg && lg.request && lg.request.body && lg.request.body.messages;
+    return Array.isArray(ms) && ms.some((m) => m && m.role === 'user' &&
+      (typeof m.content === 'string' ? m.content.includes(ask)
+        : Array.isArray(m.content) && m.content.some((pt) => pt && pt.type === 'text' && String(pt.text || '').includes(ask))));
+  };
+  let chatLog = null;
   for (let i = 0; i < 40; i++) {
-    arStored = (await window.api.getState()).settings.autoRoute;
-    if (arStored && arStored.enabled === true) break;
+    chatLog = await window.api.getLastDebugLog();
+    if (logHasAsk(chatLog, chatAsk)) break;
     await sleep(50);
   }
-  report.autoRouteEnabledPersisted = !!(arStored && arStored.enabled === true);
-  report.autoRouteRulesPersisted = !!(arStored && Array.isArray(arStored.rules) && arStored.rules[0] && arStored.rules[0].model === 'mock-model');
+  const chatBody = (chatLog && chatLog.request && chatLog.request.body) || {};
+  // 前提：真认领到了本轮那份（认领不到就是没测到，不许当成「不带 tools」通过）
+  report.sessionModeChatLogMatched = logHasAsk(chatLog, chatAsk);
+  report.sessionModeChatNoTools = report.sessionModeChatLogMatched && !('tools' in chatBody) && !('tool_choice' in chatBody);
+  report.sessionModeChatModelManual = /stamp mock model pro/.test(lastAiModelLabel());
+  report.sessionModeChatInfo = 'matched=' + report.sessionModeChatLogMatched + ' logRid=' + ((chatLog && chatLog.requestId) || '-') +
+    ' tools=' + ('tools' in chatBody) + ' tool_choice=' + ('tool_choice' in chatBody) + ' label=' + lastAiModelLabel();
+  const chatSess = state.sessions.find((x) => x.id === activeSessionId());
+  const chatAiMsg = chatSess ? [...chatSess.messages].reverse().find((m) => m.role === 'assistant') : null;
+  report.sessionModeNoRouteMeta = !!chatAiMsg && !chatAiMsg.route && !document.querySelector('.msg-ai .meta-route');
 
-  await sendAndSettle('帮我看看这个报错：TypeError: x is undefined');
-  // 服务器盖章 = 实际发出去的模型（mock 回 stamp-<请求模型>）：规则目标 mock-model，不是手选的 mock-model-pro
-  report.autoRouteSwitchedModel = /stamp mock model$/.test(lastAiModelLabel());
-  report.autoRouteOverridesManualPick = !/pro/.test(lastAiModelLabel());
-  const arMetaAll = [...document.querySelectorAll('.msg-ai .meta-route')];
-  const arMetaEl = arMetaAll[arMetaAll.length - 1] || null;
-  report.autoRouteMetaShown = !!arMetaEl;
-  report.autoRouteMetaLabel = /故障排查/.test((arMetaEl && arMetaEl.textContent) || ''); // 任务标签来自真路由器
-  report.autoRouteMetaHover = /命中自定义规则/.test((arMetaEl && arMetaEl.getAttribute('title')) || '');
-  report.autoRouteSourceIsRule = !!(state.lastDecision && state.lastDecision.source === 'rule');
-  report.autoRouteTaskIsDebug = !!(state.lastDecision && state.lastDecision.task === 'debug');
-  report.autoRouteLastRouteTask = !!(state.lastRoute && state.lastRoute.task === 'debug'); // 粘性判定的输入必须写上
+  // 切到工作目录（下拉里点选）：钮面显示模式名、sess.mode 落盘、请求带 tools
+  // （2026-12 撤掉 .on 常驻高亮 —— 用户反馈底色+加粗不协调；断言改看钮面文字）
+  await pickMode('work');
+  await wait(() => /工作目录/.test(document.querySelector('#composer-mode').textContent));
+  report.sessionModeWorkButtonOn = /工作目录/.test(document.querySelector('#composer-mode').textContent);
+  let workStored = null;
+  for (let i = 0; i < 40; i++) {
+    const st = await window.api.getState();
+    const s = (st.sessions || []).find((x) => x.id === activeSessionId());
+    if (s && s.mode === 'work') { workStored = s; break; }
+    await sleep(50);
+  }
+  report.sessionModeWorkPersisted = !!(workStored && workStored.mode === 'work');
+  const workAsk = '这条在工作目录模式下发';
+  await sendAndSettle(workAsk);
+  let workLog = null;
+  for (let i = 0; i < 40; i++) {
+    workLog = await window.api.getLastDebugLog();
+    if (logHasAsk(workLog, workAsk)) break;
+    await sleep(50);
+  }
+  const workBody = (workLog && workLog.request && workLog.request.body) || {};
+  report.sessionModeWorkLogMatched = logHasAsk(workLog, workAsk);
+  report.sessionModeWorkHasTools = report.sessionModeWorkLogMatched &&
+    Array.isArray(workBody.tools) && workBody.tools.length > 0 && workBody.tool_choice === 'auto';
+  report.sessionModeWorkInfo = 'matched=' + report.sessionModeWorkLogMatched + ' logRid=' + ((workLog && workLog.requestId) || '-') +
+    ' tools=' + (Array.isArray(workBody.tools) ? workBody.tools.length : '-') + ' choice=' + workBody.tool_choice;
+
+  // 切到文档目录（下拉里点选）：sess.mode='docs'（根收窄在主进程 tools.js，test-tools 钉那一半）
+  await pickMode('docs');
+  await wait(() => /文档目录/.test(document.querySelector('#composer-mode').textContent));
+  let docsStored = null;
+  for (let i = 0; i < 40; i++) {
+    const st = await window.api.getState();
+    const s = (st.sessions || []).find((x) => x.id === activeSessionId());
+    if (s && s.mode === 'docs') { docsStored = s; break; }
+    await sleep(50);
+  }
+  report.sessionModeDocsPersisted = !!(docsStored && docsStored.mode === 'docs');
+  // 下拉里点回聊天（三档都能直达，不必按顺序轮）
+  await pickMode('chat');
+  await wait(() => /聊天/.test(document.querySelector('#composer-mode').textContent));
+  report.sessionModeCycleBackToChat = /聊天/.test(document.querySelector('#composer-mode').textContent);
+
+  // 重试路径：⚡ 退役后直接用手选模型重发（造一条带 error 的助手消息，点真实的重试钮）
   const arSess = state.sessions.find((x) => x.id === activeSessionId());
-  const arAiMsg = arSess ? [...arSess.messages].reverse().find((m) => m.role === 'assistant') : null;
-  report.autoRouteStoredOnMessage = !!(arAiMsg && arAiMsg.route && arAiMsg.route.task === 'debug' && arAiMsg.route.model === 'mock-model');
-  report.autoRouteInfo = 'label=' + lastAiModelLabel() + ' task=' + (state.lastDecision ? state.lastDecision.task : '-') +
-    ' source=' + (state.lastDecision ? state.lastDecision.source : '-') + ' meta=' + ((arMetaEl && arMetaEl.textContent) || '(none)');
-
-  // 判定取证落盘（方案 A）：断言读的是**主进程刚写的那份真文件**（getLastDebugLog），不是内存状态——
-  // 渲染层少传 routeDebug / 主进程没写 / debugMode 没注入，任一处断了这里都红。
-  let arLog = null;
-  for (let i = 0; i < 40; i++) {
-    arLog = await window.api.getLastDebugLog();
-    if (arLog && arLog.route) break;
-    await sleep(50);
-  }
-  const arRec = (arLog && arLog.route) || null;
-  report.autoRouteDebugLogWritten = !!arRec;
-  report.autoRouteDebugInfo = arRec
-    ? 'ts=' + (arLog.timestamp || '-') + ' sent=' + (arLog.request && arLog.request.body ? arLog.request.body.model : '-') +
-      ' recorded=' + arRec.decision.model + '/' + arRec.decision.task + '/' + arRec.decision.source
-    : 'no route record in last debug json (debugMode=' + (await window.api.getState()).settings.debugMode + ')';
-  report.autoRouteDebugInfo += ' response=' + ((arLog && arLog.response && arLog.response.model) || '-');
-  if (arRec) {
-    // 同一份文件里既有「决策」也有「实际发出的模型」——这就是对账的前提
-    report.autoRouteDebugSameFileAsRequest = arRec.decision.model === 'mock-model' && arLog.request.body.model === 'mock-model';
-    // 候选清单（含手选那个）与策略是回放的必要输入，缺一项回放就换了个世界
-    report.autoRouteDebugInputsKept = arRec.inputs.candidates.length >= 2
-      && arRec.inputs.candidates.some((c) => c.model === 'mock-model-pro')
-      && arRec.inputs.policy.enabled === true;
-    // 离线回放：拿记下来的入参再喂一次真路由器，必须逐字段还原当时的判定
-    const arRe = window.SanchoRouter.route(arRec.inputs);
-    report.autoRouteDebugReplayMatches = arRe.model === arRec.decision.model && arRe.task === arRec.decision.task
-      && arRe.source === arRec.decision.source && arRe.confidence === arRec.decision.confidence;
-    report.autoRouteDebugReplayInfo = 'replay=' + arRe.model + '/' + arRe.task + '/' + arRe.source +
-      ' recorded=' + arRec.decision.model + '/' + arRec.decision.task + '/' + arRec.decision.source;
-    // 响应侧：服务器盖章的模型（mock 回 stamp-<请求模型>）。这一角原先是够不到的死代码——
-    // 收尾写日志的块挂在「流结束但没收到 [DONE]」后面，而服务端必定发 [DONE]，那条分支先 return 了。
-    report.autoRouteDebugResponseKept = !!(arLog.response && arLog.response.status === 200 && arLog.response.model === 'stamp-mock-model');
-  } else {
-    report.autoRouteDebugSameFileAsRequest = false;
-    report.autoRouteDebugInputsKept = false;
-    report.autoRouteDebugReplayMatches = false;
-    report.autoRouteDebugResponseKept = false;
-  }
-
-  // 重试路径：早先这里引用了不存在的 sess（点「重试」必抛 ReferenceError）且不带本轮模型。
-  // 造一条带 error 的助手消息，点真实的重试钮——没修好则那条消息永远拿不到服务器章（下面断言红）。
   await pickModelInPill('mock-model-pro');
-  arSess.messages.push({ id: 'ar-retry-u', role: 'user', content: '报错：重试也要按规则选型', createdAt: Date.now() });
+  arSess.messages.push({ id: 'ar-retry-u', role: 'user', content: '重试：用手选模型', createdAt: Date.now() });
   arSess.messages.push({ id: 'ar-retry-a', role: 'assistant', createdAt: Date.now(), content: '', error: '模拟失败', retryable: true, model: 'mock-model-pro' });
   renderMessages();
   await sleep(150);
   const arRetryBtns = [...document.querySelectorAll('.msg-error-retry')];
-  report.autoRouteRetryBtn = arRetryBtns.length > 0;
+  report.retryBtnExists = arRetryBtns.length > 0;
   if (arRetryBtns.length) arRetryBtns[arRetryBtns.length - 1].click();
   await wait(() => document.querySelector('#send-btn').textContent === '↑', 15000);
-  report.autoRouteRetryModel = /stamp mock model$/.test(lastAiModelLabel());
-  report.autoRouteRetryInfo = 'label=' + lastAiModelLabel() + ' lastRoute=' + JSON.stringify(state.lastRoute);
+  report.retryUsesManualModel = /stamp mock model pro/.test(lastAiModelLabel());
+  report.retryInfo = 'label=' + lastAiModelLabel();
 
-  // 续写路径：同样必须带上本轮模型（不然 ⚡ 白开、退回手选模型，且 state.lastRoute.task 被覆写成 '' 污染粘性）
-  arSess.messages.push({ id: 'ar-cont-u', role: 'user', content: '报错：续写也要按规则选型', createdAt: Date.now() });
+  // 续写路径：同样用手选模型；真续写了才会清掉 truncated → 按钮消失
+  arSess.messages.push({ id: 'ar-cont-u', role: 'user', content: '续写：用手选模型', createdAt: Date.now() });
   arSess.messages.push({ id: 'ar-cont-a', role: 'assistant', createdAt: Date.now(), content: '半截回答', truncated: true, model: 'mock-model-pro', usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
   renderMessages();
   await sleep(150);
   const arContBtns = [...document.querySelectorAll('.msg-continue')];
-  report.autoRouteContinueBtn = arContBtns.length > 0;
+  report.continueBtnExists = arContBtns.length > 0;
   if (arContBtns.length) arContBtns[arContBtns.length - 1].click();
   await wait(() => document.querySelector('#send-btn').textContent === '↑', 15000);
-  report.autoRouteContinueDone = !document.querySelector('.msg-continue'); // 真续写了才会清掉 truncated → 按钮消失
-  report.autoRouteContinueKeepsRoute = !!(state.lastRoute && state.lastRoute.model === 'mock-model' && state.lastRoute.task === 'debug');
-  report.autoRouteContinueInfo = 'lastRoute=' + JSON.stringify(state.lastRoute);
+  report.continueDone = !document.querySelector('.msg-continue');
+  report.continueUsesManualModel = /stamp mock model pro/.test(lastAiModelLabel());
 
-  // 关掉 ⚡：立刻回到「用你手选的那个模型」，且新消息不再有自动选型小字
-  document.querySelector('#composer-auto').click();
-  await wait(() => !document.querySelector('#composer-auto').classList.contains('on'));
-  report.autoRouteButtonOff = true;
-  await pickModelInPill('mock-model-pro');
-  await sendAndSettle('这条不含规则关键字，只看 ⚡ 关掉后是不是用我选的模型');
-  report.autoRouteOffKeepsManual = /stamp mock model pro/.test(lastAiModelLabel());
-  const arNodes = [...document.querySelectorAll('.msg-ai')];
-  const arLastNode = arNodes[arNodes.length - 1] || null;
-  report.autoRouteOffNoMeta = !!arLastNode && !arLastNode.querySelector('.meta-route');
-  report.autoRouteOffInfo = 'label=' + lastAiModelLabel();
-  // 视觉能力显式声明通道（P0.5-4）：设置窗那行字 → 落盘 → 候选带上 supportsVision（判定层一个字没改）。
-  // 名字猜不出视觉能力的模型（mock-* 落 default 家族、vision 0.40）没有声明时带图会被整段换走 ——
-  // 这一段验的就是「声明没接上」这类断线（判定规则本身在 test-router 组 13 / 胶水层在 glue 组 9）。
+  // 视觉能力显式声明通道（保留：离线标定工具还在用这份声明；产品侧消费方已随 ⚡ 退役）。
+  // 这里只验「设置窗那行字 → 落盘 → 解析往返」，不再验「声明盖到候选上」（routeCandidates 已删）。
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
   document.querySelector('#settings-advanced').open = true;
-  report.autoRouteVisionField = !!document.querySelector('#set-vision');
+  report.visionFieldExists = !!document.querySelector('#set-vision');
   document.querySelector('#set-vision').value = 'mock-model\n!mock-model-pro';
   document.querySelector('#settings-form').requestSubmit();
   await wait(() => !document.querySelector('#settings-dialog').open);
@@ -2680,18 +2703,8 @@
     if (arVision && arVision['mock-model'] === true) break;
     await sleep(50);
   }
-  report.autoRouteVisionPersisted = !!(arVision && arVision['mock-model'] === true && arVision['mock-model-pro'] === false);
-  const arVCands = routeCandidates();
-  const arVYes = arVCands.find((c) => c.model === 'mock-model');
-  const arVNo = arVCands.find((c) => c.model === 'mock-model-pro');
-  report.autoRouteVisionOnCandidate = !!(arVYes && arVYes.supportsVision === true && arVNo && arVNo.supportsVision === false);
-  const arVDec = window.SanchoRouter.route({
-    text: '这张图里有什么', hasImage: true, candidates: arVCands,
-    policy: { enabled: true, sticky: false, optimize: 'balanced' },
-  });
-  report.autoRouteVisionPicksDeclared = !!(arVDec.ok && arVDec.model === 'mock-model');
-  report.autoRouteVisionInfo = 'stored=' + JSON.stringify(arVision) + ' cands=' +
-    JSON.stringify(arVCands.map((c) => c.model + ':' + c.supportsVision)) + ' pick=' + (arVDec.ok ? arVDec.model : arVDec.reason);
+  report.visionCapsPersisted = !!(arVision && arVision['mock-model'] === true && arVision['mock-model-pro'] === false);
+  report.visionCapsInfo = 'stored=' + JSON.stringify(arVision);
 
   /* ================= 隐私批次（1 / 4 / 5） ================= */
   // 外链闸门（批次 1）：点开模型/注释给的一条链接**不能**把本窗口导航走 —— 导航走 = preload 挂到
@@ -2988,16 +3001,16 @@
   window.confirm = realConfirm;
   document.querySelector('#settings-cancel').click();
   await wait(() => !document.querySelector('#settings-dialog').open);
-  // 复原配置：清掉规则（⚡ 已在上面关掉），不给这次跑留一个被改过的选项
+  // 复原配置：不给这次跑留一个被改过的选项（⚡ 规则框已随功能退役删除，别再 query 它 ——
+  // 第一版在这里对 null 设 .value 抛 TypeError，把后面整段权限清单测试全掐死了）
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
   document.querySelector('#settings-advanced').open = true;
-  document.querySelector('#set-autoroute-rules').value = '';
   document.querySelector('#set-vision').value = ''; // 视觉能力声明一并复原
   document.querySelector('#set-debug').checked = false; // 取证那一段用完了，一并复原
   document.querySelector('#settings-form').requestSubmit();
   await wait(() => !document.querySelector('#settings-dialog').open);
-  report.autoRouteRestored = true;
+  report.settingsRestoredAfterSessionMode = true;
 
   /* ---------------- 权限清单（清单第 11 条）：开关立即生效，而且挡在主进程 ----------------
      三个方向都要真跑：关掉 → 当场被拒；关回来 → 又通；关着联网点发送 → 界面先拦、不留空会话。
