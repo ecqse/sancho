@@ -57,13 +57,25 @@ for (const file of files) {
         r.req++;
         const inp = m.usage.prompt_tokens || 0, out = m.usage.completion_tokens || 0;
         r.input += inp; r.output += out;
-        r.cached += (m.usage.prompt_tokens_details && m.usage.prompt_tokens_details.cached_tokens) || 0;
+        // 缓存命中口径与 chat-service.normalizeUsage / store 记账同一条回落链：
+        // 归一后的 cache_prompt_tokens 优先，其次 DeepSeek 的 prompt_cache_hit_tokens，
+        // 最后 OpenAI 系 prompt_tokens_details.cached_tokens。只认最后一种会把 DeepSeek 线整个记成 0。
+        const rawHit = m.usage.cache_prompt_tokens != null ? m.usage.cache_prompt_tokens
+          : (m.usage.prompt_cache_hit_tokens != null ? m.usage.prompt_cache_hit_tokens
+            : ((m.usage.prompt_tokens_details && m.usage.prompt_tokens_details.cached_tokens) || 0));
+        const cached = Math.min(inp, Number(rawHit) || 0); // 钳住：命中不可能超过总输入
+        r.cached += cached;
         const p = pricing[m.model] || { input: 0, output: 0 };
-        r.cost += (inp * p.input + out * p.output) / 1e6;
+        // 费用与 store.priceUsageRaws 同口径：命中×cacheInput + 未命中×input + 输出×output。
+        // cacheInput 缺失回落全价（估高不估低）；全按未命中价算会把 DeepSeek 线虚高几倍。
+        const ci = p.cacheInput != null ? p.cacheInput : (p.input || 0);
+        const costOf = ((inp - cached) * (p.input || 0) + cached * ci + out * (p.output || 0)) / 1e6;
+        r.cost += costOf;
         const mk = m.model || 'unknown';
-        byModel[mk] = byModel[mk] || { req: 0, input: 0, output: 0, cost: 0 };
-        byModel[mk].req++; byModel[mk].input += inp; byModel[mk].output += out; byModel[mk].cost += r.cost ? 0 : 0;
-        byModel[mk].cost += (inp * p.input + out * p.output) / 1e6;
+        byModel[mk] = byModel[mk] || { req: 0, input: 0, output: 0, cached: 0, cost: 0 };
+        byModel[mk].req++; byModel[mk].input += inp; byModel[mk].output += out;
+        byModel[mk].cached = (byModel[mk].cached || 0) + cached;
+        byModel[mk].cost += costOf;
         if (m.createdAt) {
           const d = new Date(m.createdAt).toISOString().slice(0, 10);
           byDay[d] = byDay[d] || { req: 0, input: 0, output: 0 };
@@ -104,7 +116,8 @@ console.log('平均每请求：输入 ' + Math.round(grand.input / (grand.req ||
 console.log('-'.repeat(116));
 console.log('按模型：');
 for (const [k, v] of Object.entries(byModel).sort((a, b) => b[1].input - a[1].input)) {
-  console.log('  ' + pad(k, 30) + pad(v.req + '次', 7) + 'in ' + pad(M(v.input), 9) + 'out ' + pad(M(v.output), 8) + '≈ ' + v.cost.toFixed(2) + ' 元');
+  console.log('  ' + pad(k, 30) + pad(v.req + '次', 7) + 'in ' + pad(M(v.input), 9) + 'out ' + pad(M(v.output), 8)
+    + '缓存 ' + pad((v.input ? Math.round((v.cached || 0) / v.input * 100) : 0) + '%', 6) + '≈ ' + v.cost.toFixed(2) + ' 元');
 }
 console.log('按天：');
 for (const [d, v] of Object.entries(byDay).sort()) {
