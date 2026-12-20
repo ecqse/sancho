@@ -892,6 +892,21 @@ function startOnce(params) {
       /const pendingLoad = !!\(sess && sess\.loaded === false\)/.test(appSrcL) && /正在读取这条会话的 \$\{sess\.msgCount\} 条消息/.test(appSrcL) && /'正在读取这条会话…'/.test(appSrcL));
     check('接线：updateNavTitle 对未加载行一律按「有对话」（占位期 nav-bar 不闪没；msgCount=-1 懒路行不漏）',
       /s\.messages\.length \|\| s\.loaded === false/.test(appSrcL));
+    /* --- 白屏看门狗：步进阶梯 + 熔断 + 「屏上没这块不算白」 ---
+       事故（2026-12 真机 logs/streams.log，pid=3728 08:00:42→08:01:44Z）：看门狗判「视口无绘制」
+       12 次、整条重渲染 3 次、heals 涨到 76（另一次 pid=17868），全程零 RENDER_ERROR —— 旧阶梯
+       的 rebuild 分支把计数清零，于是「自愈两次→重渲染」可以无限循环，落点却一次没变。 */
+    check('白屏自愈是步进阶梯（计数只增不清）+ 熔断（走完四级就停手，不再 1.5s 刷一笔日志）',
+      /const step = blankHealsSinceOk\+\+;/.test(appSrcL) && /if \(step === 3\) \{/.test(appSrcL)
+      && /blankSweepStats\.bailouts\+\+/.test(appSrcL) && /if \(blankBailed\) return;/.test(appSrcL));
+    check('白屏自愈第③级：视口 wrap 挂 cv-measure 强制可见（唯一能掐断 cv 相关性停摆的动作）',
+      /function blankForceVisible\(\)/.test(appSrcL) && /w\.classList\.add\('cv-measure'\)/.test(appSrcL)
+      && /blankReleaseForce\(\)/.test(appSrcL));
+    check('屏上没有 #messages（换页/窗收起/布局未铺开）不算白屏：rect 高 0 不记自愈',
+      /!rect \|\| rect\.height <= 0 \|\| rect\.width <= 0\) \{ blankSince = 0; return; \}/.test(appSrcL)
+      && /if \(!rect \|\| rect\.height <= 0 \|\| rect\.width <= 0\) return;/.test(appSrcL));
+    check('接线：switchSession 开场复位看门狗熔断态/步进计数/强制可见账',
+      /function switchSession\(id\) \{\s*blankReset\(\);/.test(appSrcL));
     const duSrcL = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'renderer', 'delete-undo.js'), 'utf8');
     check('接线：softDelete 删摘要行前先取正文（imageNote 数图/撤销落盘都靠它）',
       /const pre = ensureLoaded\(sess\);/.test(duSrcL) && /pre\.then\(\(\) => \{/.test(duSrcL));

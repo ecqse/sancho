@@ -2975,6 +2975,7 @@ function newChat(ephemeral) {
 }
 
 function switchSession(id) {
+  blankReset(); // 换屏 = 新的一屏：看门狗熔断态/步进计数/强制可见账全部归零（见 blankSweep 阶梯）
   const cur = activeSession();
   if (cur && cur.id === id) {
     /* 阶段③重试路径：这条会话上次 ensureLoaded 失败（loaded 仍 false），屏上挂着「正在读取」
@@ -4666,10 +4667,58 @@ const BLANK_MIN_MS = 1000;
 /* healsSinceOk：连续自愈次数（见到一帧真绘制即清零）——升级重锤的判据。
    stats.heals 是累计取证账（只增不清），两者别混（blank9 三跑实锤：拿累计账当连续判据，
    第一拍自愈就把 heals 顶到 ≥2，第二拍直接跳重锤，自愈路永远走不满两次）。 */
-const blankSweepStats = { checks: 0, heals: 0, rebuilds: 0, lastWhy: '' };
+const blankSweepStats = { checks: 0, heals: 0, rebuilds: 0, forces: 0, bailouts: 0, lastWhy: '' };
 let blankSince = 0;
 let blankHealsSinceOk = 0;
 let blankCheckTimer = 0;
+/* 熔断态（2026-12「看门狗空转」）：阶梯走完仍没画就不再自愈，免得每 1.5s 刷一笔日志 +
+   反复量高重排。复位口只有两个：看到一帧真绘制（blankSweep 自己）与换会话（blankReset）。 */
+let blankBailed = false;
+/* 被「强制可见」过的 wrap（收口时按这本账摘类，别把 cv 虚拟化永久关掉）。 */
+const blankForced = new Set();
+function blankReset() {
+  blankSince = 0;
+  blankHealsSinceOk = 0;
+  blankBailed = false;
+  blankReleaseForce();
+}
+/* 重新武装（2026-12「熔断后用户滚一下就该再试一轮」）：用户手势（滚轮/触摸/拖滚动条）是
+   新的一次机会 —— 只把熔断与步进计数归零，**不动** 强制可见账（那些 wrap 还是它强制可见的，
+   屏上真画出来时由 blankSweep 的绘制成功分支统一摘）。别挂 scroll 事件：程序性落点每帧
+   都派发 scroll，挂上去等于熔断永远不生效（= 又回到真机那种 heals=76 的空转）。 */
+function blankRearm() {
+  blankSince = 0;
+  blankHealsSinceOk = 0;
+  blankBailed = false;
+}
+function blankReleaseForce() {
+  if (!blankForced.size) return;
+  for (const w of blankForced) {
+    try { w.classList.remove('cv-measure'); } catch { /* 节点已离树也无妨 */ }
+  }
+  blankForced.clear();
+}
+/* ③ 级动作：把**视口相交**的 wrap 挂 .cv-measure（styles.css: content-visibility:visible）。
+   这是唯一能直接掐断「cv 相关性停摆」的手法 —— 前两级（量高重落 / 1px 往返 / 整条重渲染）
+   都不改落点，cv 照样把这块当屏外跳过，于是量出来永远是「没画」。 */
+function blankForceVisible() {
+  const box = $('#messages');
+  if (!box) return 0;
+  if (blankForced.size > 200) blankReleaseForce(); // 兜底：账不清空会随长会话越攒越大
+  const r = box.getBoundingClientRect();
+  let n = 0;
+  for (const w of box.querySelectorAll('.msg-wrap')) {
+    const wr = w.getBoundingClientRect();
+    if (wr.bottom <= r.top || wr.top >= r.bottom) continue; // 只强制屏内那几个，屏外不付布局
+    if (!w.classList.contains('cv-measure')) { w.classList.add('cv-measure'); blankForced.add(w); n++; }
+  }
+  return n;
+}
+function blankNote(msg) {
+  try {
+    if (window.api && window.api.note) window.api.note('BLANK_SWEEP', msg + '（heals=' + blankSweepStats.heals + '）');
+  } catch { /* 留痕不许打断渲染 */ }
+}
 function viewportPainted() {
   const box = $('#messages');
   if (!box) return false;
@@ -4716,20 +4765,49 @@ function healBlankViewport(why) {
 function blankSweep(now) {
   const sess = activeSession();
   const box = $('#messages');
+  /* 屏上没有这块（切到设置/学习页、窗被收起、布局还没铺开）不算「白屏」：旧判据只看
+     messages 有没有正文，别的页面把 #messages 收起后 rect.height=0 ⇒ viewportPainted 恒 false
+     ⇒ 看门狗照样每 1.5s 记一笔自愈（真机 pid=3728 那 62 秒长跑全程没有 RENDER_ERROR，
+     日志只剩 BLANK_SWEEP 刷屏，就是这一形状里的一种）。 */
+  const rect = box ? box.getBoundingClientRect() : null;
   if (!sess || !box || !sess.messages.length || sess.loaded === false ||
-      document.body.classList.contains('no-msgs')) { blankSince = 0; return; }
+      document.body.classList.contains('no-msgs') ||
+      !rect || rect.height <= 0 || rect.width <= 0) { blankSince = 0; return; }
   blankSweepStats.checks++;
-  if (viewportPainted()) { blankSince = 0; blankHealsSinceOk = 0; return; }
+  if (viewportPainted()) {
+    blankSince = 0; blankHealsSinceOk = 0; blankBailed = false; blankReleaseForce(); return;
+  }
+  if (blankBailed) return; // ⑤ 熔断：不再自愈，等换会话 / 重新画出内容来复位
   if (!blankSince) { blankSince = now; return; } // 第一次发现：只记时刻（瞬态空帧不算病）
   if (now - blankSince < BLANK_MIN_MS) return;
-  blankSince = now; // 重新计时：自愈后仍没画，下一轮升级重锤
-  if (blankHealsSinceOk >= 2) {
-    blankHealsSinceOk = 0;
+  blankSince = now; // 重新计时：自愈后仍没画，下一轮升级
+  /* 阶梯（步进，不再归零重来 —— 旧版 rebuild 分支把计数清零，于是「自愈两次→重渲染」可以
+     无限循环，真机 heals 冲到 76、重渲染 20 多次而屏上一分钟没变）：
+       0/1 量高 + 重落 + 1px 往返（原自愈）
+       2   整条重渲染
+       3   视口 wrap 强制 content-visibility:visible（唯一能治 cv 停摆的动作）
+       4   兜底落真底（末轮恒豁免 cv，必可见）
+       5+  熔断：停手 + 留一笔账 */
+  const step = blankHealsSinceOk++;
+  if (step === 2) {
     blankSweepStats.rebuilds++;
     try { renderMessages(); } catch (e) { noteRenderError('blankSweep.renderMessages', e); }
-    try { if (window.api && window.api.note) window.api.note('BLANK_SWEEP', '自愈两次仍无绘制 → 整条重渲染'); } catch { /* 同上 */ }
+    blankNote('自愈两次仍无绘制 → 整条重渲染');
+  } else if (step === 3) {
+    blankSweepStats.forces++;
+    const n = blankForceVisible();
+    try { cvColdMeasureNow(box, sess); } catch (e) { noteRenderError('blankSweep.cvColdMeasureNow', e); }
+    blankNote('整条重渲染仍无绘制 → 视口 wrap 强制可见（' + n + ' 个）');
+  } else if (step === 4) {
+    box.scrollTop = box.scrollHeight; // 无快照：真底（末轮恒豁免 cv，这一落点必可见）
+    noteProgScrollTop(box.scrollTop);
+    blankForceVisible();
+    blankNote('强制可见仍无绘制 → 兜底落真底');
+  } else if (step >= 5) {
+    blankBailed = true;
+    blankSweepStats.bailouts++;
+    blankNote('四级阶梯走完仍无绘制 → 熔断：不再自愈，等换屏/交互复位');
   } else {
-    blankHealsSinceOk++;
     healBlankViewport('dog');
   }
 }
@@ -4740,10 +4818,13 @@ function scheduleBlankCheck() {
     const sess = activeSession();
     if (!sess || !sess.messages.length || sess.loaded === false) return;
     if (document.body.classList.contains('no-msgs')) return;
+    const box = $('#messages');
+    const rect = box ? box.getBoundingClientRect() : null;
+    if (!rect || rect.height <= 0 || rect.width <= 0) return; // 屏上没这块：不算白
     if (!viewportPainted()) { blankSince = 0; healBlankViewport('switch'); }
   }, 300);
 }
-Object.assign(globalThis, { viewportPainted, blankSweep, healBlankViewport, scheduleBlankCheck, blankSweepStats });
+Object.assign(globalThis, { viewportPainted, blankSweep, healBlankViewport, scheduleBlankCheck, blankSweepStats, blankReset, blankForceVisible });
 
 /* ---------------- 从磁盘回拽当前会话：把「Ctrl+R」自动化 ----------------
    为什么必须另起一层：上面的 paintLagSweep 比的是「屏上 vs **渲染层内存里**的 msg」。如果内存本身就旧
@@ -5511,6 +5592,7 @@ function bind() {
   };
   $('#messages').addEventListener('wheel', (e) => {
     cancelScrollAnim();
+    blankRearm(); // 用户手势 = 白屏看门狗的新一次机会（熔断后滚一下要能再试一轮）
     if (!state.streaming) return;
     if (e.deltaY < 0) yieldFollow();
     else if (e.deltaY > 0 && isPinned()) state.streaming.follow = true;
@@ -5519,12 +5601,14 @@ function bind() {
   }, { passive: true });
   $('#messages').addEventListener('touchstart', () => {
     cancelScrollAnim();
+    blankRearm();
     yieldFollow();
     ScrollMap.invalidateReadAnchor();
   }, { passive: true });
   // 拖滚动条/点滚动槽 = 阅读手势：先交出（scroll 事件不再重夺，拖回底部想恢复跟随走 wheel 向下或「回到底部」）
   $('#messages').addEventListener('pointerdown', () => {
     cancelScrollAnim();
+    blankRearm();
     yieldFollow();
     ScrollMap.invalidateReadAnchor();
   });
