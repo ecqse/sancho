@@ -36,14 +36,16 @@
         <!-- 📖 CPA 备考入口已删（2026-12 备考模块整体退役，用户拍板「先去掉，有时间再做」）：
              模块/IPC/markup/CSS 同批清走；工作目录 cpa/ 的题库与作答数据原样保留。 -->
         <button id="open-usage" class="rail-btn" aria-label="用量看板"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="20" x2="20" y2="20"/><polyline points="6 16 10 10 14 13 18 6"/></svg></button>
-        <!-- 扳手式设置图标·实心版（2026-12 用户四修「现在还看着差不多」）：
-             前三版（滑杆/头盔/线稿扳手）都淹在全排 1.8 线宽空心线稿里 —— 问题不是物件是画法。
-             改**实心填充剪影**：rail 本有实心字符（＋ ☰ ◉），填充与字符同族，且是唯一实心
-             图标 ⇒ 一眼跳出来。开口画真方口 U 槽（feather 的 C 形圆头读作通用工具，弃），
-             柄尾挂孔 evenodd 挖空。考据仍成立：16–17 世纪枪匠/钟匠的固定口扳手/上弦钥匙
-             （spanner 本义），不画 19 世纪才有的调节蜗杆。hover/active 走 .rail-btn 的
-             currentColor，零新增 CSS。 -->
-        <button id="open-settings" class="rail-btn" aria-label="API 设置"><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" stroke="none" aria-hidden="true"><path fill-rule="evenodd" d="M21.6 6.1a5.6 5.6 0 0 1-7.5 6.9l-7.6 7.6a2.3 2.3 0 0 1-3.2-3.2l7.6-7.6a5.6 5.6 0 0 1 6.9-7.5l-3 3 .5 2.9 2.9.5 3-3c.3.8.4 1.6.4 2.4zM5.4 18.6a1.1 1.1 0 1 0 2.2 0 1.1 1.1 0 1 0-2.2 0z"/></svg></button>
+        <!-- 设置图标·拨动开关版（2026-12 八修「这个图标我实在喜欢不起来」）：七修竖三轨滑杆
+             9 条线在 17px 下读成「栅栏」，碎线太多 ⇒ 换**两个形状**的 toggle（圆角胶囊 +
+             旋钮圆点，开关=设置/偏好的通用隐喻）：横向胶囊轮廓在这排里独一份（＋十字 /
+             ☰横线 / 看板折线 / 太阳圆+射线），不撞形；无碎弧线，小尺寸笔笔清楚。
+             取舍记录（防回改）：一版滑杆「淹在一排线稿里不跳」、四修实心「太黑」、
+             五修齿轮/六修镂空齿轮「太复杂」（8 瓣弧 17px 糊成花）、七修竖滑杆「喜欢不起来」
+             ——现行标准 = 简单 + 协调 + 形状少。fill=none / stroke 1.8 圆头，与 rail
+             线稿族逐参数同族；hover/active 走 .rail-btn 的 currentColor。
+             e2e settingsToggleSimple 钉「1 rect + 1 circle、无 path/line/polyline」。 -->
+        <button id="open-settings" class="rail-btn" aria-label="API 设置"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="7.5" width="19" height="9" rx="4.5"/><circle cx="16.5" cy="12" r="2"/></svg></button>
         <button id="theme-toggle" class="rail-btn" data-icon="sun" aria-label="切换主题"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/></svg></button>
       </div>
       <div id="session-panel">

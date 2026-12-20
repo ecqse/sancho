@@ -96,7 +96,7 @@ const ERR_RE = /^ERR\b/;
 //   2026-12 取证补强：+2 条诊断键（ownRepoGatePreconditions 闸门前提 / e2eWorkspaceRoots 路径自证）。
 //   ⚠ 上面「581 − 29 = 552」是**估算**，真跑实测 562 键 —— 删掉的两段里有几条键是条件分支写出的
 //     （matBarSeen 那一支等），并非每次都写满。基线一律以**实测**为准，这里按真跑校准。
-const KEYS_BASELINE = 579; // 2026-12 滚动契约三修 +7（…followOptInInfo）实测 569；工具循环用量全账 +2（toolUsageAllRounds / toolUsageInfo）= 571，真跑 e2e 实测 keys=571 校准过。2026-12 资料目录取消并入 docDir：materials* 键改名 docDir*（数量不变）+ 新增 materialsFieldGone（旧行必须真删干净）= 572，真跑 e2e 实测 keys=572 校准过。2026-12 吸顶条三修 +6（stickyQuestion*/stickyClick*/stickyGone* 五键 + followOptInWorks 段）实测 578；+stickyClickInfo（点击落点取证）= 579，待真跑校准。再涨再同步
+const KEYS_BASELINE = 571; // 2026-12 设置钮八修：竖三轨滑杆→**拨动开关**（用户「这个图标我实在喜欢不起来」：9 条线 17px 读成栅栏）。键 settingsSlidersSimple 改名 settingsToggleSimple（1 rect + 1 circle、无 path/line/polyline/mask + fill=none/stroke1.8），**键数不变仍 571**（已真跑 e2e 校准：keys=571 基线 571，GREEN）。七修 = 镂空齿轮→全直线滑杆（「这个看着好复杂」：Feather 齿轮 8 瓣弧 17px 糊成一团花），改名不改数；此前 571 首立 = 五修扳手→实心齿轮（+1 键；齿数只数 g[mask] 内 —— mask 自带白底 rect，全 svg 数会得 9 假红，红过一次）；六修实心→镂空齿轮为改名不改数；570 = 模式图标 emoji→单色 SVG（+sessionModeIconsSvg）；569 = 下拉菜单（+7 键钉菜单本身）；562 = ⚡ 退役实测
 
 const KEYS_SLACK = 20;
 // 除焦点/确认条那一组，还把诊断字符串（*Info：现场快照/帧率/环境自证）一起打出来——
