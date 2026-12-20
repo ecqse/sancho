@@ -340,5 +340,60 @@ check('目录跳转注入点接的是扩窗实现（不是 no-op 壳）', app.in
 check('「加载更早」钮有样式（styles.css .load-earlier）', fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'styles.css'), 'utf8').includes('.load-earlier'));
 check('LRU 上限已放宽到 8（视口窗后每棵缓存树变小）', app.includes('const SESS_CACHE_MAX = 8;'));
 
+/* ---------------- [7] 换屏沿按阅读位快照扩窗（2026-12「切回会话位置变了」修） ----------------
+   病形：快照 LRU 32 / 窗 LRU 64 / 节点缓存 LRU 3 三本账不同步 ——「快照活着而窗忘了」时
+   restoreAnchor 找不到锚节点只能跳底，用户上次读老历史的落点丢。修：renderMessages 换屏沿
+   （lastPaint.sid !== sess.id）查锚轮下标，窗外则扩窗到包含它；同会话重画不扩。 */
+console.log('\n[组 7] 换屏沿快照扩窗');
+run('state.activeId = "s2";');
+call('renderMessages'); // 屏切到 s2（lastPaint.sid = s2）
+run('sessViewFrom.set("s1", 45);'); // s1 的窗「忘了」：重置回最近一页
+run('sessScrollSnaps.set("s1", { mid: "s1-a3", off: -10, pinned: false });'); // 快照活着：锚 = 老轮 3 的 ai
+run('state.activeId = "s1";');
+call('renderMessages');
+check('锚轮（窗外老历史）被扩进屏', !!box.querySelector('.msg-wrap[data-mid="s1-a3"]'));
+check('窗起点 = 锚轮下标（3）', run('sessViewFrom.get("s1")') === 3, run('sessViewFrom.get("s1")'));
+// 同会话重画不扩：旧快照指向更老的轮，也不许把窗反复撑大
+run('sessScrollSnaps.set("s1", { mid: "s1-u0", off: 0, pinned: false });');
+call('renderMessages');
+check('同会话重画不按旧快照扩窗', run('sessViewFrom.get("s1")') === 3 && !box.querySelector('.msg-wrap[data-mid="s1-u0"]'));
+// 快照 mid 查无此轮（消息被删/畸形）：不动窗、不抛
+run('state.activeId = "s2";');
+call('renderMessages');
+run('sessScrollSnaps.set("s1", { mid: "ghost", off: 0, pinned: false });');
+run('state.activeId = "s1";');
+call('renderMessages');
+check('幽灵锚不动窗、不抛', run('sessViewFrom.get("s1")') === 3);
+// 无快照的换屏：走默认窗，不受本修影响
+run('state.activeId = "s2";');
+call('renderMessages');
+run('sessScrollSnaps.delete("s1"); sessViewFrom.delete("s1");');
+run('state.activeId = "s1";');
+call('renderMessages');
+check('无快照换屏仍是默认窗（45）', run('sessViewFrom.get("s1")') === 45, run('sessViewFrom.get("s1")'));
+
+/* ---------------- [8] 白屏自愈的目标 = 现抓锚，不是旧快照（2026-12「不白屏但位置变了」修） ----------------
+   病形：healBlankViewport 拿 sessScrollSnaps（只在切走那一刻写）当重落目标 —— 用户切回后
+   上滚读历史，快照不更新，自愈把人拽回「上次离开时」的旧位置。修：captureAnchor() 现抓优先。
+   桩里 wrap rect 全为 top:0/bottom:20 ⇒ 现抓锚 = 屏上第一条 wrap；旧快照指向另一条 ——
+   两路可区分：restoreAnchor 被调时收到的 mid 必须是现抓的，不是旧的。 */
+console.log('\n[组 8] healBlankViewport 现抓锚优先');
+run('sessScrollSnaps.set("s1", { mid: "s1-a74", off: 0, pinned: false });'); // 旧快照：末轮
+run('state.__restored = [];');
+run('restoreAnchor = (snap) => { state.__restored.push(snap.mid); return true; };'); // 记录桩：只认收到谁
+call('healBlankViewport', 'test');
+const restored = run('state.__restored');
+const firstMid = wraps()[0] && wraps()[0].dataset.mid;
+check('自愈重落用现抓锚（屏上跨线那条）', restored.length === 1 && restored[0] === firstMid, { restored, firstMid });
+check('不是旧快照的 mid', restored[0] !== 's1-a74');
+// 现抓不到（屏上无 wrap）→ 退旧快照
+run('state.__restored = [];');
+run('state.__wrapsBak = document.querySelector("#messages").children.slice();');
+run('document.querySelector("#messages").children.length = 0;');
+call('healBlankViewport', 'test');
+check('无现抓锚退旧快照', run('state.__restored')[0] === 's1-a74', run('state.__restored'));
+run('const b = document.querySelector("#messages"); state.__wrapsBak.forEach((c) => b.appendChild(c));');
+run('restoreAnchor = ScrollMap.restoreAnchor;'); // 还原真实现，别污染后续组
+
 console.log('\nVIEW-WINDOW pass=' + pass + ' fail=' + fail);
 process.exitCode = fail ? 1 : 0;

@@ -1983,6 +1983,18 @@ function renderMessages(keepScroll) {
   /* 视口分页（见 sessViewFrom 头注）：分组按全量算（纯数据，微秒级），**建 DOM 只建窗内**。
      日期分隔线按全量轮序编号再切片 —— 按窗内序编号的话，翻页会让同一条分隔线换 key 重建
      （批次 33 的教训：新建分隔条 = 一次插入 = 整片重布局）。 */
+  /* 换屏沿按阅读位快照扩窗（2026-12 用户实锤「切回会话位置变了」）：快照 LRU 32 条、窗 LRU
+     64 条、节点缓存 LRU 3 条 —— 三本账不同步，「快照活着而窗忘了」完全可能（窗被驱逐/进程
+     重启后重置为最近一页）。锚轮在窗外时 restoreAnchor 找不到节点只能跳底，用户上次读老
+     历史的落点就丢了。数据全量在内存，轮下标一查就知道 —— 扩窗到包含锚轮（expandRoundForSearch
+     同款先例），再建 DOM、再恢复。只在换屏沿做：同会话重画不扩，免得旧快照把窗反复撑大。 */
+  if (lastPaint.sid !== sess.id) {
+    const snap0 = sessScrollSnaps.get(sess.id);
+    if (snap0 && snap0.mid) {
+      const idx = rounds.findIndex((r) => (r.user && r.user.id === snap0.mid) || (r.ai && r.ai.id === snap0.mid));
+      if (idx >= 0 && idx < viewFromOf(sess.id, rounds.length)) rememberViewFrom(sess.id, idx);
+    }
+  }
   const viewFrom = viewFromOf(sess.id, rounds.length);
   rememberViewFrom(sess.id, viewFrom);
   const plan = [];
@@ -4678,7 +4690,12 @@ function healBlankViewport(why) {
   blankSweepStats.heals++;
   blankSweepStats.lastWhy = why;
   try { cvColdMeasureNow(box, sess); } catch (e) { noteRenderError('blankSweep.cvColdMeasureNow', e); }
-  const snap = sessScrollSnaps.get(sess.id);
+  /* 重落的目标必须是**用户此刻在读的位置**（2026-12 用户实锤「有些对话不白屏，但位置还是变了」）：
+     sessScrollSnaps 只在切走那一刻写（rememberScrollSnap），拿它当自愈目标 = 把正在读历史的用户
+     拽回「上次离开时」的旧位置；旧快照的 pinned 还会误交/误留跟随权。现抓当前视口锚优先
+     （冷区 wrap 的 rect 虽是估值盒，但跨顶线那条 mid 仍是正在读的轮，节点钉靶免疫假总高）；
+     现抓不到（视口全落在估值空白区、无 wrap 跨线）才退旧快照，再退真底。 */
+  const snap = captureAnchor() || sessScrollSnaps.get(sess.id);
   if (!(snap && restoreAnchor(snap))) {
     box.scrollTop = box.scrollHeight; // 无快照：真底（末轮恒豁免 cv，真底可信）
     noteProgScrollTop(box.scrollTop);
