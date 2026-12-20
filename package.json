@@ -1,6 +1,6 @@
 {
   "name": "sancho",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "个人用 AI 桌面客户端：多协议大模型对话 + 本地文件工具",
   "author": "sancho-dev",
