@@ -1141,12 +1141,18 @@ body.no-msgs #composer {
 /* 行内代码降噪（2026-12 用户截图「这些字怎么那么乱」）：旧版底色+一圈 hairline 描边+6px 内边距，
    一段里三五个代码词就是三五个小方框，和加粗两路强调打架，满屏碎块。
    描边退役、内边距收到 4px：只留极淡底 tint（--code-bg 与页面底色本就只差一档），
-   靠等宽字体本身区分代码，不再画框。nowrap 保留（折成两截更乱，宁可整体换行）。 */
+   靠等宽字体本身区分代码，不再画框。
+   换行口径二修（2026-12 用户截图「都超过对话框边界了」）：旧版 nowrap 保「短代码词不折两截」，
+   但模型把整条命令/长路径包进行内代码时，nowrap 是一根不可断的长条，直接捅穿气泡与对话框边界。
+   改 normal + overflow-wrap: anywhere：放得下的短词依旧整体换行、不折两截（原意图保留）；
+   只有单词本身比行宽还长时才在容器边缘断行 —— 宁可折两截，不许出界。
+   块级代码（pre）不受影响：它有自己的 overflow-x: auto 横向滚动。 */
 .md :not(pre) > code {
   background: var(--code-bg);
   border-radius: var(--radius-1);
   padding: 0 4px;
-  white-space: nowrap; /* 行内代码不折成两截，宁可整体换行 */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 /* 代码高亮收编为两档灰：关键字/标题加粗墨色，其余淡灰——不引入 github 主题的杂色 */
 .md .hljs-comment, .md .hljs-quote { color: var(--dim); opacity: 0.75; font-style: italic; }

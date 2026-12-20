@@ -888,10 +888,10 @@ function startOnce(params) {
     check('接线：ensureLoaded 到位后补标跟着正文走', /markOrphanAssistants\(sess\);/.test(appSrcL));
     check('接线：reconcileVisible 跳过摘要行（占位 [] 不是「盘上比内存新」）',
       /if \(sess\.loaded === false\) return;/.test(appSrcL));
-    check('接线：renderMessages 对未加载行画加载占位，不画问候语（对着百轮会话说你好=撒谎）',
-      /const pendingLoad = !!\(sess && sess\.loaded === false && sess\.msgCount > 0\)/.test(appSrcL) && /正在读取这条会话的 \$\{sess\.msgCount\} 条消息/.test(appSrcL));
-    check('接线：updateNavTitle 拿 msgCount 判有无对话（占位期 nav-bar 不闪没）',
-      /s\.messages\.length \|\| \(s\.loaded === false && s\.msgCount > 0\)/.test(appSrcL));
+    check('接线：renderMessages 对未加载行画加载占位，不画问候语（白屏十修：msgCount=-1 懒路行同样占位，条数未知不编假数）',
+      /const pendingLoad = !!\(sess && sess\.loaded === false\)/.test(appSrcL) && /正在读取这条会话的 \$\{sess\.msgCount\} 条消息/.test(appSrcL) && /'正在读取这条会话…'/.test(appSrcL));
+    check('接线：updateNavTitle 对未加载行一律按「有对话」（占位期 nav-bar 不闪没；msgCount=-1 懒路行不漏）',
+      /s\.messages\.length \|\| s\.loaded === false/.test(appSrcL));
     const duSrcL = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'renderer', 'delete-undo.js'), 'utf8');
     check('接线：softDelete 删摘要行前先取正文（imageNote 数图/撤销落盘都靠它）',
       /const pre = ensureLoaded\(sess\);/.test(duSrcL) && /pre\.then\(\(\) => \{/.test(duSrcL));

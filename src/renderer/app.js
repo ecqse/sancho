@@ -1187,9 +1187,11 @@ function collapseThinking(det) {
 
 function updateNavTitle() {
   const s = activeSession();
-  /* 阶段③：摘要行 messages 是占位 []，但 msgCount 说的是真话 —— 拿它判「有没有对话」，
-     否则切到未加载会话的一瞬 nav-bar 藏掉、问候语闪一下（屏上撒谎：明明有 110 轮）。 */
-  const has = !!(s && (s.messages.length || (s.loaded === false && s.msgCount > 0)));
+  /* 阶段③：摘要行 messages 是占位 []，判「有没有对话」不能只看它，
+     否则切到未加载会话的一瞬 nav-bar 藏掉、问候语闪一下（屏上撒谎：明明有 110 轮）。
+     ⚠ 白屏十修：loaded===false 一律按「有」——阶段④懒路 msgCount 恒 -1（条数未知），
+     旧判据 msgCount>0 把它漏成「没对话」；真空会话读回后 loaded:true + [] 自然回「没」。 */
+  const has = !!(s && (s.messages.length || s.loaded === false));
   /* 空态藏顶带（老语义「只留问候语」）在自绘标题栏时代必须让位：nav-bar 现在**是标题栏**
      （frame:false，三键/品牌字/拖拽区都住这条带里）——整条 hidden = 空态下窗口关不掉拖不动。
      新口径：带子恒在，空态只藏「会话相关」的两件（标题 + 问题目录钮），品牌字与三键照常驻。
@@ -1855,10 +1857,14 @@ function renderMessages(keepScroll) {
   updateNavTitle();
   syncComposerLine(); // 线/框形态对账：流式起止、确认条挂摘都经重渲染走到这里
   const sess = activeSession();
-  /* 阶段③：未加载的摘要行（messages 占位 []，msgCount>0）不许走「空态问候语」——
-     那是对着一条百轮会话说「你好，开始新对话」。画一行加载占位，ensureLoaded 到位后重画。
-     真空会话（msgCount 0 / 老库行）照旧走问候语，逐字不变。 */
-  const pendingLoad = !!(sess && sess.loaded === false && sess.msgCount > 0);
+  /* 阶段③：未加载的摘要行不许走「空态问候语」——那是对着一条百轮会话说「你好，开始新对话」。
+     画一行加载占位，ensureLoaded 到位后重画。
+     ⚠ 白屏十修（2026-12 用户「切换对话部分短暂白屏约 1 秒然后有回复」）：判据不再要求
+     msgCount>0 —— 阶段④懒路占位行 msgCount 恒 -1（条数未知，store.js loadFromDb），
+     旧判据把它漏进空态问候语：切到这类会话先白屏/问候语 ~读盘时长，正文到位才跳出来。
+     loaded===false 一律画占位；真空会话由 ensureLoaded 读回后（messages=[] 且 loaded:true）
+     走问候语，逐字不变。老库行 loaded===undefined 同样不受影响。 */
+  const pendingLoad = !!(sess && sess.loaded === false);
   // 空态：输入框上移与问候语成组；有消息后回底部常驻
   document.body.classList.toggle('no-msgs', !sess || (!sess.messages.length && !pendingLoad));
   if (!sess || (!sess.messages.length && !pendingLoad)) {
@@ -1912,7 +1918,10 @@ function renderMessages(keepScroll) {
     const ph = document.createElement('div');
     ph.className = 'empty-state';
     const h = document.createElement('h1');
-    h.textContent = `正在读取这条会话的 ${sess.msgCount} 条消息…`;
+    // msgCount=-1（阶段④懒路：条数未知）不编假数，只说「正在读取」
+    h.textContent = sess.msgCount > 0
+      ? `正在读取这条会话的 ${sess.msgCount} 条消息…`
+      : '正在读取这条会话…';
     ph.appendChild(h);
     box.appendChild(ph);
     return;
