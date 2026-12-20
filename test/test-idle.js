@@ -921,6 +921,20 @@ function startOnce(params) {
       /function blankSnap\(tag\)/.test(appSrcL) && /window\.api\.note\('BLANK_SNAP'/.test(appSrcL)
       && /function blankNoteEnd\(\)/.test(appSrcL) && /window\.api\.note\('BLANK_END'/.test(appSrcL)
       && /if \(!blankSince\) \{ blankSince = now; blankOpenAt = now; blankOpenFix = ''; blankSnap\('dog'\); return; \}/.test(appSrcL));
+    /* --- 白屏十三修：用户「一点 ☰（#rail-toggle）就白一下，然后又好了」 ---
+       #rail / #session-panel 都是 position:absolute、#main 是 inset:0 ⇒ 点这个钮**不改任何宽度**。
+       旧代码按「栏宽变 → 折行变」在 click 里调 invalidateCvHeights() ⇒ 真高账清空、inline 占位全摘、
+       --cv-est 摘掉 ⇒ 屏外 wrap 跌回 420px 兜底（真均高 703px）= 地形塌 = 白屏。
+       同一构建 A/B（_scratch/railtoggle-ab-probe.js，真库副本 bc7714fa，每相 14×50ms）：
+       只 toggle ⇒ 14/14 painted、--cv-est 恒 703px；点完补一句 invalidateCvHeights()
+       （复刻旧 click）⇒ 14/14 全白、--cv-est→(none)、700ms 未恢复。 */
+    check('☰ 的 click 只留 invalidateInputFit —— 不许在这儿作废 cv 真高账（宽度没变，作废=地形塌=白）',
+      /#rail-toggle'\)\.addEventListener\('click', \(\) => \{ invalidateInputFit\(\); \}\)/.test(appSrcL)
+      && !/#rail-toggle'\)\.addEventListener\('click', \(\) => \{ invalidateInputFit\(\); invalidateCvHeights\(\)/.test(appSrcL));
+    check('cv 真高账的作废判据改成「宽度 ResizeObserver」量出来的（内容长高不误触发）',
+      /new ResizeObserver\(\(entries\) => \{[\s\S]{0,200}?contentRect\.width[\s\S]{0,200}?invalidateCvHeights\(\)/.test(appSrcL));
+    check('window resize 不再无条件作废地形账（只改高度的缩放也走那条路，白作废一次=一次白屏）',
+      !/window\.addEventListener\('resize', \(\) => \{ invalidateInputFit\(\); fitMessagesPadding\(\); invalidateCvHeights\(\); \}\)/.test(appSrcL));
     const duSrcL = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'renderer', 'delete-undo.js'), 'utf8');
     check('接线：softDelete 删摘要行前先取正文（imageNote 数图/撤销落盘都靠它）',
       /const pre = ensureLoaded\(sess\);/.test(duSrcL) && /pre\.then\(\(\) => \{/.test(duSrcL));

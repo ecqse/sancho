@@ -2111,6 +2111,13 @@ function renderMessages(keepScroll) {
     liveSt.dirty = true;    // 兜底：下一帧帧循环再走一遍（本帧没补上也不会一直空着）
     try { updateStreamingNode(liveSt); } catch (e) { noteRenderError('renderMessages.updateStreamingNode', e); }
   }
+  /* 落点后必验一次绘制（白屏十二修，真机 logs/streams.log pid=16452）：
+     scheduleBlankCheck 原先只挂在 switchSession 开场那一拍，可正文是**异步读库**回来的 ——
+     真正落底发生在 ensureLoaded 回来之后（以及工具轮收尾 / 重锤重建 / 对账重画之后），
+     那一拍没人验过 ⇒ 白屏只能等 500ms 一跳的兜底看门狗、再等 BLANK_MIN_MS 才出手（真机
+     实测白 1.5~2s）。挂在本函数末尾 = 每一次「内容重画并落点」都会在 300ms 后被验一次，
+     没画立刻走自愈快路。成本就是三次 elementFromPoint，且同一时刻只留一个定时器。 */
+  scheduleBlankCheck();
 }
 
 // 按会话留存节点缓存 + LRU 淘汰（批次 33）。只留最近 SESS_CACHE_MAX 条：
@@ -4764,12 +4771,27 @@ function blankSnap(tag) {
       else if (h.closest && h.closest('#messages')) hits.push('box');
       else hits.push('cov:' + (h.id || String(h.className || '').split(' ')[0] || h.tagName));
     }
-    let vis = 0, cold = 0;
+    /* 视口里有没有 wrap（vis/cold）之外，还要记**内容到底结束在哪**（end）与**一共几个 wrap**（n）：
+       真机 pid=16452 那两次 w=0/0 + hits=box + rd=4/4 + 落点正好最底（5209+763=5972），
+       可全量布局总高与正常态逐字相同 —— 「视口空」与「总高对」只能靠这两个字段分辨：
+       end<scrollTop = 内容在上方、下面是被撑出来的空（落点在假底）；
+       n=0 或 hm=0 = 那几轮压根没有 wrap / wrap 是零高（DOM 壳在、内容没建）。 */
+    let vis = 0, cold = 0, wN = 0, end = 0, hMax = 0;
     for (const w of box.querySelectorAll('.msg-wrap')) {
       const wr = w.getBoundingClientRect();
+      wN++;
+      const bot = wr.bottom - r.top + box.scrollTop;
+      if (bot > end) end = bot;
+      if (wr.height > hMax) hMax = wr.height;
       if (wr.bottom <= r.top || wr.top >= r.bottom) continue;
       vis++;
       if (getComputedStyle(w).contentVisibility !== 'visible') cold++;
+    }
+    /* 最胖的那个直接孩子（round / empty-state …）：撑出 scrollHeight 的到底是谁。 */
+    let kid = '-', kidH = 0;
+    for (const el of box.children) {
+      const h = el.getBoundingClientRect().height;
+      if (h > kidH) { kidH = h; kid = String(el.className || el.tagName).split(' ')[0]; }
     }
     let liveTxt = '-';
     const live = state.streams.get(sess.id);
@@ -4786,6 +4808,7 @@ function blankSnap(tag) {
       tag, sid: String(sess.id).slice(0, 8),
       scroll: Math.round(box.scrollTop) + '/' + box.scrollHeight + '/' + Math.round(r.height),
       wraps: vis + '/' + cold, hits: hits.join(','), live: liveTxt,
+      wN, end: Math.round(end), hMax: Math.round(hMax), kid: kid + ':' + Math.round(kidH),
       rounds: box.querySelectorAll('.round').length + '/' + roundsTotal,
       from: viewFromOf(sess.id, roundsTotal), err: (window.__renderErrors || []).length,
     };
@@ -4794,6 +4817,7 @@ function blankSnap(tag) {
     try {
       if (window.api && window.api.note) {
         window.api.note('BLANK_SNAP', tag + ' sid=' + snap.sid + ' st=' + snap.scroll + ' w=' + snap.wraps +
+          ' n=' + snap.wN + ' end=' + snap.end + ' hm=' + snap.hMax + ' kid=' + snap.kid +
           ' hits=' + snap.hits + ' live=' + snap.live + ' rd=' + snap.rounds + ' from=' + snap.from + ' err=' + snap.err);
       }
     } catch { /* 取证不许打断渲染 */ }
@@ -4815,6 +4839,10 @@ function viewportPainted() {
   if (!box) return false;
   const r = box.getBoundingClientRect();
   if (r.height <= 0 || r.width <= 0) return false;
+  // 判不了就当「画好了」：vm 沙箱桩没有 elementFromPoint（test-view-window 实锤——本函数
+  // 现在会被 renderMessages 末尾的 scheduleBlankCheck 定时器调到），此时报白只会去白跑
+  // 一趟 healBlankViewport（量高 1px 往返），纯误伤。真机 Chromium 恒有这个 API。
+  if (typeof document.elementFromPoint !== 'function') return true;
   const x = r.left + r.width / 2;
   // 三个采样点避开顶部标题带与底部输入区浮层（它们不在 #messages 流内，命中它们不算正文）
   for (const f of [0.3, 0.5, 0.7]) {
@@ -5836,10 +5864,34 @@ function bind() {
   };
   globalThis.fitMessagesPadding = fitMessagesPadding;
   new ResizeObserver(fitMessagesPadding).observe($('#composer'));
-  window.addEventListener('resize', () => { invalidateInputFit(); fitMessagesPadding(); invalidateCvHeights(); });
-  // 侧栏开合不改窗宽、不触发 resize，但 #input 宽度变了折行数就变 —— 缓存必须作废
-  // （真高账同理：栏宽变 → 消息折行变 → 账全作废，见 invalidateCvHeights 头注）
-  $('#rail-toggle').addEventListener('click', () => { invalidateInputFit(); invalidateCvHeights(); });
+  window.addEventListener('resize', () => { invalidateInputFit(); fitMessagesPadding(); });
+  // ↑ 原地形作废（invalidateCvHeights）已挪给下面那只按**宽度**判的 ResizeObserver：
+  //   resize 也含「只改高度」的缩放，那时折行一变不变、账本来还是对的，白作废一次就是一次白屏（十三修）。
+  /* 白屏十三修（2026-12，用户「开始不会，我一点这个按钮（☰）就开始白了一下，然后又好了」）：
+     这个钮只切 body.rail-only，而 #rail / #session-panel 都是 position:absolute、#main 是 inset:0
+     ⇒ **消息列宽度一像素都不变**（railtoggle 探针实锤：点前点后 w=1186 / wrapW=880 同值）。
+     旧代码按「侧栏开合 → 栏宽变 → 折行变」的假设在这儿调 invalidateCvHeights()，代价是把
+     已经量好的真高账（cvHeightLedger）全清、所有 wrap 的 inline contain-intrinsic-size 全摘、
+     --cv-est 也摘掉 ⇒ 屏外 Wrap 一律跌回 CSS 兜底 420px（真均高 703px），地形当场塌成假高度，
+     视口落进空白区 = 白屏。**同一构建 A/B 实锤**（_scratch/railtoggle-ab-probe.js，真库副本
+     bc7714fa，每相 14×50ms 采样）：只 toggle ⇒ 14/14 采样 painted 真、--cv-est 恒 703px；
+     点完再补一句 invalidateCvHeights()（= 复刻旧 click）⇒ 14/14 全白、--cv-est 703px→(none)、
+     整段 700ms 未见恢复。病根就是那半句。
+     所以：宽度没变就绝不作废 —— 真宽度变化交给下面那只 ResizeObserver 判（量出来的才算数）。 */
+  $('#rail-toggle').addEventListener('click', () => { invalidateInputFit(); });
+  /* 地形账的唯一作废判据（宽度）：只有消息列**真的**变宽/变窄（窗 resize、栏拖宽、未来的布局改动）
+     才作废真高账。内容增长只改高不改宽 ⇒ 这里不会误触发作废。 */
+  {
+    const box0 = $('#messages');
+    let lastW = 0;
+    if (box0 && typeof ResizeObserver === 'function') {
+      new ResizeObserver((entries) => {
+        const w = Math.round(entries[entries.length - 1].contentRect.width); // 不读几何：RO 自带，零强制布局
+        if (lastW && Math.abs(w - lastW) > 1) invalidateCvHeights();
+        lastW = w;
+      }).observe(box0);
+    }
+  }
   fitMessagesPaddingNow(); // 首帧同步垫好：boot 后第一次 renderMessages 的落底判定要用真避让值
   initImageViewer(); // 大图查看器：翻页钮/底栏/键盘（←/→/Esc）都在里面绑
 
