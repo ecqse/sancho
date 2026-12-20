@@ -219,5 +219,117 @@ console.log('\n[组 3] 输入框右键');
   check('剪切与复制的是同一份文本', sel[0].text === sel[1].text && sel[0].op === 'cut' && sel[1].op === 'copy', sel);
 }
 
-console.log('\nCTX-MENU-TEST pass=' + pass + ' fail=' + fail);
-if (fail) process.exitCode = 1;
+/* ---------------- 组 4：粘贴（2026-12 用户点名「输入框右键没有粘贴」） ----------------
+   两半分开钉：
+   · 「该不该摆这一项」是纯函数 ctxInputItems 的判定（权限关 → 不摆一条注定失败的）；
+   · 「点了真插进光标处 / 失败要有形」是 activateCtxItem 的接线 —— 用真模块 + 可核对的 DOM 桩跑，
+     不靠 e2e 才发现问题。失败三种（读失败 / 剪贴板空 / 未接线）都必须变红说话（陷阱 53）。 */
+console.log('\n[组 4] 输入框粘贴：摆不摆 + 点了真插进去');
+{
+  const on = inputItems({ selection: '', canPaste: true });
+  check('权限开 → 「粘贴」在最前（桌面惯例顺序），后面照旧是全选', ids(on) === 'paste,selectAll' && on[0].label === '粘贴' && on[0].op === 'paste', on);
+  const off = inputItems({ selection: '', canPaste: false });
+  check('权限关 → 不摆「粘贴」（不摆一条注定失败的项）', ids(off) === 'selectAll', off);
+  const both = inputItems({ selection: '选中段', canPaste: true });
+  check('有选区 + 权限开 → 粘贴 → 剪切 → 复制 → 全选', ids(both) === 'paste,cut,copy,selectAll', both);
+  check('缺 canPaste 字段 = 不摆（拿不到权限信息时保守，与「缺字段不炸」同一条）',
+    ids(inputItems({ selection: 'x' })) === 'cut,copy,selectAll');
+}
+// 接线那半是 async（activateCtxItem 要 await 读剪贴板）：本文件其余部分是同步顶层，
+// 所以这一段包进 async IIFE，汇总行挪到它收尾之后再打（否则 pass/fail 会少算这一组）。
+(async () => {
+  // 真模块 + 可核对的 DOM 桩：textarea 用真的 setRangeText 语义（替换选区、光标落末尾）
+  const M = require(path.join(__dirname, '..', 'src', 'renderer', 'ctx-menu.js'));
+  function fakeInput(value, s, e) {
+    const el = {
+      value, selectionStart: s, selectionEnd: e, focused: false, events: [],
+      setRangeText(text, a, b, mode) {
+        el.value = el.value.slice(0, a) + text + el.value.slice(b);
+        const at = a + text.length;
+        el.selectionStart = el.selectionEnd = at;
+        el.lastRangeMode = mode;
+      },
+      dispatchEvent(ev) { el.events.push(ev && ev.type); return true; },
+      focus() { el.focused = true; },
+      select() { el.selected = true; },
+    };
+    return el;
+  }
+  function fakeBtn() {
+    const b = { textContent: '粘贴', title: '', classes: new Set() };
+    b.classList = {
+      add: (c) => b.classes.add(c),
+      remove: (c) => b.classes.delete(c),
+      toggle: (c, on) => (on ? b.classes.add(c) : b.classes.delete(c)),
+      contains: (c) => b.classes.has(c),
+    };
+    return b;
+  }
+  const input = fakeInput('前缀后缀', 2, 2); // 光标在「前缀|后缀」
+  const docStub = { createElement: () => fakeBtn(), body: { appendChild() {} }, activeElement: null, addEventListener() {} };
+  let reads = 0;
+  let reply = { ok: true, text: '粘进来的' };
+  M.configure({
+    $: (sel) => (sel === '#input' ? input : null),
+    document: docStub,
+    window: { innerWidth: 800, innerHeight: 600, addEventListener() {}, getSelection: () => '' },
+    Event: class { constructor(t) { this.type = t; } },
+    readClipboard: async () => { reads++; return reply; },
+    canPaste: () => true,
+  });
+  const item = { id: 'paste', op: 'paste', label: '粘贴', text: '' };
+
+  const b1 = fakeBtn();
+  await M.activateCtxItem(item, b1);
+  check('点粘贴 → 读了一次剪贴板（只读一次，不轮询）', reads === 1, reads);
+  check('插在**光标处**（不是追加到末尾、也不是整条覆盖）', input.value === '前缀粘进来的后缀', input.value);
+  // 光标 = 插入起点 + 插入内容长度（按内容算，不写死数字：第一版把 4 个字写成 5 当场假红）
+  const wantAt = 2 + '粘进来的'.length;
+  check('光标落在插入内容之后（setRangeText 的 end 语义）',
+    input.selectionStart === wantAt && input.selectionEnd === wantAt,
+    { got: [input.selectionStart, input.selectionEnd], want: wantAt });
+  check('派发了 input 事件（autoResize / 发送钮状态要跟着变）', input.events.indexOf('input') >= 0, input.events);
+  check('焦点还给输入框', input.focused === true);
+  check('成功时菜单项不变红', !b1.classes.has('copy-failed'), [...b1.classes]);
+
+  // 有选区 → 替换选区（与剪切同一条路）
+  input.value = 'ABCDEF'; input.selectionStart = 1; input.selectionEnd = 4; // A[BCD]EF
+  reply = { ok: true, text: 'X' };
+  await M.activateCtxItem(item, fakeBtn());
+  check('有选区 → 粘贴替换选区', input.value === 'AXEF', input.value);
+
+  // 失败三种：都必须变红 + 说话（静默失败会被当成「菜单坏了」）
+  reply = { ok: false, error: '已被权限清单拒绝' };
+  const bFail = fakeBtn();
+  await M.activateCtxItem(item, bFail);
+  check('读失败 → 菜单项说「粘贴失败」并变红', bFail.textContent === '粘贴失败' && bFail.classes.has('copy-failed'), bFail.textContent);
+  check('失败原因挂 title 不吞（菜单一行放不下整句）', bFail.title === '已被权限清单拒绝', bFail.title);
+
+  reply = { ok: true, text: '' };
+  const bEmpty = fakeBtn();
+  await M.activateCtxItem(item, bEmpty);
+  check('剪贴板是空的 → 说「剪贴板是空的」（不是谎报失败，也不静默）',
+    bEmpty.textContent === '剪贴板是空的' && bEmpty.classes.has('copy-failed'), bEmpty.textContent);
+
+  reply = null; // 未接线（老宿主 / 通道不在）
+  const bNull = fakeBtn();
+  await M.activateCtxItem(item, bNull);
+  check('未接线（回 null）→ 也变红说话，绝不抛', bNull.textContent === '粘贴失败' && bNull.classes.has('copy-failed'), bNull.textContent);
+
+  // 失败时不许动输入框内容（读失败还把用户打的字改了 = 更糟）
+  const before = input.value;
+  reply = { ok: false, error: 'x' };
+  await M.activateCtxItem(item, fakeBtn());
+  check('失败时输入框一个字都不动', input.value === before, [before, input.value]);
+})().then(() => {
+  console.log('\nCTX-MENU-TEST pass=' + pass + ' fail=' + fail);
+  if (fail) process.exitCode = 1;
+}, (e) => {
+  // 桩坏了 / 模块抛了都要红着退出，不能让未捕获拒绝把这一组静默吞掉
+  fail++;
+  const line = 'FAIL  组 4 接线段抛异常 :: ' + ((e && e.stack) || e);
+  console.log(line);
+  console.error(line);
+  console.log('\nCTX-MENU-TEST pass=' + pass + ' fail=' + fail);
+  process.exitCode = 1;
+});

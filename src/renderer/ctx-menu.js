@@ -14,10 +14,13 @@
  * · **不为空弹菜单**：一条可复制的都没有（右键落在空白处）就不开菜单、并把已开的那个关掉 ——
  *   弹一个「什么都没有」的框比不弹更让人困惑。
  *
- * 故意**不做「粘贴」**：粘贴要读系统剪贴板，而本仓的纪律是**剪贴板内容永不进渲染层**
- * （见 app.js 的 copyTextToClipboard 与 ipc.js 里 app:copy-text 的注释）。要加就得先让权限清单长出
- * 「读剪贴板」这一项（清单第 11 条那份真源在 src/main/permissions.js），那是另一个决定，
- * 不该顺手夹带。键盘 Ctrl+V 不受影响（走 input 自己的 paste 事件，与右键菜单无关）。
+ * 「粘贴」（2026-12 用户点名「复制了输出内容，输入框右键却没有粘贴」）：当年故意不做，
+ * 因为要读系统剪贴板、而当时的纪律是剪贴板内容永不进渲染层。**用户已拍板要做**：
+ * 权限清单长出「读系统剪贴板」（clipboardRead，与写分项），主进程开 app:read-clipboard
+ * 通道 —— 只在用户点「粘贴」那一下读一次，内容只进输入框（与 Ctrl+V 的原生 paste 同等信息流，
+ * 那条路本来就一直通着）。没有轮询/后台读；权限关掉 = 菜单项不摆 + 通道拒绝双保险。
+ * 读的实现经 configure 喂 readClipboard（app.js 包 window.api.readClipboard），
+ * 未接线（老宿主/单测桩）默认回 null → 菜单照摆「粘贴」但点了显示失败，绝不抛。
  *
  * 接缝（陷阱 93/94 三件套 + 第五刀新踩的一条）：
  * · app.js 侧 Object.assign(globalThis, …) 挂 7 个函数别名（vm 沙箱测试靠 ctx[fn] 取，
@@ -57,6 +60,10 @@
   // 图文整条复制（2026-12「点问题只能复制文字不能复制图片」）：走 app.js 接线的
   // copyMessageToClipboard（→ 主进程 app:copy-message）。回 {ok,missing} 或 false。
   let copyMessage = async () => false;
+  // 粘贴（2026-12）：读一次剪贴板文字，回 {ok,text} / {ok:false,error} / null（未接线）。
+  // canPaste：宿主说「现在能不能粘」（权限项开着才摆菜单项 —— 不摆一条注定失败的）。
+  let readClipboard = async () => null;
+  let canPaste = () => false;
   let textOfContent = (c) => (typeof c === 'string' ? c : '');
   let displaySrcOfPart = () => '';
   function configure(deps) {
@@ -67,6 +74,8 @@
     if (typeof deps.quoteImage === 'function') quoteImage = deps.quoteImage;
     if (typeof deps.copyImage === 'function') copyImage = deps.copyImage;
     if (typeof deps.copyMessage === 'function') copyMessage = deps.copyMessage;
+    if (typeof deps.readClipboard === 'function') readClipboard = deps.readClipboard;
+    if (typeof deps.canPaste === 'function') canPaste = deps.canPaste;
     if (typeof deps.textOfContent === 'function') textOfContent = deps.textOfContent;
     if (typeof deps.displaySrcOfPart === 'function') displaySrcOfPart = deps.displaySrcOfPart;
     if (deps.document) doc = deps.document;
@@ -110,11 +119,14 @@
     return out;
   }
 
-  // 输入框右键：剪切 / 复制 / 全选（纯函数，同样只吃普通值）。
-  // 没有选区时只剩「全选」—— 把一段空文字写进剪贴板是没有意义的动作，摆出来只会让人以为菜单坏了。
+  // 输入框右键：粘贴 / 剪切 / 复制 / 全选（纯函数，同样只吃普通值）。
+  // 没有选区时不摆剪切/复制 —— 把一段空文字写进剪贴板是没有意义的动作，摆出来只会让人以为菜单坏了。
+  // 粘贴放最前（桌面软件的惯例顺序），且只在宿主说能粘（clipboardRead 权限开着）时摆 ——
+  // 「不为空弹菜单 / 不摆注定失败的项」两条老纪律都照旧。
   function ctxInputItems(st) {
     const out = [];
     const s = (st && st.selection) || '';
+    if (st && st.canPaste) out.push({ id: 'paste', op: 'paste', label: '粘贴', text: '' });
     if (s) {
       out.push({ id: 'cut', op: 'cut', label: '剪切', text: s });
       out.push({ id: 'copy', op: 'copy', label: '复制', text: s });
@@ -242,6 +254,26 @@
       setTimeout(() => closeCtxMenu(false), ok ? 400 : 1600);
       return;
     }
+    if (item.op === 'paste') {
+      // 粘贴：主进程读一次剪贴板（app:read-clipboard），插到输入框**当下的光标处**（替换选区）。
+      // 菜单开着期间焦点在菜单项上，但 textarea 的 selectionStart/End 不会因此丢 —— 与剪切同一条路。
+      // 失败必须有形（陷阱 53）：读失败/权限拒/剪贴板为空都变红说话，多留一秒再关。
+      const r = await readClipboard();
+      const el = $('#input');
+      const text = r && r.ok && typeof r.text === 'string' ? r.text : '';
+      if (text && el && typeof el.setRangeText === 'function') {
+        el.setRangeText(text, el.selectionStart, el.selectionEnd, 'end');
+        el.dispatchEvent(new Evt('input')); // autoResize / 发送钮状态跟着变（与剪切同一条路）
+        el.focus();
+        closeCtxMenu(false);
+        return;
+      }
+      btn.textContent = !r || !r.ok ? '粘贴失败' : '剪贴板是空的';
+      if (r && r.error) btn.title = r.error; // 原因挂 title 不吞（同 copyMessage 那条纪律）
+      btn.classList.add('copy-failed');
+      setTimeout(() => closeCtxMenu(false), 1600);
+      return;
+    }
     if (item.op === 'selectAll') {
       closeCtxMenu(false);
       const el = $('#input');
@@ -314,7 +346,7 @@
     });
     $('#input').addEventListener('contextmenu', (e) => {
       const el = $('#input');
-      const items = ctxInputItems({ selection: el.value.slice(el.selectionStart, el.selectionEnd) });
+      const items = ctxInputItems({ selection: el.value.slice(el.selectionStart, el.selectionEnd), canPaste: canPaste() });
       e.preventDefault();
       openCtxMenu(items, e.clientX, e.clientY);
     });

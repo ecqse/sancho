@@ -38,6 +38,9 @@ contextBridge.exposeInMainWorld('api', {
   // 而 Chromium 的 navigator.clipboard.writeText 要的正是其中一项 → 一律 NotAllowedError。
   // 于是复制走主进程 clipboard 模块：只递字符串、只回 {ok}，剪贴板内容永不进渲染层。
   copyText: (text) => ipcRenderer.invoke('app:copy-text', { text }),
+  // 读剪贴板文字（2026-12「输入框右键没有粘贴」）：只在用户点右键「粘贴」那一下 invoke，
+  // 权限清单 clipboardRead 单独管（读写分项）；回 {ok,text} 或 {ok:false,error}。
+  readClipboard: () => ipcRenderer.invoke('app:read-clipboard'),
   // 复制图片（2026-12「右键直接复制图片」）：同一条纪律 —— 只递 blobRef / 内联 dataUrl，
   // 主进程解码成位图写系统剪贴板，只回 {ok,bytes}；剪贴板内容永不进渲染层。
   copyImage: (payload) => ipcRenderer.invoke('app:copy-image', payload),

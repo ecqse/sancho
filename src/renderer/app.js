@@ -5858,6 +5858,12 @@ CtxMenu.configure({
   // 图文整条复制（2026-12「点问题只能复制文字不能复制图片」）：真身 copyMessageToClipboard
   // （→ 主进程 app:copy-message，text/plain + text/html + 首图位图一次原子写入）。
   copyMessage: (text, parts) => copyMessageToClipboard(text, parts),
+  // 粘贴（2026-12 用户点名「输入框右键没有粘贴」）：读一次剪贴板文字，走主进程
+  // app:read-clipboard（渲染层唯一的读剪贴板出口，权限清单 clipboardRead 单独管）。
+  // canPaste：权限项开着才摆「粘贴」——不摆一条注定失败的菜单项（老纪律）。
+  // 判据与 settings-core 的权限行同一份口径：缺字段算开（主进程归一化的那份）。
+  readClipboard: () => window.api.readClipboard(),
+  canPaste: () => ((state.settings && state.settings.permissions) || {}).clipboardRead !== false,
   textOfContent: (c) => textOfContent(c), // 真源 route-wire：part 数组不许糊成 [object Object]
   displaySrcOfPart: (p) => displaySrcOfPart(p), // 右键缩略图按 src 对回 part 用同一把取址尺
   document: typeof document !== 'undefined' ? document : null,

@@ -529,6 +529,23 @@ function register(getWin) {
     }
   });
 
+  /* 读剪贴板文字（2026-12 用户点名「输入框右键没有粘贴」）：渲染层唯一的**读**剪贴板出口。
+     与 app:copy-text 同一条架构路：主进程 clipboard 模块（不经渲染层权限层，隐私批次 8 的全拒照旧），
+     权限清单单独一项 clipboardRead（读与写分开授权，见 permissions.js）。
+     与「剪贴板内容永不进渲染层」那条老纪律的关系：那条防的是**静默**读（页面脚本随时偷看剪贴板）；
+     这里是用户显式点「粘贴」才 invoke 一次、内容只进输入框 —— 与 Ctrl+V 的原生 paste 同等信息流，
+     用户已拍板要做。没有轮询、没有焦点/定时触发；关掉权限项 = 菜单项消失 + 通道拒绝双保险。
+     ⚠ Electron 44 主进程 clipboard 是 Promise 式（readText(): Promise<string>），必须 await。 */
+  ipcMain.handle('app:read-clipboard', async () => {
+    if (permOff('clipboardRead')) return { ok: false, error: permErr('clipboardRead') };
+    try {
+      const text = await clipboard.readText();
+      return { ok: true, text: typeof text === 'string' ? text : '' };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  });
+
   /* 复制图片到系统剪贴板（2026-12「为什么我不能右键直接复制图片」）：与 app:copy-text 同一条纪律 ——
      渲染层没有剪贴板能力（隐私批次 8 一律拒），主进程 clipboard 不经渲染层权限层；渲染层只递
      blobRef（盘上已有的那份）或内联 dataUrl（临时会话），只回 {ok,bytes}，剪贴板内容永不进渲染层。

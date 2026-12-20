@@ -28,7 +28,7 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 /* ---------------- [1] 清单本体：键、文案、给界面用的那份 ---------------- */
 const caps = permissions.CAPS;
 const keys = caps.map((c) => c.key);
-check('[1] 清单有 7 项', caps.length === 7, caps.length);
+check('[1] 清单有 8 项（clipboardRead 读剪贴板 2026-12 加入，读写分项）', caps.length === 8, caps.length);
 check('[1] key 唯一', new Set(keys).size === keys.length, keys.join(','));
 check('[1] KEYS 与 CAPS 一致', permissions.KEYS.length === caps.length && permissions.KEYS.every((k, i) => k === keys[i]));
 // 文案必须齐：name/desc/where 三样缺一样，设置页上就是一个空名字或拒绝时一句没头没尾的话
