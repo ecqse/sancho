@@ -2257,9 +2257,19 @@ function updateStreamingNode(stArg) {
     let det = wrap.querySelector('details.thinking-details');
     if (!det) {
       wrap.querySelector('.msg-bubble').prepend(makeThinkingDetails(st.thinkBuf));
+      st.thinkFoldLen = st.thinkBuf.length; // 折叠块记账：同内容不重写（见下）
     } else {
-      det.querySelector('.thinking-body').textContent = st.thinkBuf;
-      det.querySelector('.think-count').textContent = ` · ${st.thinkBuf.length} 字`;
+      /* 只在内容真变了才重写（2026-12「干活时输出顿顿的」）：多轮工具会话 thinkBuf 累积到
+         几万字后不再变，旧实现**每帧**把整个 textContent 重写一遍 —— 白烧主线程 + 展开态
+         每帧重排。缓存键 = 长度 + 挂在节点上的内容引用：长度防「每帧全量串比对」，引用防
+         「切会话/自愈重建的新节点内容不同但长度恰好相同」被缓存误跳过（新 det 无标记必补写）。 */
+      const body = det.querySelector('.thinking-body');
+      if (st.thinkFoldLen !== st.thinkBuf.length || body.__thinkSrc !== st.thinkBuf) {
+        body.textContent = st.thinkBuf;
+        body.__thinkSrc = st.thinkBuf;
+        det.querySelector('.think-count').textContent = ` · ${st.thinkBuf.length} 字`;
+        st.thinkFoldLen = st.thinkBuf.length;
+      }
     }
   }
 
@@ -2322,6 +2332,166 @@ function canFastAppend(prev, next) {
    （首帧全量建骨架、第二帧起纯追加，正是 Word「插入」的形状）。 */
 function isPlainProse(text) {
   return typeof text === 'string' && !!text.length && canFastAppend(text, text + 'x');
+}
+
+/* 「行内加粗列表项」快路的准入判定（2026-12「列表处顿一下」，纯函数，test-stream-append g9 直测）。
+   病根：`- **第一站**：……` 这类列表项含 ** 与换行，canFastAppend 一票否决 ⇒ 整个列表尾块
+   每 90ms marked+DOMPurify 全量重建（90ms ≈ 5~6 帧才长一次字，节拍器匀速吐的字在屏上变成
+   一顿一顿；纯散文段落走快路逐帧追加，所以「大部分丝滑、到列表就顿」）。
+   Word 的「插入」语义在这里同样成立：新文本是旧文本的纯延长、且旧文本的**最后一行**是
+   「- **加粗**：正文」形状（正文无记号）时，只往那个 li 的末位文本节点追加增量 ——
+   已画好的 li / strong 一个不动。准入必须保守（宁可回落全量，不许画错）：
+   · 只认 `- ` 起头的无序列表项（* / + 起头与黑名单记号纠缠，有序列表的编号会随内容变，都不走）；
+   · 末行必须**完整匹配** `- **加粗**：正文`（加粗已闭合；正文里再有任何结构记号 → 回落）；
+   · 增量里出现任何结构记号 → 回落（半个 ** 的中间态必须交给全量路径，下一帧全量重建
+     列表后，新 li 又成为可追加的末行，快路自动续上）；换行只放行「单个 \n 收尾」这一种
+     （marked 对尾随单换行的列表输出不变，见函数内注释），其余一律回落；
+   · prev 整体允许含换行与列表记号（前面的 li 已画好，不再触碰），但围栏/表格/标题/引用
+     这类**块级**记号一律拒 —— 它们的中间态会改变整块的解析结果。 */
+function canFastAppendList(prev, next) {
+  if (typeof prev !== 'string' || typeof next !== 'string') return false;
+  if (!prev.length || next.length <= prev.length || !next.startsWith(prev)) return false;
+  // 块级记号：整块任何位置出现都回落（会改变 marked 对整个尾块的解析）
+  if (/[`|<>~#]/.test(next)) return false;
+  // prev 以单个 \n 收尾 = 上一帧「换行帧」的合法形状（见下方 nlOnly）：剥掉再逐行验，
+  // 否则 split 出的空尾行过不了列表项形状、下一帧 `- ` 前的空档全落节流窗（又是一顿）
+  const lines = prev.replace(/\n$/, '').split('\n');
+  // 前面的行必须全是**同形状**的列表项（- **加粗**：正文）—— marked 才会把整块画成一个 UL、
+  // 末行恰好是末位 li；混进散文/引用/有序项都可能改变整块解析，一律回落。
+  // 「行尾 ≥2 空格 → <br>」逐行拦：追加文本节点表达不了，且 DOM 基线会对不上
+  for (const ln of lines) {
+    const mm = /^- \*\*[^*\n]+\*\*[:：]/.exec(ln);
+    if (!mm) return false;
+    if (/[\\`*_~\[\]]/.test(ln.slice(mm[0].length))) return false;
+    if (/[ \t]{2,}$/.test(ln)) return false;
+  }
+  const last = lines[lines.length - 1];
+  // 末行正文必须已有字：冒号后还没有字时末位文本节点可能不存在，交给全量建骨架
+  // （末行形状与正文无记号已在上面的逐行校验里钉过）
+  const m = /^- \*\*[^*\n]+\*\*[:：]/.exec(last);
+  const body = last.slice(m[0].length);
+  if (!body.length) return false;
+  const delta = next.slice(prev.length);
+  /* 增量恰为**单个换行**且 prev 尚未以换行收尾 → 准入（必须在黑名单**之前**判，
+     黑名单含 \n，放后面永远轮不到 —— g9pure.nlOnlyDelta 实锤）：marked 对「列表块
+     尾随一个 \n」的输出与不带时逐字一致（li 不增不减），DOM 侧照追加、基线把 \n 一起
+     带上，下一帧 `- ` 一到就是「新 li 中间态」回落全量画新项 —— 真实流式的逐字形状。
+     两个换行（空行 = 块边界）不满足 delta === '\n'，落黑名单拒。 */
+  if (delta === '\n' && !/\n$/.test(prev)) return true;
+  // 增量：任何行内记号/换行都回落（半个 ** / 新 li / 新块必须全量画）
+  if (/[\\`*_#|<>~\[\]\n\r]/.test(delta)) return false;
+  // 列表项续行陷阱：增量以 ≥2 空格结尾（<br>）或 prev 以 4 空格起头（代码块）不走
+  if (/[ \t]{2,}$/.test(next) || /^\s{4,}/.test(prev)) return false;
+  return true;
+}
+
+/* 列表快路的 DOM 侧（与 canFastAppendList 的文本准入配对）：liveEl 里必须是
+   「恰好一个 UL、末位 li 的末孩子是文本节点、且该文本节点的值 === prev 末行「：正文」」
+   的骨架（上一次全量渲染留下的）。光标对 UL 走 placeCursor 的容器块回落（挂 .md 直下，
+   不进 li），这里的跳过光标只是防御性兜底。对得上 → 只改那个文本节点的 nodeValue
+   （li/strong 一个不动），回 true；任何形状不符回 false，调用方回落全量。 */
+function appendToBoldListTail(liveEl, prev, next) {
+  if (!liveEl) return false;
+  /* marked 的输出带块间换行 ⇒ liveEl 里有匿名文本节点（"\n"），childElementCount 才是
+     元素计数；光标可能挂在 .md-block 直下（placeCursor 对 UL 回落块外），也要跳过。 */
+  let ul = null;
+  for (const c of liveEl.children) {
+    if (c.classList && c.classList.contains('stream-cursor')) continue;
+    if (ul) return false; // 第二个元素孩子：不是单 UL 骨架
+    ul = c;
+  }
+  if (!ul || ul.tagName !== 'UL' || !ul.lastElementChild || ul.lastElementChild.tagName !== 'LI') return false;
+  const li = ul.lastElementChild;
+  /* marked 默认非 loose 列表：单个 li 的内容是**内联直挂**（li.firstChild 就是 strong，
+     没有 <p> 包层）；loose 列表才有 li > p。两种形状都认，取「行内容器」的末位文本节点。 */
+  let host = li;
+  if (li.childElementCount === 1 && li.firstElementChild && li.firstElementChild.tagName === 'P') host = li.firstElementChild;
+  let tn = host.lastChild;
+  if (tn && tn.nodeType === 1 && tn.classList && tn.classList.contains('stream-cursor')) tn = tn.previousSibling;
+  if (!tn || tn.nodeType !== 3) return false;
+  /* prev 可能以单个 \n 收尾（准入放行的「换行帧」）：剥掉它取末行 —— marked 对尾随
+     单换行的列表输出不变，DOM 基线仍是那一行的「：正文」，增量（含那个 \n）照追加。 */
+  const lines = prev.replace(/\n$/, '').split('\n');
+  const last = lines[lines.length - 1];
+  const m = /^- \*\*[^*\n]+\*\*[:：]/.exec(last);
+  if (!m) return false;
+  // 正则匹配**含冒号**，但 marked 把冒号画在 </strong> 后的文本节点里（「：正文」）——
+  // 基线退一格把冒号留下，否则 tn.nodeValue !== body 恒真、快路一帧都进不去（g9 实锤）
+  const body = last.slice(m[0].length - 1);
+  if (tn.nodeValue !== body) return false; // DOM 与文本基线对不上：不猜，回落全量
+  tn.nodeValue = body + next.slice(prev.length);
+  return true;
+}
+
+/* 「结构尾段纯延长」快路（2026-12「干活时输出顿顿的」）：带记号的尾段（行内代码/加粗/列表/
+   标题 —— 干活输出的常态）进不了上面两条快路，同块长字全落 90ms 节流窗 ⇒ 屏上每 90ms 才
+   蹦一次字（≈11Hz），纯聊天（无记号散文走 canFastAppend 逐帧追加）顺、一干活就顿。
+   这条快路把 Word「插入」语义推广到任意结构：**已画好的 DOM 一个节点不动**，只往「末位
+   行内容器」的末位文本节点追加增量。正确性不靠形状枚举，靠**逐帧等价校验**：
+     追加前记下末位容器的 innerHTML 基线；追加后拿 marked+DOMPurify 全量解析一遍 next，
+     取同一位置的容器比对 —— 逐字节相等才保留追加，不等（解析结果变了：半个 ** 闭合、
+     懒延续转正、表格成形…）立即回滚基线、回落全量重画。画错一帧都不可能。
+   准入（文本侧，全部保守拒入走老路）：
+   · 纯延长且同块；prev 剥掉尾随单换行后非空（换行帧的合法形状，同列表快路）；
+   · prev 无奇数个 ``` / ~~~ 围栏记号 —— 未闭合围栏里 marked 的解析随内容整体变，交给全量；
+   · prev 无表格候选行（行首/行尾 |，TableRepair 会改写这类文本，等价校验兜不住它的改写）；
+   · prev 末行无奇数个 ` —— 半个行内代码的中间态交给全量；
+   · delta 只许「无记号纯文本」或「单个换行」（新 li / 新块 / 半个记号一律回落全量）；
+   · 行尾 ≥2 空格（<br>）/ 4 空格起头（代码块）照旧拒。
+   DOM 侧（appendToStructTail）：末位块级元素须是 P/LI/H1–H6（refine/decorate 不动它们的
+   内联结构；PRE/UL/TABLE 等容器回落全量），末位孩子是文本节点（光标跳过）——
+   「行内代码后接散文」「- 普通项」「- **加粗**：正文」都命中这个形状。 */
+function canFastAppendStruct(prev, next) {
+  if (typeof prev !== 'string' || typeof next !== 'string') return false;
+  if (!prev.length || next.length <= prev.length || !next.startsWith(prev)) return false;
+  const core = prev.replace(/\n$/, '');
+  if (!core.length) return false;
+  const fences = core.match(/^\s*(```|~~~)/gm);
+  if (fences && fences.length % 2 === 1) return false; // 未闭合围栏：解析随内容整体变
+  if (core.split('\n').some((ln) => /^\s*\|/.test(ln) || /\|\s*$/.test(ln))) return false; // 表格候选：TableRepair 的地盘
+  const lastLine = core.split('\n').pop();
+  const ticks = lastLine.match(/`/g);
+  if (ticks && ticks.length % 2 === 1) return false; // 半个行内代码
+  const delta = next.slice(prev.length);
+  if (delta !== '\n' && /[\\`*_#|<>~\[\]\n\r]/.test(delta)) return false;
+  if (/[ \t]{2,}$/.test(next) || /^\s{4,}/.test(core)) return false;
+  return true;
+}
+
+/* 结构快路的 DOM 侧 + 等价校验（与 canFastAppendStruct 的文本准入配对）。
+   回 true = 已追加且校验通过；回 false = 没碰或已回滚，调用方回落全量。
+   校验用的 parse+sanitize 与全量路径同一套（marked 配置同源），只是不做 innerHTML 重建
+   —— 成本从「重建+重排」降到「解析+字符串比对」，DOM 零 churn（光标动画不重启、已排好的行不动）。 */
+function appendToStructTail(liveEl, prev, next) {
+  if (!liveEl) return false;
+  // 末位块级元素（跳过光标）：只认 refine/decorate 不改内联结构的行内容器
+  let host = null;
+  for (const c of liveEl.children) {
+    if (c.classList && c.classList.contains('stream-cursor')) continue;
+    host = c; // 取最后一个
+  }
+  if (!host || !/^(P|LI|H1|H2|H3|H4|H5|H6)$/.test(host.tagName)) return false;
+  let tn = host.lastChild;
+  if (tn && tn.nodeType === 1 && tn.classList && tn.classList.contains('stream-cursor')) tn = tn.previousSibling;
+  if (!tn || tn.nodeType !== 3) return false;
+  const baseVal = tn.nodeValue;
+  tn.nodeValue = baseVal + next.slice(prev.length);
+  // 等价校验：全量解析 next，取同一位置容器的 innerHTML 与追加后的比 —— 不等立即回滚。
+  // 比对两侧都摘掉光标（光标可能已入行挂在 host 里，全量解析那份天然没有它）；
+  // refine 改过内联结构的容器（如数字标题的 h-num）在这里天然不等 → 回滚走全量，保守正确。
+  const fx = typeof TableRepair === 'undefined' ? { text: next } : TableRepair.repair(next);
+  const tmp = document.createElement('div');
+  tmp.innerHTML = DOMPurify.sanitize(marked.parse(fx.text));
+  let ref = null;
+  for (const c of tmp.children) ref = c;
+  const cl = host.cloneNode(true);
+  const cc = cl.querySelector('.stream-cursor');
+  if (cc) cc.remove();
+  if (!ref || ref.tagName !== host.tagName || ref.innerHTML !== cl.innerHTML) {
+    tn.nodeValue = baseVal; // 回滚：这一帧交给全量路径画对
+    return false;
+  }
+  return true;
 }
 
 /* 光标入行（2026-12 P0-3）：把常驻光标塞进末块的**行尾** —— 沿「最后一个元素孩子」下钻
@@ -2411,7 +2581,63 @@ function renderStreamingMarkdown(node, st) {
        恒假、全量路径拿错基线。 */
     const nowTs = performance.now();
     const isExtend = typeof prev === 'string' && liveText.startsWith(prev);
+    /* 列表块内的「新 li 中间态」必画（2026-12「列表处顿一下」第二刀）：prev 剥掉尾随
+       单换行后是**纯加粗列表块**（每行都是 `- **…**：正文` 形状，与 canFastAppendList
+       同一把尺）、增量以换行起头且换行后已出现 `- ` 列表头 → 这是**列表项边界**，
+       与块边界同级（纪律②），不吃 90ms 节流 —— 否则真实 rAF 下整条新 li 的十几个
+       中间态帧全被吞掉，屏上「停一下再蹦出一整行」（g9 实锤：隐藏窗里帧间隔 >90ms
+       掩盖了它，真 60fps 才现形）。
+       ⚠ 三个实锤过的坑：① 判据是 `- `（带空格）不是裸 `-`：marked 对「\n-」仍画成旧 li
+       的懒延续（DOM 不变，欠账无害），列表头带空格成形那一帧才真的长出新 li；
+       ② 必须验 prev **整块**而不是只看末行：「散文\n- 项」这类混排块 marked 的解析
+       随内容变，末行像列表不代表整块是列表，只看末行会放错豁免；
+       ③ 豁免必须覆盖新 li 的**全部**中间态帧（「\n- 」空 li → 半个 ** → 闭合 → 正文），
+       不能只豁免「列表头刚成形」那一帧：头帧全量画出空 li 后，后续帧 prev 已含新 li
+       中间态，若只看 prev 形状就进不了豁免 ⇒ 空 li 挂 90ms 才长字（g9e 实锤）。
+       所以 prev 允许「整块加粗列表 + 末行是**未闭合的加粗列表头中间态**」。
+       只放行「同块内新 li」：增量含空行（\n\n）= 块边界，走原有块数判据，不在此列。 */
+    /* 剥「\n + 未成形的列表头残尾」再验整块：i=1 帧全量画过「…\n-」后，prev 末行是
+       裸「-」（无空格），只剥 \n 会让 prevAllBoldList 恒假、后续帧全落节流（g9 实锤）。 */
+    const prevCore = typeof prev === 'string' ? prev.replace(/\n-?\*{0,2}$/, '') : '';
+    const prevLines = prevCore ? prevCore.split('\n') : [];
+    const prevAllBoldList = prevLines.length > 0 && prevLines.every((ln) => {
+      const mm = /^- \*\*[^*\n]+\*\*[:：]/.exec(ln);
+      return !!mm && ln.length > mm[0].length && !/[\\`*_~\[\]|<>~#]/.test(ln.slice(mm[0].length));
+    });
+    /* 新 li 的「头几帧」：prev 还是纯加粗列表，增量把新行从「-」逐字长到列表头成形
+       （「\n-」「\n- 」「\n- *」…）——这些帧 marked 要么画懒延续要么画空 li，DOM 变化
+       小，豁免节流让它逐帧画；头成形（「- 」）那一帧全量画出空 li 后，prev 已含新 li
+       中间态，改由下面的 midState 豁免接力。 */
+    const deltaText = isExtend ? liveText.slice(prev.length) : '';
+    const headFrames = prevAllBoldList && /^\n-( \*{0,2}[^*\n]*)?$/.test(deltaText);
+    /* prev 已含尾随 \n（上一帧换行帧快路画过）时，新行头长在 **prev 内部**、delta 只是
+       续字（「*」「第」…）—— 同样豁免：prev 剥 \n 后是纯加粗列表、liveText 末行是
+       「- + 至多 2 星 + 无其他记号」的新头中间态。g9f 实锤：漏了它 i≥2 全被节流吞掉。 */
+    const lastLiveLine = liveText.split('\n').pop() || '';
+    const headInPrev = prevAllBoldList && /\n-/.test(prev.slice(-3)) &&
+      /^-( \*{0,2}[^*\n]*)?$/.test(lastLiveLine) && !/[\\`_~\[\]|<>~#]/.test(lastLiveLine);
+    /* 新 li 的「中间态帧」：prev 末行是新 li 的**未完成态**（「- 」「- *」「- **第二站*」
+       「- **第二站**」「- **第二站**：」——加粗未闭合，或闭合了但冒号后还没有正文），
+       增量是纯延长且不含换行/块级记号 —— 每帧全量重画（marked 对半个 ** 的中间态
+       输出不稳定，快路表达不了），直到冒号后正文首字出现，canFastAppendList 重新准入、
+       快路接力。只认「前面全是完整加粗列表项 + 末行是未完成态」的 prev。
+       ⚠ 末行判据必须含「已闭合但无正文」：canFastAppendList 对空正文拒入（骨架里还没有
+       末位文本节点），这一帧若也进不了豁免，新 li 的正文首字会晚 90ms（g9 实锤）。 */
+    const lastPrevLine = prevLines[prevLines.length - 1] || '';
+    /* 末行「未完成态」判定：- 起头，星号至多 4 个（一对 ** 的开/闭），无其他行内记号，
+       且「加粗已闭合 + 冒号 + 正文首字」的完整态除外（那归 canFastAppendList 管）。
+       用数星号而不是正则形状：半个 ** 的中间态（「- **第二站*」3 个星）正则很难写对，
+       数数 + 黑名单简单且保守（星号 >4 = 多个强调纠缠，回落节流窗，正确性不受影响）。 */
+    const lastIncomplete = /^-( \*{0,2}[^*\n]*\*{0,2}[:：]?)?$/.test(lastPrevLine) &&
+      !/[\\`_~\[\]|<>~#]/.test(lastPrevLine) && !/^- \*\*[^*\n]+\*\*[:：]./.test(lastPrevLine);
+    const midState = prevLines.length > 1 && prevLines.slice(0, -1).every((ln) => {
+      const mm = /^- \*\*[^*\n]+\*\*[:：]/.exec(ln);
+      return !!mm && ln.length > mm[0].length && !/[\\`*_~\[\]|<>~#]/.test(ln.slice(mm[0].length));
+    }) && lastIncomplete && !/[\\`_~\[\]|<>~#\n]/.test(deltaText) && deltaText.length > 0;
+    const newListItem = isExtend && st.tailBlocks === blocks.length && (headFrames || headInPrev || midState);
     if (isExtend && st.tailBlocks === blocks.length && !canFastAppend(prev, liveText) &&
+        !canFastAppendList(prev, liveText) && !newListItem &&
+        !canFastAppendStruct(prev, liveText) &&
         st.tailPaintAt && nowTs - st.tailPaintAt < TAIL_REBUILD_MS) {
       /* 欠账帧：尾段 DOM 一律不碰（光标也不挪 —— 它钉在「已画文字的末尾」才诚实，
          挪进旧文本的行尾反而悬在字中间）。paintedLen 不写，paintLagSweep 的账照旧。 */
@@ -2430,6 +2656,16 @@ function renderStreamingMarkdown(node, st) {
       (p.childNodes.length === 1 || (p.childNodes.length === 2 && p.lastChild.classList && p.lastChild.classList.contains('stream-cursor')));
     if (canFastAppend(prev, liveText) && shapeOk && tn.nodeValue === prev) {
       tn.nodeValue = liveText; // 光标是 tn 的兄弟，nodeValue 赋值不碰它 → 不重排光标、动画不重启
+      st.fastAppends = (st.fastAppends || 0) + 1;
+    } else if (canFastAppendList(prev, liveText) && appendToBoldListTail(liveEl, prev, liveText)) {
+      /* 列表快路（2026-12「列表处顿一下」）：`- **加粗**：正文` 的纯延长 → 只往末位 li 的
+         末位文本节点追加增量，已画好的 li/strong 一个不动、不受 90ms 节流 —— 与散文快路
+         同一种 Word「插入」语义。形状对不上（DOM 不是预期骨架）时函数回 false，回落全量。 */
+      st.fastAppends = (st.fastAppends || 0) + 1;
+    } else if (canFastAppendStruct(prev, liveText) && appendToStructTail(liveEl, prev, liveText)) {
+      /* 结构快路（2026-12「干活时输出顿顿的」）：带记号尾段的纯延长 → 末位行内容器追加文本
+         + 逐帧等价校验（appendToStructTail 内做，校验不过已回滚、落到下面的全量分支）。
+         已画好的节点一个不动、不受 90ms 节流 —— 干活输出（行内代码/加粗/列表）与聊天同帧率。 */
       st.fastAppends = (st.fastAppends || 0) + 1;
     } else {
       renderMarkdown(liveEl, liveText, false);
