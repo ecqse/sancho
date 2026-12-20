@@ -2097,6 +2097,20 @@ function renderMessages(keepScroll) {
     else if (jump) { box.scrollTop = box.scrollHeight; noteProgScrollTop(box.scrollTop); }
     else { box.scrollTop = prevTop; noteProgScrollTop(box.scrollTop); }
   }
+  /* 流式气泡必补绘（2026-12「白 1-2 秒自己好」实锤：logs/streams.log pid=9548 08:44:44.918
+     `PAINT_LAG streaming dom=0 data=302 → repaint-ok`）：
+     流式正文只进 st.buf / st.shown，msg.content 要收尾才写 ⇒ 本函数现搭出来的是一个**空气泡**；
+     而 advanceStream 只在 hasPending（还有没吐完的字）时才调 updateStreamingNode —— shown 已是
+     全长时帧循环**根本不补绘**，要等下一块数据到才被填上，于是屏上白 1~2 秒。
+     切会话分支（switchSession 末尾那段补绘）早有这一手，但「整条重渲染」重锤、工具轮收尾、
+     落点回写、自愈重建走的都是本函数 ⇒ 一律漏补。所以补绘必须长在这儿，而不是散在各调用点。 */
+  const liveSt = state.streams.get(sess.id);
+  if (liveSt && liveSt.messageId) {
+    liveSt.liveText = null; // 缓存键必清：新节点 + 旧 liveText = 尾段被整段跳过
+    liveSt.tailPaintAt = 0; // 节流窗清零：补绘必须当帧全量
+    liveSt.dirty = true;    // 兜底：下一帧帧循环再走一遍（本帧没补上也不会一直空着）
+    try { updateStreamingNode(liveSt); } catch (e) { noteRenderError('renderMessages.updateStreamingNode', e); }
+  }
 }
 
 // 按会话留存节点缓存 + LRU 淘汰（批次 33）。只留最近 SESS_CACHE_MAX 条：
@@ -4674,12 +4688,19 @@ let blankCheckTimer = 0;
 /* 熔断态（2026-12「看门狗空转」）：阶梯走完仍没画就不再自愈，免得每 1.5s 刷一笔日志 +
    反复量高重排。复位口只有两个：看到一帧真绘制（blankSweep 自己）与换会话（blankReset）。 */
 let blankBailed = false;
+/* 白屏取证的账（见 blankSnap / blankNoteEnd）：这次白屏从哪一刻开始、最后是哪一级拍好的。
+   blankOpenAt=0 表示此刻没在病中。声明放在这儿（别挪到 blankSnap 那块旁边）—— blankReset 要用。 */
+const blankSnaps = (window.__blankSnaps = window.__blankSnaps || []);
+let blankOpenAt = 0;
+let blankOpenFix = '';
 /* 被「强制可见」过的 wrap（收口时按这本账摘类，别把 cv 虚拟化永久关掉）。 */
 const blankForced = new Set();
 function blankReset() {
   blankSince = 0;
   blankHealsSinceOk = 0;
   blankBailed = false;
+  blankOpenAt = 0; // 换屏 = 旧的那次白屏记账作废（不许把上一条会话的白屏时长算到这一屏上）
+  blankOpenFix = '';
   blankReleaseForce();
 }
 /* 重新武装（2026-12「熔断后用户滚一下就该再试一轮」）：用户手势（滚轮/触摸/拖滚动条）是
@@ -4719,6 +4740,76 @@ function blankNote(msg) {
     if (window.api && window.api.note) window.api.note('BLANK_SWEEP', msg + '（heals=' + blankSweepStats.heals + '）');
   } catch { /* 留痕不许打断渲染 */ }
 }
+/* ---------------- 白屏自动取证（2026-12 用户「白 1-2 秒，来不及按 Ctrl+Shift+I」） ----------------
+   手动抓现场这条路走不通：白屏只有一两秒，等 DevTools 打开画面早回来了。所以判据一发现
+   「视口没绘制」就**自己**抓一份现场，事后随时可看：
+     · streams.log 两笔：BLANK_SNAP（发现那一刻的现场）+ BLANK_END（恢复时：白了多久、哪一级拍好的）
+       —— app:note 单笔 ≤400 字是硬闸，所以拆两笔、只带分诊关键字段；
+     · 内存留最近 3 份 window.__blankSnaps（真要 DevTools 时能看到完整对象）。
+   字段都是「一眼分诊」用的：落点命中什么（bub / wrap / box / 被谁盖住）、视口内 wrap 有几块被 cv
+   跳过、流式气泡的账（paintedLen / dataLen / 相位 / 在不在树里）、DOM 轮数与 viewFrom。 */
+function blankSnap(tag) {
+  try {
+    const box = $('#messages');
+    const sess = activeSession();
+    if (!box || !sess) return null;
+    const r = box.getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2);
+    const hits = [];
+    for (const f of [0.3, 0.5, 0.7]) {
+      const h = document.elementFromPoint(x, Math.round(r.top + r.height * f));
+      if (!h) { hits.push('none'); continue; }
+      if (h.closest && h.closest('.msg-bubble')) hits.push('bub');
+      else if (h.closest && h.closest('.msg-wrap')) hits.push('wrap');
+      else if (h.closest && h.closest('#messages')) hits.push('box');
+      else hits.push('cov:' + (h.id || String(h.className || '').split(' ')[0] || h.tagName));
+    }
+    let vis = 0, cold = 0;
+    for (const w of box.querySelectorAll('.msg-wrap')) {
+      const wr = w.getBoundingClientRect();
+      if (wr.bottom <= r.top || wr.top >= r.bottom) continue;
+      vis++;
+      if (getComputedStyle(w).contentVisibility !== 'visible') cold++;
+    }
+    let liveTxt = '-';
+    const live = state.streams.get(sess.id);
+    if (live) {
+      const node = live.messageId ? box.querySelector('.msg-wrap[data-mid="' + live.messageId + '"] .md') : null;
+      const painted = node ? Number(node.dataset.paintedLen) : NaN;
+      let dataLen = null;
+      try { dataLen = sweepDataLen(sess.messages.find((m) => m && m.id === live.messageId), live); } catch { /* 判不出就留空 */ }
+      liveTxt = (Number.isFinite(painted) ? painted : '?') + '/' + (dataLen === null ? '?' : dataLen) +
+        '@' + String(live.phase || '') + (node ? '' : '+离树');
+    }
+    const roundsTotal = groupRounds(sess.messages).length;
+    const snap = {
+      tag, sid: String(sess.id).slice(0, 8),
+      scroll: Math.round(box.scrollTop) + '/' + box.scrollHeight + '/' + Math.round(r.height),
+      wraps: vis + '/' + cold, hits: hits.join(','), live: liveTxt,
+      rounds: box.querySelectorAll('.round').length + '/' + roundsTotal,
+      from: viewFromOf(sess.id, roundsTotal), err: (window.__renderErrors || []).length,
+    };
+    blankSnaps.push(snap);
+    while (blankSnaps.length > 3) blankSnaps.shift();
+    try {
+      if (window.api && window.api.note) {
+        window.api.note('BLANK_SNAP', tag + ' sid=' + snap.sid + ' st=' + snap.scroll + ' w=' + snap.wraps +
+          ' hits=' + snap.hits + ' live=' + snap.live + ' rd=' + snap.rounds + ' from=' + snap.from + ' err=' + snap.err);
+      }
+    } catch { /* 取证不许打断渲染 */ }
+    return snap;
+  } catch { return null; }
+}
+function blankNoteEnd() {
+  const dur = blankOpenAt ? Math.round(performance.now() - blankOpenAt) : 0;
+  try {
+    if (window.api && window.api.note) {
+      window.api.note('BLANK_END', 'dur=' + dur + 'ms fix=' + (blankOpenFix || 'self') + '（heals=' + blankSweepStats.heals + '）');
+    }
+  } catch { /* 同上 */ }
+  blankOpenAt = 0;
+  blankOpenFix = '';
+}
 function viewportPainted() {
   const box = $('#messages');
   if (!box) return false;
@@ -4738,6 +4829,15 @@ function healBlankViewport(why) {
   if (!box || !sess || !sess.messages.length) return false;
   blankSweepStats.heals++;
   blankSweepStats.lastWhy = why;
+  /* 自愈必须**真补绘**：流式那一屏的空白是空气泡（msg.content 收尾才写、DOM 是 renderMessages
+     现搭的），量高 / 重落 / 1px 往返一个都不写字 —— 治不了它。清缓存键再补绘，口径同 paintLagSweep。 */
+  const liveSt = state.streams.get(sess.id);
+  if (liveSt && liveSt.messageId) {
+    liveSt.liveText = null;
+    liveSt.tailPaintAt = 0;
+    liveSt.dirty = true;
+    try { updateStreamingNode(liveSt); } catch (e) { noteRenderError('healBlankViewport.updateStreamingNode', e); }
+  }
   try { cvColdMeasureNow(box, sess); } catch (e) { noteRenderError('blankSweep.cvColdMeasureNow', e); }
   /* 重落的目标必须是**用户此刻在读的位置**（2026-12 用户实锤「有些对话不白屏，但位置还是变了」）：
      sessScrollSnaps 只在切走那一刻写（rememberScrollSnap），拿它当自愈目标 = 把正在读历史的用户
@@ -4775,10 +4875,13 @@ function blankSweep(now) {
       !rect || rect.height <= 0 || rect.width <= 0) { blankSince = 0; return; }
   blankSweepStats.checks++;
   if (viewportPainted()) {
-    blankSince = 0; blankHealsSinceOk = 0; blankBailed = false; blankReleaseForce(); return;
+    blankSince = 0; blankHealsSinceOk = 0; blankBailed = false; blankReleaseForce();
+    if (blankOpenAt) blankNoteEnd(); // 画回来了：记一笔「白了多久 + 哪一级拍好的」
+    return;
   }
   if (blankBailed) return; // ⑤ 熔断：不再自愈，等换会话 / 重新画出内容来复位
-  if (!blankSince) { blankSince = now; return; } // 第一次发现：只记时刻（瞬态空帧不算病）
+  /* 第一次发现：只记时刻（瞬态空帧不算病）；顺手抓现场 —— 手动抓不可能（白屏一两秒就过去了）。 */
+  if (!blankSince) { blankSince = now; blankOpenAt = now; blankOpenFix = ''; blankSnap('dog'); return; }
   if (now - blankSince < BLANK_MIN_MS) return;
   blankSince = now; // 重新计时：自愈后仍没画，下一轮升级
   /* 阶梯（步进，不再归零重来 —— 旧版 rebuild 分支把计数清零，于是「自愈两次→重渲染」可以
@@ -4791,23 +4894,28 @@ function blankSweep(now) {
   const step = blankHealsSinceOk++;
   if (step === 2) {
     blankSweepStats.rebuilds++;
+    blankOpenFix = 'rebuild';
     try { renderMessages(); } catch (e) { noteRenderError('blankSweep.renderMessages', e); }
     blankNote('自愈两次仍无绘制 → 整条重渲染');
   } else if (step === 3) {
     blankSweepStats.forces++;
+    blankOpenFix = 'force';
     const n = blankForceVisible();
     try { cvColdMeasureNow(box, sess); } catch (e) { noteRenderError('blankSweep.cvColdMeasureNow', e); }
     blankNote('整条重渲染仍无绘制 → 视口 wrap 强制可见（' + n + ' 个）');
   } else if (step === 4) {
+    blankOpenFix = 'bottom';
     box.scrollTop = box.scrollHeight; // 无快照：真底（末轮恒豁免 cv，这一落点必可见）
     noteProgScrollTop(box.scrollTop);
     blankForceVisible();
     blankNote('强制可见仍无绘制 → 兜底落真底');
   } else if (step >= 5) {
     blankBailed = true;
+    blankOpenFix = 'bail';
     blankSweepStats.bailouts++;
     blankNote('四级阶梯走完仍无绘制 → 熔断：不再自愈，等换屏/交互复位');
   } else {
+    blankOpenFix = 'heal';
     healBlankViewport('dog');
   }
 }
@@ -4821,7 +4929,12 @@ function scheduleBlankCheck() {
     const box = $('#messages');
     const rect = box ? box.getBoundingClientRect() : null;
     if (!rect || rect.height <= 0 || rect.width <= 0) return; // 屏上没这块：不算白
-    if (!viewportPainted()) { blankSince = 0; healBlankViewport('switch'); }
+    if (!viewportPainted()) {
+      blankSince = 0;
+      blankOpenAt = performance.now(); blankOpenFix = 'heal'; // 快路自愈也算一次白屏（记时长用）
+      blankSnap('switch');
+      healBlankViewport('switch');
+    }
   }, 300);
 }
 Object.assign(globalThis, { viewportPainted, blankSweep, healBlankViewport, scheduleBlankCheck, blankSweepStats, blankReset, blankForceVisible });

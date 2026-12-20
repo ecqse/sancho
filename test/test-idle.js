@@ -907,6 +907,20 @@ function startOnce(params) {
       && /if \(!rect \|\| rect\.height <= 0 \|\| rect\.width <= 0\) return;/.test(appSrcL));
     check('接线：switchSession 开场复位看门狗熔断态/步进计数/强制可见账',
       /function switchSession\(id\) \{\s*blankReset\(\);/.test(appSrcL));
+    /* --- 「白 1-2 秒自己好」：空气泡 + 自动取证 ---
+       真机实锤（logs/streams.log pid=9548）：08:44:43.425 整条重渲染 → 08:44:44.918
+       `PAINT_LAG streaming dom=0 data=302 → repaint-ok` —— 数据 302 字、DOM 0 字。
+       成因：msg.content 要收尾才写，renderMessages 现搭出来是**空气泡**；而 advanceStream
+       只在 hasPending 时才调 updateStreamingNode（shown 已到全长 ⇒ 帧循环不补绘），
+       要等下一块数据到才被填上 ⇒ 屏上白 1-2 秒。 */
+    check('renderMessages 收尾补绘流式气泡（清 liveText/tailPaintAt 再 updateStreamingNode —— 空气泡的根）',
+      /const liveSt = state\.streams\.get\(sess\.id\);\s*\n\s*if \(liveSt && liveSt\.messageId\) \{\s*\n\s*liveSt\.liveText = null;[^]*?updateStreamingNode\(liveSt\)/.test(appSrcL));
+    check('白屏自愈也必须真补绘（量高/重落/1px 往返一个字都不写，治不了空气泡）',
+      /blankSweepStats\.lastWhy = why;[^]*?const liveSt = state\.streams\.get\(sess\.id\);[^]*?updateStreamingNode\(liveSt\)/.test(appSrcL));
+    check('白屏自动取证：发现那一刻抓 BLANK_SNAP、画回来记 BLANK_END（手动开 DevTools 来不及）',
+      /function blankSnap\(tag\)/.test(appSrcL) && /window\.api\.note\('BLANK_SNAP'/.test(appSrcL)
+      && /function blankNoteEnd\(\)/.test(appSrcL) && /window\.api\.note\('BLANK_END'/.test(appSrcL)
+      && /if \(!blankSince\) \{ blankSince = now; blankOpenAt = now; blankOpenFix = ''; blankSnap\('dog'\); return; \}/.test(appSrcL));
     const duSrcL = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'renderer', 'delete-undo.js'), 'utf8');
     check('接线：softDelete 删摘要行前先取正文（imageNote 数图/撤销落盘都靠它）',
       /const pre = ensureLoaded\(sess\);/.test(duSrcL) && /pre\.then\(\(\) => \{/.test(duSrcL));
