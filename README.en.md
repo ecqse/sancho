@@ -93,6 +93,28 @@ npm run dist      # build portable + NSIS installer → dist\
 > `--prepackaged dist\win-unpacked` to finish just the outer shell in seconds. Verify with
 > `node tools/dist-check.js` — only DIST-OK (byte-identical src/) counts as shipped.
 
+## Pre-upload audit (maintainers)
+
+Before pushing anything to this repository, run the private-file audit — it returns an exit code instead of
+relying on "I remember to look":
+
+```powershell
+node tools/upload-audit.js            # before push: every tracked file that would leave this machine
+node tools/upload-audit.js --release  # before a release: this version's artifacts in dist\ + the release notes
+```
+
+- **Red = blocked**: a file `.gitignore` says to ignore but git still tracks (`git add -f` / renamed around it),
+  credential-shaped strings outside test fixtures, your real local username, files named like personal
+  documents, phone numbers.
+- **Yellow = take a look**: sentinel strings under `test/`, placeholder user segments in `X:\Users\<seg>`,
+  non-reserved-domain emails, and **binaries that cannot be content-scanned**.
+- The push-time gate is wired as a git hook: `git config core.hooksPath .githooks` (once per clone).
+- No exception lists: the file axis asks git (`.gitignore` is the single policy source), and the credential
+  axis reuses the one pattern table in `src/main/secrets.js`.
+- What the audit **cannot see** is documented in the tool's header too: binaries cannot be content-scanned —
+  if a screenshot shows a real session title or a local path, only clearing it before the shot helps.
+- Escape hatch: `git push --no-verify`; say what you bypassed when you use it.
+
 ## Data & privacy
 
 - Sessions and settings live in `%APPDATA%\sancho\` (dev and packaged builds share one store; the legacy `mini-chat` directory is atomically renamed on first launch — if that fails, the old directory is used for this run and migration retries next time)

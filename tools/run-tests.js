@@ -97,6 +97,7 @@ const NODE_TESTS = [
   'test-e2e-run-verdict.js', // e2e-run.ps1 的退出码语义（批次 47）：桩掉 electron 与判官，逐条钉 0/1/3/4 —— 绿就是绿、产品红 exit 1、环境红 exit 3 且**重试一次后仍是 3**、只有 txt 时 exit 4 且判官一次都不叫；另钉「引号串全 ASCII」（PS 5.1 按 GBK 读无 BOM 的 .ps1，中文串会吃掉引号）
   'test-verify-commits-tool.js', // tools/verify-commits.js 冒烟：逐个提交验锚点（夹具里故意造一个坏提交 → 必须分成 PASS/FAIL 且非零退出，worktree 收干净）
   'test-stage-hunks-tool.js', // tools/stage-hunks.js 冒烟：按签名精确暂存 hunk（签名不唯一必须拒绝）+ 不变量「索引+全部 hunk == 工作区」
+  'test-upload-audit-tool.js', // tools/upload-audit.js 冒烟（上传前审核，用户 2026-12-20 定的规矩）：真 git 夹具钉四道判据的正反两向（-f 塞进 pdf / 源码里的钥匙 shape / 本机真实用户名 / 名字像私人文档 → 红；test/ 夹具区哨兵 → 黄不误伤）+ **不回显明文** + release 模式（二进制只能人工过目 / 别的版本残留 / 说明正文带钥匙 → 红）+ 退出码 0·1·2 + 在真仓库上跑一遍必须绿
 ];
 
 // 需要 electron 的：走壳，输出落 test/_<name>.log

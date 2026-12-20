@@ -1,0 +1,26 @@
+#!/bin/sh
+# .githooks/pre-push — 上传前审核（用户 2026-12-20 定的规矩：每次上传 github 的文件全部要审一遍）
+#
+# 启用（每个克隆做一次，本机已设）：  git config core.hooksPath .githooks
+# 为什么拦在 push 而不是 commit：commit 是本地动作，push 才是「出门」—— 一次 push 可能带上几十个
+#   提交（本仓实测 49 个）。pre-commit 只能看见当次改的那几个文件，看不见这一路上攒的全部。
+# 判据与理由写在 tools/upload-audit.js 的头注释里（红=拦 / 黄=过目 / 退出码 0·1·2）。
+# 逃生口照实写在这儿，免得有人把「拦住了」当成故障：
+#   git push --no-verify
+#   —— 用了它请在当次汇报里说清绕过了什么；一次不说，它就会变成默认。
+set -u
+root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "上传前审核：找不到仓库根目录，已拦。" >&2; exit 1; }
+if ! command -v node >/dev/null 2>&1; then
+  echo "上传前审核：找不到 node，没法审 → 本次上传拦下（没审过就不出门，这不是故障）。" >&2
+  echo "            装了 node 再推；确需上传：git push --no-verify" >&2
+  exit 1
+fi
+node "$root/tools/upload-audit.js"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "" >&2
+  echo "上传前审核未通过（exit $rc）—— 先处理上面点名的东西，别用 --no-verify 绕过：" >&2
+  echo "  那等于把私人文件推上公开仓库，也等于这条规矩不存在。" >&2
+  exit 1
+fi
+exit 0

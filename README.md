@@ -93,6 +93,26 @@ npm run dist      # 打包便携版 + NSIS 安装包 → dist\
 > 同一条命令追加 `--prepackaged dist\win-unpacked`。打完用 `node tools/dist-check.js`
 > 核对包内 src/ 与工作区逐字节一致（DIST-OK）才算交付。
 
+## 上传前审核（维护者）
+
+往这个仓库推任何东西之前，先跑一遍私人文件审核 —— 判据给退出码，不靠「记得看一眼」：
+
+```powershell
+node tools/upload-audit.js            # push 前：审这次会随 push 出去的全部跟踪文件
+node tools/upload-audit.js --release  # 发版前：审 dist\ 里本版的产物 + 发布说明正文
+```
+
+- **红 = 拦**：被 `.gitignore` 判为「不该进仓库」却仍被跟踪的文件（`git add -f` / 改名绕过）、
+  非夹具文件里的凭证形状、你的本机真实用户名、名字像私人文档的文件、手机号。
+- **黄 = 要过目**：`test/` 夹具区里的哨兵串、`X:\Users\<段>` 里的占位符段、非保留域名邮箱、
+  **不可内容扫描的二进制产物**。
+- 本机把 push 这道闸接成了 git 钩子：`git config core.hooksPath .githooks`（新克隆做一次即可）。
+- 不维护例外表：文件面一律问 git（`.gitignore` 是唯一政策来源），凭证形状一律用产品里那份
+  `src/main/secrets.js` 的模式表。
+- 判据**看不见什么**也写在工具的头注释里：二进制不可内容扫描 —— 截图若印着真实会话标题或本机路径，
+  只能靠「截图前清场」，审核器给不了这个保证。
+- 逃生口是 `git push --no-verify`；用了请说清绕过了什么。
+
 ## 数据与隐私
 
 - 会话与设置存在 `%APPDATA%\sancho\`（开发版与打包版共用同一个库）
