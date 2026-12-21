@@ -90,7 +90,8 @@ const NODE_TESTS = [
   'test-tool-audit-tool.js', // tools/tool-audit.js 冒烟：工具调用审计的只读承诺 + 退出码契约 + 两本账（decision 分格 / 返回结构反推）+ 事实与启发式不串味
   'test-readable-audit-tool.js', // tools/readable-audit.js 冒烟：三条硬约束实测（哨兵串 + 写盘桩 + 变异验桩）+ 判定口径 + 退出码语义
   'test-fix-codemap-lines-tool.js', // tools/fix-codemap-lines.js 冒烟（2026-12 行号退役后）：--strip 删三种行号形状 + 区间/内联引用、styles 散文数字一个字不动（白名单纪律）、版本号/陷阱引用不碰、幂等、--dry 不写盘、默认/--sizes 只重算清单 ~N
-  'test-check-codemap-tool.js', // tools/check-codemap.js 冒烟（2026-12 行号退役后）：I 防回流各形状抓得到、符号名绿、styles 散文不误报、G 通道漏记/改名、H 清单漏行、E4 陷阱编号缺号
+  'test-check-codemap-tool.js', // tools/check-codemap.js 冒烟（2026-12 行号退役后）：I 防回流各形状抓得到、符号名绿、styles 散文不误报、G 通道漏记/改名、H 清单漏行、E4 陷阱编号缺号、J 体积闸（索引超限/单行超长抓得到）
+  'test-note-tool.js', // tools/note.js 冒烟（2026-12 文档瘦身批次）：`陷阱 N` 只回那一条（到下一编号行为止）、关键词按段取回、--file 限定、无命中 exit 1 不假绿、单段/总预算超限明说不静默截断、--list
   'test-check-e2e-tool.js', // tools/check-e2e.js 冒烟：**判官自己**没被测过 —— 绿要真绿（白名单 0/false 不算红）、红要真红（新假值 / ERR 前缀串 / __e2eFail / 默认报告的键数基线）、别冤枉（传参校验 blobs 24 键不许套 468 基线）、缺文件 exit 2、txt 兜底读法自己承认会少算键
   'test-dist-check-tool.js', // tools/dist-check.js 冒烟：产物 vs 源码三个方向的红（漂/漏打包/幽灵）都点名到文件 + package.json 不冤红 + 真 asar 那条只在构建过时跑
   'test-dist-precache-tool.js', // tools/dist-precache.js 冒烟：缓存键算法**拿 @electron/get 本体当判官**逐 URL 对（升级依赖键一变就红）+ 镜像键≠builder键的根因复现 + findLocalZip 三态 + 离线端到端命中（不联网、不碰真缓存）
@@ -254,10 +255,12 @@ const skipped = [];
 // 内部开发文档不随仓库公开（2026-12，见 .gitignore）：公开克隆没有 CODEMAP/HANDOFF，
 // 依赖它们的入口明说 SKIP（不假装跑过，也不红 —— 陷阱 53 的形状）。本机文档都在时零变化。
 const internalDocs = fs.existsSync(path.join(root, 'CODEMAP.md')) && fs.existsSync(path.join(root, 'HANDOFF.md'));
-const DOC_TESTS = new Set(['test-verify-commits-tool.js', 'test-check-codemap-tool.js']); // 夹具真源/判据依赖仓库里的 CODEMAP/HANDOFF
+// test-note-tool 的夹具真源是 docs/notes/（论证档案，2026-12 瘦身批次起与 CODEMAP 同批不入库）
+const notesDir = fs.existsSync(path.join(root, 'docs', 'notes'));
+const DOC_TESTS = new Set(['test-verify-commits-tool.js', 'test-check-codemap-tool.js', 'test-note-tool.js']); // 夹具真源/判据依赖仓库里的 CODEMAP/HANDOFF/docs/notes
 for (const file of NODE_TESTS) {
   if (!want(file)) continue;
-  if (!internalDocs && DOC_TESTS.has(file)) { skipped.push(file); continue; }
+  if ((!internalDocs || (file === 'test-note-tool.js' && !notesDir)) && DOC_TESTS.has(file)) { skipped.push(file); continue; }
   results.push(await runOne(file, false));
 }
 for (const file of ELECTRON_TESTS) {

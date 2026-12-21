@@ -12,6 +12,7 @@
 // **不拿退出码当证据**：最小夹具必然让 F 段报「顶层函数漏索引」（夹具写不全 app.js 的 162 个函数），
 // 那个非零是假证据 —— 只钉消息与概要行。夹具 = 一份最小 CODEMAP 写到 test/_tmp-check-codemap.md
 // （`_*` 被 .gitignore 忽略，见陷阱 15），跑完删。
+// J 体积闸（2026-12 瘦身批次）另拿真 CODEMAP 的胖副本验：超限/单行超长必须红（陷阱 102）。
 const fs = require('fs');
 const path = require('path');
 const { spawnSync, execSync } = require('child_process');
@@ -175,6 +176,35 @@ try {
     hTrap.stdout.split('\n').filter((l) => /陷阱编号/.test(l)));
 } finally {
   try { fs.rmSync(FIX, { force: true }); } catch {}
+}
+
+// --- J 体积闸（2026-12 瘦身批次，陷阱 102）：索引超限 / 单行超长必须红 ---
+// 夹具 = 真 CODEMAP 的副本（结构全对，只把体积/行长弄坏）——J 段判据与结构判据互不干扰。
+{
+  const real = fs.readFileSync(path.join(root, 'CODEMAP.md'), 'utf8');
+  try {
+    // ① 单行超长：往清单里塞一行 700 字符的「一行一批次」（瘦身前的写法）
+    const longLine = '| src/main/main.js | ~700 | ' + '论证'.repeat(340) + ' |';
+    fs.writeFileSync(FIX, real.replace('## app.js 功能索引', longLine + '\n\n## app.js 功能索引'), 'utf8');
+    const r1 = spawnSync(process.execPath, [TOOL, REL], { cwd: root, encoding: 'utf8' });
+    check('J：单行 700 字符 → 红且点名「一行一批次」（分页闸会失效的写法）',
+      /单行 \d+ 字符超 600/.test(r1.stdout) && /一行一批次/.test(r1.stdout),
+      r1.stdout.split('\n').filter((l) => /单行/.test(l)).slice(0, 2));
+    // ② 总体积超限：追加 60KB 论证（每行 <600 字符，只触发体积判据）
+    const pad = ('论证段落：这里本该迁去 docs/notes/ 而不是留在索引里。\n').repeat(1200);
+    fs.writeFileSync(FIX, real + '\n' + pad, 'utf8');
+    const r2 = spawnSync(process.execPath, [TOOL, REL], { cwd: root, encoding: 'utf8' });
+    check('J：总体积超 48KB → 红且指路「迁 docs/notes/，别调大上限」',
+      /体积 [\d.]+KB 超上限 48KB/.test(r2.stdout) && /别调大上限/.test(r2.stdout),
+      r2.stdout.split('\n').filter((l) => /体积/.test(l)).slice(0, 2));
+    // ③ 真 CODEMAP（瘦索引）本身必须过 J 闸
+    const r3 = spawnSync(process.execPath, [TOOL], { cwd: root, encoding: 'utf8' });
+    check('J：真 CODEMAP/HANDOFF 在闸内（J 概要行在、无体积/单行红）',
+      /J\) 体积闸 guarded=\d+/.test(r3.stdout) && !/体积 .*超上限|单行 .*字符超/.test(r3.stdout),
+      r3.stdout.split('\n').filter((l) => /^J\)|体积|单行/.test(l)));
+  } finally {
+    try { fs.rmSync(FIX, { force: true }); } catch {}
+  }
 }
 
 console.log('');

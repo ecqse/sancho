@@ -18,6 +18,12 @@
 //   F) 逆向守卫：app.js 的顶层函数不许漏在索引账外（漏掉一整个功能比某个行号漂 20 行贵得多）
 //   H) 逆向守卫：git 跟踪的 .js/.css/.html/.ps1 都必须在「文件清单」里有一行
 //   G) 逆向守卫：「IPC 通道速查」节 —— preload.js 暴露的通道不许漏在账外，节里写过的通道不许已改名
+//   J) 体积闸（2026-12 文档瘦身批次）：CODEMAP/HANDOFF 是「每个新会话必读」的瘦索引，
+//      论证档案在 docs/notes/（默认不读，node tools/note.js 按需取段）。没有这道闸，
+//      索引会一路把论证吸回来（实锤：瘦身前 CODEMAP 595KB / HANDOFF 450KB，读地图比整读
+//      app.js 还贵，「替代整文件阅读」自相矛盾）。判据三条：总字节上限 + 单行字符上限
+//      （防「一行一批次」——瘦身前清单单行几千字，read_file 的 32KB 分页闸在这种行上失效）。
+//      超限的修法**不是调大上限**，是把论证迁 docs/notes/ 并在索引里留一句指针。
 // 用法：node tools/check-codemap.js       非零退出 = 有问题，改文档后重跑
 const fs = require('fs');
 const path = require('path');
@@ -370,6 +376,33 @@ let filesChecked = 0;
   }
 }
 
+/* ---- J) 体积闸：瘦索引不许把论证吸回来（2026-12 文档瘦身批次） ---- */
+// 上限按「新会话固定开销」定：两份合计 ~66KB ≈ 1.7 万 tokens。瘦身前合计 1MB+，
+// 每个新会话光读文档就付 ~30 万 tokens 还读不完。单行上限防「一行一批次」的写法回潮。
+let sizeGuard = 0;
+{
+  const LIMITS = [
+    { f: CODEMAP_PATH, maxBytes: 48 * 1024 },
+    { f: 'HANDOFF.md', maxBytes: 18 * 1024 },
+  ];
+  const MAX_LINE = 600; // 字符（不是字节）：正常表格行/陷阱首行都在 200 以内，600 已是三倍余量
+  for (const { f, maxBytes } of LIMITS) {
+    const lines = f === CODEMAP_PATH ? md : handoff;
+    const bytes = Buffer.byteLength(lines.join('\n'), 'utf8');
+    sizeGuard++;
+    if (bytes > maxBytes) {
+      bad++;
+      problems.push(`${f} 体积 ${(bytes / 1024).toFixed(1)}KB 超上限 ${maxBytes / 1024}KB —— 论证请迁 docs/notes/（索引只留一句指针），别调大上限`);
+    }
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].length <= MAX_LINE) continue;
+      sizeGuard++;
+      bad++;
+      problems.push(`${f}:${i + 1}  单行 ${lines[i].length} 字符超 ${MAX_LINE} —— 「一行一批次」会让 read_file 分页闸失效，拆段或迁档案`);
+    }
+  }
+}
+
 console.log(`I) 行号锚点防回流 checked=${reflowChecked}（回流 ${reflowBad}；行号已退役，见陷阱 100）`);
 console.log(`    另有 ${labelAnchors} 条「中文标签 数字」形状无判据（散文与真锚点同形，靠人工）`);
 console.log(`C) HANDOFF 节标题唯一性 guarded=${dupCheck}`);
@@ -377,6 +410,7 @@ console.log(`E) CODEMAP 结构 guarded=${structCheck}（节标题唯一 + app.js
 console.log(`F) 逆向守卫 app.js 顶层函数 checked=${fnChecked}（漏索引 ${fnMissed}）`);
 console.log(`G) 逆向守卫 IPC 通道 checked=${ipcChecked}（漏记 ${ipcMissed}；节里过期/拼错 ${ipcStale}）`);
 console.log(`H) 逆向守卫 文件清单 ${filesChecked ? `checked=${filesChecked}（表行 ${fileRows}，漏 ${filesMissed}）` : '（跳过：读不到 git ls-files）'}`);
+console.log(`J) 体积闸 guarded=${sizeGuard}（CODEMAP ≤48KB / HANDOFF ≤18KB / 单行 ≤600 字符；论证在 docs/notes/）`);
 if (bad) {
   console.log('BAD=' + bad);
   for (const p of problems) console.log('  ' + p);
