@@ -4784,7 +4784,13 @@ try {
    判据**不能**拿「rect 相交 + textContent 字数」：冷区 wrap 的 rect 是估值盒、字也在 DOM 里，
    量出来「有字」是假绿（blank7 探针的 visTextOf 只够量「视口落在哪」，不够量「画没画」）。
    这里用**命中测试**问绘制真相：cv 跳过绘制的子树不可命中 —— elementFromPoint 落进
-   .msg-bubble 里 = 真画了；落在 wrap/round/#messages 自己 = 没画（gap9/10 探针同口径）。
+   .msg-bubble 里 = 真画了；落到 wrap 的后代（.msg-tools/.tool-card/.msg-meta）= 也画了
+   （cv 跳过时整棵子树不可命中，只拿得到 wrap 自己）；落在 wrap 自己且 cv:auto = 没画
+   （gap9/10 探针同口径）。另外三种**不是白**的形状（2026-12 真机 245 份留痕分诊，
+   全是旧判据造出来的假警报）：① 采样点全落在 #messages 之外 = 被设置页/退出确认/工具确认条
+   盖住（判不了就不判）；② 命中 wrap 自己但 cv:visible（末轮豁免/采样点落空区）；
+   ③ 短会话内容不足一屏（无滚动空间 + 有内容，采样点落在内容下方空白）。
+   ⚠ ③ 必须带「有高度>0 的 wrap」那半条判据：n=0/hm=0 时同样是 hits=box，那才是真白。
    两层处置：
    ① 快路：switchSession 落点后 300ms 主动验一次（settle ≤8 帧 ≈133ms 已收敛），没画立刻自愈；
    ② 兜底：renderDog 每 500ms 巡检（不依赖 rAF），持续 ≥1s 没画即自愈。
@@ -4980,7 +4986,24 @@ function viewportPainted() {
       try { cv = getComputedStyle(wEl).contentVisibility; } catch { cv = ''; }
       if (cv === 'visible') return true;
     }
-    if (box.contains && box.contains(h)) judged++;
+    /* 命中点在 #messages 里却不在任何 .msg-wrap 的 rect 内（= #messages 自己 / .round 容器）：
+       2026-12 真机 4 份 hits=box,box,box 全是「短会话、内容不足一屏」——st=0/763/763、
+       end=216、n=2、hm=55：内容只占上面 216px，三个采样点自然落在内容下方的空白区，
+       屏上是画着的（旧判据把这一形状也当白，白跑自愈阶梯）。
+       判据要带上「有内容」那一半：n=0 / hm=0（正文压根没建出来）时同样是 hits=box，
+       那才是真白 —— 所以「有高度>0 的 wrap」与「无滚动空间」必须同时成立才算「不算白」；
+       有滚动空间却全落空 = 落进假底，仍算可疑。 */
+    if (box.contains && box.contains(h)) {
+      if (box.scrollHeight <= box.clientHeight + 1) {
+        let anyH = 0;
+        for (const w of box.querySelectorAll('.msg-wrap')) {
+          const hh = w.getBoundingClientRect().height;
+          if (hh > anyH) anyH = hh;
+        }
+        if (anyH > 0) return true;
+      }
+      judged++;
+    }
   }
   /* 三点全被盖住（judged=0）→ 判不了就当「画好了」，绝不进自愈阶梯：
      2026-12 真机 94 份 BLANK_SNAP 里 13 份是这一形状（hits = cov:set-row / cov:quit-dialog /

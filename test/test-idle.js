@@ -930,7 +930,7 @@ function startOnce(params) {
        当成「视口没绘制」，白跑一整轮阶梯（量高 + 重落 + 强制可见 + 整条重渲染，几秒的重新排版），
        而屏上本来就没东西可白。判据：只放行「有采样点真落在 #messages 里且不是气泡」的判定。 */
     check('盖住不算白屏：三点全落在 #messages 之外（设置页/退出确认/工具确认条）判「画好了」',
-      /let judged = 0;/.test(appSrcL) && /if \(box\.contains && box\.contains\(h\)\) judged\+\+;/.test(appSrcL)
+      /let judged = 0;/.test(appSrcL) && /if \(box\.contains && box\.contains\(h\)\) \{/.test(appSrcL)
       && /if \(judged === 0\) return true;/.test(appSrcL)
       && /if \(h && h\.closest && h\.closest\('\.msg-bubble'\)\) return true;/.test(appSrcL) === false
       && /if \(h\.closest && h\.closest\('\.msg-bubble'\)\) return true;/.test(appSrcL));
@@ -941,6 +941,10 @@ function startOnce(params) {
       /getComputedStyle\(wEl\)\.contentVisibility/.test(appSrcL) && /if \(cv === 'visible'\) return true;/.test(appSrcL));
     check('BLANK_SNAP 命中细分：wrap 自己记 wrap、后代记 w:<类名>（分诊要能分开）',
       /hits\.push\(h === wEl \? 'wrap' : 'w:'/.test(appSrcL));
+    check('命中 #messages 自己：无滚动空间且有内容（短会话不足一屏）不算白；n=0/hm=0 仍算白（有滚动空间=假底也算）',
+      /if \(box\.scrollHeight <= box\.clientHeight \+ 1\) \{/.test(appSrcL)
+      && /if \(anyH > 0\) return true;/.test(appSrcL)
+      && /for \(const w of box\.querySelectorAll\('\.msg-wrap'\)\) \{/.test(appSrcL));
     /* --- 白屏十三修：用户「一点 ☰（#rail-toggle）就白一下，然后又好了」 ---
        #rail / #session-panel 都是 position:absolute、#main 是 inset:0 ⇒ 点这个钮**不改任何宽度**。
        旧代码按「栏宽变 → 折行变」在 click 里调 invalidateCvHeights() ⇒ 真高账清空、inline 占位全摘、

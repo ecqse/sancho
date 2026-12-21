@@ -430,6 +430,17 @@ run('state.__tc = document.createElement("div"); state.__tc.className = "msg-too
 run('document.elementFromPoint = () => state.__tc;');
 check('命中 .msg-tools（wrap 的后代，不是气泡）→ 画出来了，不算白屏', call('viewportPainted') === true);
 run('if (state.__tc && state.__tc.parentNode) state.__tc.parentNode.removeChild(state.__tc); delete state.__tc; delete globalThis.getComputedStyle;');
+/* 短会话内容不足一屏（2026-12 真机 4 份 hits=box,box,box 全是这一形状：st=0/763/763、end=216、
+   n=2、hm=55）。内容只占视口上面一小块，三个采样点落在内容下方的空白区 ⇒ 屏上是画着的。
+   判据必须带「有高度>0 的 wrap」那半条：n=0/hm=0 时同样是 hits=box，那才是「正文没建」的真白。 */
+run('state.__bx = document.querySelector("#messages"); state.__bx.clientHeight = 763; state.__bx.scrollHeight = 763;');
+run('document.elementFromPoint = () => state.__bx;');
+check('命中 #messages 自己但无滚动空间且有内容（短会话不足一屏）→ 不算白屏', call('viewportPainted') === true);
+run('state.__bx.clientHeight = 400; state.__bx.scrollHeight = 2255;'); // 有滚动空间：三点全落空 = 假底
+check('命中 #messages 自己且有滚动空间（落进假底）→ 仍算白屏', call('viewportPainted') === false);
+run('state.__bx.clientHeight = 763; state.__bx.scrollHeight = 763; state.__bk = state.__bx.children.slice(); state.__bk.forEach((c) => state.__bx.removeChild(c));');
+check('命中 #messages 自己且压根没有 wrap（正文没建出来）→ 仍算白屏', call('viewportPainted') === false);
+run('state.__bk.forEach((c) => state.__bx.appendChild(c)); delete state.__bk; delete state.__bx.clientHeight; delete state.__bx.scrollHeight; delete state.__bx;');
 run('delete document.elementFromPoint; delete state.__ov; delete state.__hits; delete state.__seq;');
 
 console.log('\nVIEW-WINDOW pass=' + pass + ' fail=' + fail);
