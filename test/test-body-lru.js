@@ -16,7 +16,9 @@
 //   [6] 节点缓存同步摘掉（DOM 树也是正文的一份拷贝，留着等于只卸一半）；
 //   [7] 数据安全两条路：整库 sendSave 不把未加载行递出去（载荷里没有卸掉的 id）；
 //       sendSave(已卸的行) 先 ensureLoaded 再 save-one（绝不拿 [] 覆盖真行）；
-//   [8] 占位文案说真数（「正在读取这条会话的 N 条消息…」），不许退成「条数未知」。
+//   [8] 占位文案说真数（「正在读取这条会话的 N 条消息…」），不许退成「条数未知」；
+//   [9] 流收尾（removeStream）账按新长度重算，但**只记账不卸载** —— 那一刻新正文还没落盘，
+//       卸掉 = 拿盘上的旧正文覆盖刚生成的那条（数据丢失）；下一次 ensureLoaded 才按新账收。
 // 失败行同时写 stderr（陷阱 19）。
 const fs = require('fs');
 const path = require('path');
@@ -458,6 +460,29 @@ const budget = (S) => S.run('BODY_BUDGET_CHARS');
     check('占位说「正在读取这条会话的 2 条消息…」', /正在读取这条会话的 2 条消息/.test(txt), txt.slice(0, 80));
     check('不误判成空态（占位复用了 .empty-state 这个类，判据看有没有逐字彩的问候语）',
       S.dom.nodeById('messages').querySelectorAll('.greet-ch').length === 0, S.dom.nodeById('messages').innerHTML.slice(0, 120));
+  }
+
+  /* ---------------- [9] 流收尾：账按新长度重算，但绝不在此刻卸载 ---------------- */
+  console.log('\n[组 9] 流收尾（removeStream）：账重算 + 只记账不卸载（防拿旧盘覆盖新正文）');
+  {
+    const S = sandbox();
+    seedRun(S.run);
+    await loadBody(S, 's1', 1 * M);
+    const before = snap(S, 's1').chars;
+    // 收尾那一刻：msg.content 才被一次写进去（这里模拟同一条会话正文长到 40M > 32M 预算）
+    S.run('state.streams.set("s1", { sessionId: "s1", requestId: "r1" });');
+    S.run('state.sessions.find(function (s) { return s.id === "s1"; }).messages[1].content = "x".repeat(40 * 1024 * 1024);');
+    S.run('removeStream(state.streams.get("s1") || { sessionId: "s1", requestId: "r1" });');
+    const after = snap(S, 's1');
+    check('账按新长度重算（不是留着流开始前那个 1M 的旧账）', after.chars > 40 * M && after.chars < 41 * M, { before, after: after.chars });
+    check('就算总量已超预算，收尾这一刻也绝不卸载（新正文还没落盘，卸了=丢）', after.loaded === true && after.n === 2, after);
+    check('（对照）下一次 ensureLoaded 才按预算收：账已准 → 40M 的 s1 被挤掉、刚加载的 s2 保住',
+      (await (async () => { await loadBody(S, 's2', 8 * M); return true; })()) === true &&
+      snap(S, 's1').loaded === false && snap(S, 's2').loaded === true,
+      { s1: snap(S, 's1').loaded, s2: snap(S, 's2').loaded });
+    check('草稿/不存在的 id 走 removeStream 不炸账（清账分支）',
+      (await (async () => { S.run('removeStream({ sessionId: "no-such", requestId: "r9" });'); return true; })()) === true &&
+      S.run('sessBodyChars.has("no-such")') === false);
   }
 
   console.log('\nBODY-LRU-TEST pass=' + pass + ' fail=' + fail);

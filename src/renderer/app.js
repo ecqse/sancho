@@ -135,6 +135,12 @@ function removeStream(st) {
   if (!st) return;
   if (state.streams.get(st.sessionId) === st) state.streams.delete(st.sessionId);
   state.streamsById.delete(st.requestId);
+  /* 流跑完 = 这条会话的正文变长了（msg.content 在收尾那一刻才一次写进 messages）。
+     记账必须按新长度重算：账偏小 → 预算永不超 → 卸载不触发 → 又变回「用久了卡」。
+     但这里**只记账、绝不卸载**：收尾的 scheduleSave 还没跑，此刻卸掉就是拿盘上的旧正文
+     覆盖刚生成的那条（新内容静默丢失）。卸载只在 ensureLoaded 里做 —— 那时待落盘队列
+     已经把这条例外 pin 住了（pinned 三条纪律的第一条）。 */
+  refreshBodyChars(st.sessionId);
 }
 
 /* 迟到的分片：流已经收尾（removeStream 跑过了）、源还在发。
@@ -1526,6 +1532,17 @@ function noteBodyResident(sess) {
   const n = sessBodyChars.has(sess.id) ? sessBodyChars.get(sess.id) : bodyCharsOf(sess);
   sessBodyChars.delete(sess.id);
   sessBodyChars.set(sess.id, n); // 先删再插 = LRU 触碰
+}
+
+/* 按当前正文重算账（流收尾后调：那一条的正文刚变长，旧账偏小）。只算不卸 —— 调用方
+   removeStream 那一刻还没落盘，卸载会丢内容（论证在 removeStream 里的注释）。
+   找不到行（草稿/临时会话/已删）→ 清账，别让一条不存在的记录永远占着预算。 */
+function refreshBodyChars(sid) {
+  if (!sid) return;
+  const s = (state.sessions || []).find((x) => x && x.id === sid);
+  if (!s || s.loaded !== true) { sessBodyChars.delete(sid); return; }
+  sessBodyChars.delete(sid);
+  sessBodyChars.set(sid, bodyCharsOf(s));
 }
 
 /* 卸载一条：退回摘要行形态。不算"删数据"—— 正文真源在盘上，这里只是不留内存副本。 */
