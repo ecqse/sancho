@@ -28,6 +28,9 @@ const localdata = require('./localdata');
 // 文档目录（2026-12 方案 B）：OOXML → 纯文本提取器。顶层 require 安全：doc-extract 无模块级
 // 可变状态（只有常量表），不碰 electron —— 与 doctype-guard 同款前提，不破坏 loadFresh 热更。
 const docExtract = require('./doc-extract');
+// 工具字节账本（2026-12 token 降本批次）：只记数不记内容，状态在它自己的 Map 里，
+// 本文件仍无模块级可变状态（test-reload 静态护栏）。未 init / 打包版 → stream-log 静默 no-op。
+const toolBytes = require('./tool-bytes');
 // 「search_text 目录递归扫哪些、跳哪些」唯一真源（2026-12：e2e profile 缓存/探针归档/调研抓页
 // 吃光 2000 文件预算 → 真文件没被扫到的静默漏检）。纯函数、无 IO、无状态，顶层 require 不破坏热更前提。
 const searchScope = require('../shared/search-scope');
@@ -1057,12 +1060,19 @@ function assertOptsArg(opts) {
 async function executeTool(name, args, workspace, opts) {
   assertOptsArg(opts);
   const result = await executeToolInner(name, args, workspace, opts);
-  // read_file 的结果**不外置**：它本来就是分页读取器（单页 ≤32KB 且带 next_start_line），
-  // 再外置就是「读回一页 → 又变成引用 → 再读回」的套娃，模型永远拿不到内容。
-  // spill 读回分支同样走 read_file，天然被这条豁免盖住。
-  if (name === 'read_file') return result;
-  const spilled = spillResult(result);
-  return spilled || result;
+  // 字节账本（token 降本批次）：量的是**真发给模型的那份** —— spill 外置后按预览计。
+  // 放在 read_file 豁免之前：read_file 单页 ≤32KB 也进上下文，不记它账就缺了最肥的一类。
+  let out = result;
+  if (name !== 'read_file') {
+    // read_file 的结果**不外置**：它本来就是分页读取器（单页 ≤32KB 且带 next_start_line），
+    // 再外置就是「读回一页 → 又变成引用 → 再读回」的套娃，模型永远拿不到内容。
+    // spill 读回分支同样走 read_file，天然被这条豁免盖住。
+    out = spillResult(result) || result;
+  }
+  try {
+    toolBytes.note(opts && opts.requestId, name, Buffer.byteLength(JSON.stringify(out) || '', 'utf8'));
+  } catch {} // 记账绝不把工具执行带走
+  return out;
 }
 
 async function executeToolInner(name, args, workspace, opts) {

@@ -802,7 +802,7 @@ console.log('\n[14] 双根（第二根 2026-12 起 = 文档目录 docDir）：�
       /* 按**前缀**匹配，不写死整个对象字面量（批次 54 修的教训）：ipc.js 那行还挂着
          allowNetCommand 等参数 —— 断言写死整个字面量就会永远 indexOf=-1，
          红着一条跟它无关的线，真出问题时反而没人看（同族陷阱 86：量具自己过期）。 */
-      /[{] readOnly: roNow\b/.test(ipcSrc) && /executeTool\([^;]*[{] readOnly: roNow\b/.test(ipcSrc));
+      /executeTool\([^;]*readOnly: roNow\b/.test(ipcSrc));
     check('[10.17] roNow 来自主进程握着的 params（paramsOf），不是渲染层每次现报',
       ipcSrc.indexOf('paramsOf(requestId)') >= 0 && csSrc.indexOf('function paramsOf(requestId)') >= 0);
     check('[10.18] chat-service 导出了 paramsOf', /isIdle,\s+paramsOf,/.test(csSrc));

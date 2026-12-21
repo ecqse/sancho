@@ -10,6 +10,7 @@ const fresh = require('./fresh');
 const localdata = require('./localdata'); // 本地数据总览与清理 + 调试日志目录（隐私批次 2/3）
 const secrets = require('./secrets');     // 工具输出进会话那一刻掩（隐私批次 11）：纯函数、无状态
 const streamLog = require('./stream-log'); // 取证日志：掩到了几处只写 kind 与计数（绝不回显明文）
+const toolBytes = require('./tool-bytes'); // 工具字节账本（token 降本批次）：流收尾清本批累计，防 Map 泄漏
 const permissions = require('./permissions'); // 权限清单（清单第 11 条）：判定唯一入口，纯函数无状态
 const retention = require('./retention'); // 保存期限（清单第 5 条）：档位/分界线，纯函数 + 上次清理结果；清理动作在 main.js 启动时做
 const egress = require('./egress'); // 出网台账查看器（2026-12「为什么我自己不可以读」）：只读解析在主进程，渲染层只递卷号
@@ -783,7 +784,7 @@ function register(getWin) {
       // 会话模式同理从主进程握着的 params 取（不信渲染层现报）：docs 模式在 tools.js 里
       // 把根收窄到文档目录、命令类工具硬拒。
       const modeNow = (chat().paramsOf(requestId) || {}).sessionMode;
-      const result = await tools().executeTool(r.name, args, st.workspace, { readOnly: roNow, sessionMode: typeof modeNow === 'string' ? modeNow : '', denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [], docDir: typeof st.docDir === 'string' ? st.docDir : '', attachedFiles: Array.isArray(attachedNow) ? attachedNow : [], allowNetCommand: permissions.allowed(st, 'commandNetwork'), allowInstallCommand: r.allowInstallCommand === true, allowAdhocCommand: r.allowAdhocCommand === true, allowOutsideRedirect: r.allowOutsideRedirect === true, allowOutsideCommand: r.allowOutsideCommand === true, onProgress: sendProgress });
+      const result = await tools().executeTool(r.name, args, st.workspace, { requestId, readOnly: roNow, sessionMode: typeof modeNow === 'string' ? modeNow : '', denyPaths: Array.isArray(st.denyPaths) ? st.denyPaths : [], docDir: typeof st.docDir === 'string' ? st.docDir : '', attachedFiles: Array.isArray(attachedNow) ? attachedNow : [], allowNetCommand: permissions.allowed(st, 'commandNetwork'), allowInstallCommand: r.allowInstallCommand === true, allowAdhocCommand: r.allowAdhocCommand === true, allowOutsideRedirect: r.allowOutsideRedirect === true, allowOutsideCommand: r.allowOutsideCommand === true, onProgress: sendProgress });
       toolResults.push({
         tool_call_id: r.tool_call_id,
         content: JSON.stringify(result)
@@ -807,6 +808,7 @@ function register(getWin) {
     }
     // 继续对话：从主进程的暂停点上下文重建历史（多轮循环上限在 chat-service 内）
     await chat().resumeChat(win, requestId, toolResults);
+    toolBytes.forget(requestId); // 本批字节账已逐条落 streams.log，累计器不留（防 Map 泄漏）
     return { ok: true };
   });
 

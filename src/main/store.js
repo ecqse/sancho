@@ -160,6 +160,15 @@ const DEFAULT_PRICING = {
      老消息没这个字段，仍按 input 全价计（估高不估低，看板标签明说）。 */
   'deepseek-chat': { input: 2, cacheInput: 0.2, output: 3, currency: 'CNY', note: 'DeepSeek V3，官方 2/0.2/3（入未命中/入命中/出）' },
   'deepseek-reasoner': { input: 2, cacheInput: 0.2, output: 3, currency: 'CNY', note: 'DeepSeek R1，官方与 V3 同价 2/0.2/3' },
+  /* 2026-12 补：用户主力模型 deepseek-flash（DeepSeek-V4.1-Flash-1214）不在表里 → 那条线
+     523 次请求全记 0 元（价目表缺价，费用账本失真，优化效果无法归因）。
+     官方价分时段（api-docs.deepseek.com/zh-cn/quick_start/pricing，元/百万 tokens）：
+     高峰（北京时间工作日 9:00-12:00、14:00-18:00，不含法定节假日）入未命中 2 / 入命中 0.04 / 出 8；
+     空闲时段一律半价（1 / 0.02 / 4）。口径与 deepseek-chat 同一条：**取高峰价**（估高不估低 ——
+     写空闲价会低估；程序不感知请求时刻，不能按时段选价）。缓存命中价必须单列（同 deepseek-chat 的
+     理由：长对话输入大头是命中，全按未命中计费用虚高）。注意别与阿里云百炼部署的同系列混：
+     百炼 deepseek-v4.1-flash 是 2/8 且无缓存折扣，走 api.deepseek.com 才是这份价。 */
+  'deepseek-flash': { input: 2, cacheInput: 0.04, output: 8, currency: 'CNY', note: 'DeepSeek V4.1-Flash，高峰 2/0.04/8（入未命中/入命中/出）；空闲时段半价 1/0.02/4' },
   'qwen3.8-max-prime': { input: 24, output: 72, currency: 'CNY', note: '' },
   'qwen3.7-max': { input: 12, output: 36, currency: 'CNY', note: '' },
   'qwen-turbo': { input: 0.3, output: 0.6, currency: 'CNY', note: '' },
