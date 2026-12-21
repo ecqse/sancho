@@ -275,6 +275,8 @@ function ensureLoaded(sess) {
       sess.messages = r.session.messages; // 就地填：引用不换
       sess.loaded = true;
       markOrphanAssistants(sess); // 补标跟着正文走：加载到哪条、标到哪条（全库遍历已不存在）
+      noteBodyResident(sess); // 常驻正文记账 + LRU 触碰（见 sessBodyChars）
+      evictBodies(sess.id); // 取回来的同时按预算卸最久没看的（只卸别的会话，本条 pinned）
       return true;
     } catch (e) {
       showComposerWarn('⚠ 读这条会话的历史失败：' + ((e && e.message) || e));
@@ -1480,6 +1482,93 @@ function rememberViewFrom(sid, from) {
   sessViewFrom.set(sid, from);
   while (sessViewFrom.size > 64) sessViewFrom.delete(sessViewFrom.keys().next().value);
 }
+/* ---------- 正文常驻预算 + LRU 卸载（2026-12「用久了卡」另一半，与上面的视口分页成对）----------
+   启动时所有会话都是摘要行（messages: []、loaded:false），正文按需取（ensureLoaded）。但取回来的
+   正文**没有放回去的路**：用户见过一条，那条就永久留在渲染进程里。视口分页把 DOM 封到 30 轮，
+   内存这一半却仍是「访问过的会话全集」—— 真库 239 条会话 / trim 后 113MB 正文，用一会儿就是
+   几百 MB 的堆，V8 大 GC 一停就是几十毫秒的顿（本批读数：工具输出 73MB + 思考 8.5MB，正文只有
+   5MB —— 堆里的大头正是那些早就不看的旧会话）。
+   做法：按字符预算卸掉**最久没看**的正文，退回启动时的摘要行形态（messages: []、loaded:false、
+   msgCount 留真数）。盘上就是真源、正文一个字节不动；切回去由 ensureLoaded 原路取回。
+   纪律（少一条就是丢数据或白卸）：
+   · 只卸 loaded===true 的行 —— 老库行 loaded===undefined（没有 sessionLoad 通道）一律不碰，
+     卸完没人能把它读回来；
+   · pinned 一律不卸：当前会话 / 草稿 / 待落盘队列（savePendingMany）/ 正在流的会话（state.streams）。
+     待落盘这条是数据安全的根：内存里改过、还没写盘的会话不许从手上拿走（本函数从不 scheduleSave，
+     所以没进队列 = 没有未落盘的改动）；
+   · 就地改不换对象（同 ensureLoaded 的引用纪律：savePendingMany、侧栏、流状态都指着这个对象）；
+   · 节点缓存同步摘掉 —— DOM 那棵树也是正文的一份渲染拷贝，留着等于只卸了一半；
+   · 账只记视图态（sessBodyChars），不进 store、不外发（同 sessViewFrom）。
+   预算 32M 字符（与 store-doctor report 同一把尺：中文 1 字 ≈ 3 字节）：真库最大单条会话 10M
+   字符，预算必须明显大于它，否则来回切两条大会话就变成反复读盘。 */
+const BODY_BUDGET_CHARS = 32 * 1024 * 1024;
+const sessBodyChars = new Map(); // sid → 常驻正文字符数（键序 = LRU 序：先删再插 = 触碰）
+
+/* 正文估算：与 store-doctor report 的四个字段同一把尺（content / reasoning / tool_results / tool_calls）。
+   串长取 .length 是 O(1)，整会话扫一遍只是几百次取值 —— 加载与切会话时付得起。 */
+function bodyCharsOf(sess) {
+  let n = 0;
+  const msgs = (sess && sess.messages) || [];
+  for (const m of msgs) {
+    if (!m) continue;
+    n += String(m.content == null ? '' : m.content).length;
+    n += String(m.reasoning == null ? '' : m.reasoning).length;
+    if (Array.isArray(m.tool_results)) for (const r of m.tool_results) n += String((r && r.content) == null ? '' : r.content).length;
+    if (Array.isArray(m.tool_calls)) for (const c of m.tool_calls) n += String((c && c.function && c.function.arguments) == null ? '' : c.function.arguments).length;
+  }
+  return n;
+}
+
+/* 记账 + 触碰（加载到位 / 切到该会话时调）。只记 loaded===true 的行：账是卸载的输入，
+   记进来却不能卸的行只会白占预算（见上面第一条纪律）。 */
+function noteBodyResident(sess) {
+  if (!sess || !sess.id || sess.loaded !== true) return;
+  const n = sessBodyChars.has(sess.id) ? sessBodyChars.get(sess.id) : bodyCharsOf(sess);
+  sessBodyChars.delete(sess.id);
+  sessBodyChars.set(sess.id, n); // 先删再插 = LRU 触碰
+}
+
+/* 卸载一条：退回摘要行形态。不算"删数据"—— 正文真源在盘上，这里只是不留内存副本。 */
+function unloadSessionBody(sess) {
+  if (!sess || sess.loaded !== true) return false;
+  sess.msgCount = (sess.messages || []).length; // 占位文案要说真数（不许退成「条数未知」）
+  sess.messages = [];
+  sess.loaded = false;
+  sessNodeCaches.delete(sess.id); // DOM 树同样带正文，留着等于只卸一半
+  sessBodyChars.delete(sess.id);
+  return true;
+}
+
+/* 按预算卸载（keepId = 刚加载的那条：本轮的因，不许被本轮卸掉）。返回卸载掉的字符数。 */
+function evictBodies(keepId) {
+  const pinned = new Set();
+  const act = activeSession();
+  if (act) pinned.add(act.id);
+  if (state.draft && state.draft.id) pinned.add(state.draft.id);
+  if (keepId) pinned.add(keepId);
+  for (const id of savePendingMany.keys()) pinned.add(id); // 未落盘的改动不许从手上拿走
+  if (state.streams && typeof state.streams.keys === 'function') for (const id of state.streams.keys()) pinned.add(id);
+  let total = 0;
+  for (const n of sessBodyChars.values()) total += n;
+  if (total <= BODY_BUDGET_CHARS) return 0;
+  let freed = 0, dropped = 0;
+  for (const [id, n] of Array.from(sessBodyChars)) { // 键序 = LRU 序：排在前面的最久没用
+    if (total <= BODY_BUDGET_CHARS) break;
+    if (pinned.has(id)) continue;
+    const s = (state.sessions || []).find((x) => x && x.id === id);
+    if (!s || s.loaded !== true) { // 行没了/已不在可卸态：账清掉，别永远占着预算
+      sessBodyChars.delete(id);
+      total -= n;
+      continue;
+    }
+    if (unloadSessionBody(s)) { total -= n; freed += n; dropped++; }
+  }
+  if (dropped) {
+    try { if (window.api && window.api.note) window.api.note('BODY_UNLOAD', 'sessions=' + dropped + ' freed=' + Math.round(freed / 1024) + 'KB resident=' + Math.round(total / 1024) + 'KB of ' + Math.round(BODY_BUDGET_CHARS / 1024) + 'KB'); } catch { /* 留痕失败绝不影响卸载 */ }
+  }
+  return freed;
+}
+
 /* 「加载更早」：向前扩一页 + 锚定保位。锚 = 当前视口跨顶线那条消息（captureAnchor，
    与切会话快照同一把尺）—— prepend 后按节点钉回原阅读位，免疫 cv 假总高；
    拿不到锚（贴底/桩）退化为 scrollHeight 差值补偿。 */
@@ -3025,6 +3114,8 @@ function switchSession(id) {
     ensureLoaded(target).then((ok) => {
       if (ok && !state.draft && state.activeId === id) { renderMessages(); syncMsgSearch(); }
     });
+  } else if (target) {
+    noteBodyResident(target); // 切到已加载的会话 = LRU 触碰（卸载顺序按「最近看过」排）
   }
   renderMessages();
   scheduleBlankCheck(); // 白屏九修快路：落点收敛后主动验一次绘制，没画立刻自愈（见 blankSweep 头注）

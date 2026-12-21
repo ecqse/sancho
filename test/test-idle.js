@@ -811,9 +811,12 @@ function startOnce(params) {
       let loadCalls = 0;
       const warns = [];
       let loadImpl = async () => ({ ok: true, session: { messages: [{ id: 'x', role: 'user', content: '正文' }] } });
-      const envE = new Function('window', 'showComposerWarn', 'markOrphanAssistants',
+      /* 抠出来的函数要靠注入才能跑（陷阱 93：顶层函数在沙箱里不会自己出现）。ensureLoaded 现在
+         多两处调用：noteBodyResident（常驻记账）/ evictBodies（按预算卸别的会话）—— 这里喂空桩：
+         它们的语义由 test-body-lru.js 专测（那边加载整份 app.js，能真跑），这条只钉 ensureLoaded 本体。 */
+      const envE = new Function('window', 'showComposerWarn', 'markOrphanAssistants', 'noteBodyResident', 'evictBodies',
         mEns[0] + '\nreturn { ensureLoaded, inflight: sessionLoadInflight };');
-      const hE = envE({ api: { sessionLoad: (id) => { loadCalls++; return loadImpl(id); } } }, (t) => warns.push(t), () => {});
+      const hE = envE({ api: { sessionLoad: (id) => { loadCalls++; return loadImpl(id); } } }, (t) => warns.push(t), () => {}, () => {}, () => {});
       const s = { id: 'S', loaded: false, messages: [], msgCount: 1 };
       const ref = s;
       const p1 = hE.ensureLoaded(s);
