@@ -4875,7 +4875,14 @@ function blankSnap(tag) {
       const h = document.elementFromPoint(x, Math.round(r.top + r.height * f));
       if (!h) { hits.push('none'); continue; }
       if (h.closest && h.closest('.msg-bubble')) hits.push('bub');
-      else if (h.closest && h.closest('.msg-wrap')) hits.push('wrap');
+      else if (h.closest && h.closest('.msg-wrap')) {
+        const wEl = h.closest('.msg-wrap');
+        /* wrap 自己 vs 它的后代（.msg-tools / .tool-card / .msg-meta …）必须分得开：
+           前者可能是 cv 跳过绘制（真白），后者命中得上就说明那块画出来了。2026-12 分诊实测：
+           49 份 wrap 命中里 20 份带 w=x/0（视口 wrap 的 cv 已 visible）却仍判白 —— 就是后代命中
+           被旧记账一律写成 'wrap' 遮住了。 */
+        hits.push(h === wEl ? 'wrap' : 'w:' + String(h.className || h.tagName).split(' ')[0].slice(0, 12));
+      }
       else if (h.closest && h.closest('#messages')) hits.push('box');
       else hits.push('cov:' + (h.id || String(h.className || '').split(' ')[0] || h.tagName));
     }
@@ -4953,10 +4960,34 @@ function viewportPainted() {
   if (typeof document.elementFromPoint !== 'function') return true;
   const x = r.left + r.width / 2;
   // 三个采样点避开顶部标题带与底部输入区浮层（它们不在 #messages 流内，命中它们不算正文）
+  let judged = 0; // 真落在 #messages 里、可以据此判「画没画」的采样点数
   for (const f of [0.3, 0.5, 0.7]) {
     const h = document.elementFromPoint(x, r.top + r.height * f);
-    if (h && h.closest && h.closest('.msg-bubble')) return true;
+    if (!h) continue; // 这点上没元素（在窗口外/被裁掉）：判不了，看下一个采样点
+    if (h.closest && h.closest('.msg-bubble')) return true;
+    /* 命中 .msg-wrap 的**后代**（.msg-tools 悬浮工具条 / .tool-card 工具卡片 / .msg-meta）＝ 这块真画出来了：
+       cv:auto 跳过绘制时整棵子树不可命中（只能拿到 wrap 自己，见 styles.css ④ 的 cv-verify 实锤），
+       所以「后代能命中」本身就是「没被跳过」。2026-12 真机 49 份 hits=wrap,wrap,wrap 的 BLANK_SNAP
+       里有 20 份 w=x/0（视口 wrap 的 cv 已是 visible，根本不可能被跳过）—— 全是这一类：屏上有内容，
+       看门狗却判空白，白跑量高 + 重落 + 整条重渲染。 */
+    const wEl = h.closest ? h.closest('.msg-wrap') : null;
+    if (wEl) {
+      if (h !== wEl) return true;
+      /* 命中 wrap 自己：cv 为 visible（末轮豁免 / cv-measure / 展开的思考块）⇒ 内容可见，只是
+         采样点落在空区（用户气泡右对齐 + max-width:70%，左半屏就是 wrap 的空地）＝ 不算白。
+         只有 cv:auto（可能被跳过绘制）才继续当「可疑」走后面的判定。 */
+      let cv = '';
+      try { cv = getComputedStyle(wEl).contentVisibility; } catch { cv = ''; }
+      if (cv === 'visible') return true;
+    }
+    if (box.contains && box.contains(h)) judged++;
   }
+  /* 三点全被盖住（judged=0）→ 判不了就当「画好了」，绝不进自愈阶梯：
+     2026-12 真机 94 份 BLANK_SNAP 里 13 份是这一形状（hits = cov:set-row / cov:quit-dialog /
+     cov:tool-confirm-bar 三连），旧判据把「被设置页盖住」当成「视口没绘制」⇒ 量高 + 重落 +
+     1px 往返 + 强制可见 + 整条重渲染全走一遍（屏上本来就没东西可白），是纯白色假警报。
+     同上面 vm 沙箱那条口径：**判不了就不判**，只放行「有采样点真落在 #messages 里且不是气泡」。 */
+  if (judged === 0) return true;
   return false;
 }
 function healBlankViewport(why) {

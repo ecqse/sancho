@@ -395,5 +395,42 @@ check('无现抓锚退旧快照', run('state.__restored')[0] === 's1-a74', run('
 run('const b = document.querySelector("#messages"); state.__wrapsBak.forEach((c) => b.appendChild(c));');
 run('restoreAnchor = ScrollMap.restoreAnchor;'); // 还原真实现，别污染后续组
 
+/* ---------------- [9] 「被盖住」不是白屏（2026-12 真机 logs/streams.log 里的假警报） ----------------
+   现场：94 份 BLANK_SNAP 里 13 份 hits 是 cov:set-row / cov:set-protocol / cov:quit-dialog /
+   cov:tool-confirm-bar 三连 —— 三个采样点**全落在 #messages 之外**（设置页/退出确认/工具确认条
+   压在消息区上）。旧 viewportPainted 只认「命中 .msg-bubble」，这一形状恒 false ⇒ blankSweep
+   把「看不见」判成「没画」，白跑量高 + 重落 + 1px 往返 + 强制可见 + 整条重渲染（屏上本来就没
+   东西可白）。修后口径：只放行「有采样点真落在 #messages 里且不是气泡」的判定；判不了一律
+   按「画好了」处理（同 vm 沙箱无 elementFromPoint 那条既有口径）。 */
+console.log('\n[组 9] 「被盖住」不是白屏（命中测试全落在 #messages 之外）');
+check('桩里没有 elementFromPoint：判不了 ⇒ 判「画好了」（既有口径不破）', call('viewportPainted') === true);
+run('state.__ov = document.createElement("div"); state.__ov.className = "set-row"; state.__ov.id = "set-view";');
+run('document.elementFromPoint = () => state.__ov;');
+check('三点全被覆盖层盖住（设置页）→ 不算白屏（旧判据这里返回 false，白跑一整轮阶梯）', call('viewportPainted') === true);
+run('document.elementFromPoint = () => null;');
+check('三点都没元素（落在窗口外/被裁掉）→ 判不了，也不算白屏', call('viewportPainted') === true);
+run('document.elementFromPoint = () => document.querySelector("#messages");');
+check('命中 #messages 自己（box，正文没建出来）→ 仍算白屏', call('viewportPainted') === false);
+run('document.elementFromPoint = () => document.querySelector(".msg-wrap");');
+check('命中 .msg-wrap（cv 冷区跳过绘制）→ 仍算白屏', call('viewportPainted') === false);
+run('document.elementFromPoint = () => document.querySelector(".msg-bubble");');
+check('命中 .msg-bubble → 画好了', call('viewportPainted') === true);
+// 混合：一点落在 wrap、两点被覆盖层盖住 → 有可判定的点 ⇒ 仍算白屏（不因部分遮挡放过真白）
+run('state.__seq = 0; state.__hits = [document.querySelector(".msg-wrap"), state.__ov, state.__ov];');
+run('document.elementFromPoint = () => state.__hits[Math.min(state.__seq++, state.__hits.length - 1)];');
+check('混合（一点 wrap + 两点被覆盖层盖住）→ 仍算白屏', call('viewportPainted') === false);
+// cv:visible 的 wrap 被命中自己：内容可见（采样点落在空区，如用户气泡右对齐后左侧那片空地）⇒ 不算白
+run('globalThis.getComputedStyle = () => ({ contentVisibility: "visible" });');
+run('document.elementFromPoint = () => document.querySelector(".msg-wrap");');
+check('命中 wrap 自己但 cv:visible（末轮豁免/落空区）→ 不算白屏', call('viewportPainted') === true);
+run('globalThis.getComputedStyle = () => ({ contentVisibility: "auto" });');
+check('命中 wrap 自己且 cv:auto（可能被跳过绘制）→ 仍算白屏', call('viewportPainted') === false);
+// wrap 的后代（.msg-tools 悬浮工具条 / .tool-card 工具卡片）命中 ⇒ 没被 cv 跳过（跳过时子树不可命中）
+run('state.__tc = document.createElement("div"); state.__tc.className = "msg-tools"; document.querySelector(".msg-wrap").appendChild(state.__tc);');
+run('document.elementFromPoint = () => state.__tc;');
+check('命中 .msg-tools（wrap 的后代，不是气泡）→ 画出来了，不算白屏', call('viewportPainted') === true);
+run('if (state.__tc && state.__tc.parentNode) state.__tc.parentNode.removeChild(state.__tc); delete state.__tc; delete globalThis.getComputedStyle;');
+run('delete document.elementFromPoint; delete state.__ov; delete state.__hits; delete state.__seq;');
+
 console.log('\nVIEW-WINDOW pass=' + pass + ' fail=' + fail);
 process.exitCode = fail ? 1 : 0;

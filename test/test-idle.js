@@ -924,6 +924,23 @@ function startOnce(params) {
       /function blankSnap\(tag\)/.test(appSrcL) && /window\.api\.note\('BLANK_SNAP'/.test(appSrcL)
       && /function blankNoteEnd\(\)/.test(appSrcL) && /window\.api\.note\('BLANK_END'/.test(appSrcL)
       && /if \(!blankSince\) \{ blankSince = now; blankOpenAt = now; blankOpenFix = ''; blankSnap\('dog'\); return; \}/.test(appSrcL));
+    /* --- 「被盖住」不是白屏（2026-12 真机 logs/streams.log 94 份 BLANK_SNAP 里的 13 份）---
+       形状：hits 全是 cov:set-row / cov:set-protocol / cov:quit-dialog / cov:tool-confirm-bar
+       （三个采样点全落在 #messages 之外）⇒ 看门狗把「设置页/退出确认/工具确认条压在消息区上」
+       当成「视口没绘制」，白跑一整轮阶梯（量高 + 重落 + 强制可见 + 整条重渲染，几秒的重新排版），
+       而屏上本来就没东西可白。判据：只放行「有采样点真落在 #messages 里且不是气泡」的判定。 */
+    check('盖住不算白屏：三点全落在 #messages 之外（设置页/退出确认/工具确认条）判「画好了」',
+      /let judged = 0;/.test(appSrcL) && /if \(box\.contains && box\.contains\(h\)\) judged\+\+;/.test(appSrcL)
+      && /if \(judged === 0\) return true;/.test(appSrcL)
+      && /if \(h && h\.closest && h\.closest\('\.msg-bubble'\)\) return true;/.test(appSrcL) === false
+      && /if \(h\.closest && h\.closest\('\.msg-bubble'\)\) return true;/.test(appSrcL));
+    check('wrap 的后代命中 = 画出来了（.msg-tools/.tool-card ≠ 白屏；cv 跳过时子树根本不可命中）',
+      /const wEl = h\.closest \? h\.closest\('\.msg-wrap'\) : null;/.test(appSrcL)
+      && /if \(h !== wEl\) return true;/.test(appSrcL));
+    check('命中 wrap 自己：cv 为 visible（末轮豁免/采样点落空区）不算白，cv:auto 才继续可疑',
+      /getComputedStyle\(wEl\)\.contentVisibility/.test(appSrcL) && /if \(cv === 'visible'\) return true;/.test(appSrcL));
+    check('BLANK_SNAP 命中细分：wrap 自己记 wrap、后代记 w:<类名>（分诊要能分开）',
+      /hits\.push\(h === wEl \? 'wrap' : 'w:'/.test(appSrcL));
     /* --- 白屏十三修：用户「一点 ☰（#rail-toggle）就白一下，然后又好了」 ---
        #rail / #session-panel 都是 position:absolute、#main 是 inset:0 ⇒ 点这个钮**不改任何宽度**。
        旧代码按「栏宽变 → 折行变」在 click 里调 invalidateCvHeights() ⇒ 真高账清空、inline 占位全摘、
