@@ -177,7 +177,9 @@ const DEFAULT_PRICING = {
      口径：取**原价首档**（阶梯计价按 ≤256K/≤1M 首档；限时折扣/Batch 半价/缓存折扣不掺——
      折扣会过期，写死折扣价过期后就是错账；估高不估低，note 里说清）。
      qwen4-plus / qwen4-flash 官方页查无此 ID（疑似接口别名），不编价，留给用户自配。 */
-  'qwen4-max': { input: 10, output: 30, currency: 'CNY', note: '千问4旗舰，官方 10/30（≤1M 档）' },
+  /* 缓存命中价 0.5 来自模型广场卡片页（2026-12-21 用户截图：输入(缓存命中) 0.5、显式缓存命中同价；
+     列表页同步解析器不采缓存列，这格只能手填/订正）。长对话输入大头是命中，不列就虚高近十倍。 */
+  'qwen4-max': { input: 10, cacheInput: 0.5, output: 30, currency: 'CNY', note: '千问4旗舰，官方 10/0.5/30（入未命中/入命中/出；≤1M 档）' },
   'qwen3.7-plus': { input: 2, output: 8, currency: 'CNY', note: '官方原价 2/8（≤256K 档，思考/非思考同价；现有限时8折未计）' },
   'qwen3.6-plus': { input: 2, output: 12, currency: 'CNY', note: '官方 2/12（≤256K 档，超档 8/48）' },
   'qwen3.8-27b': { input: 3, output: 12, currency: 'CNY', note: '开源 27B，官方 3/12（≤1M 档）' },
@@ -196,6 +198,9 @@ const DEFAULT_PRICING = {
 const LEGACY_BUILTIN_PRICING = {
   'deepseek-chat': { input: 1, output: 2, currency: 'CNY', note: 'DeepSeek V3，代码与中文写作高性价比' },
   'deepseek-reasoner': { input: 2, output: 8, currency: 'CNY', note: 'DeepSeek R1，深度推理' },
+  /* qwen4-max 旧内置缺缓存命中价（官方 0.5，模型广场卡片页 2026-12-21）：与旧内置逐字段全等的
+     快照一次性订正成 10/0.5/30；用户改过任何字段（含 note）都不动。订正后不再全等 → 幂等。 */
+  'qwen4-max': { input: 10, output: 30, currency: 'CNY', note: '千问4旗舰，官方 10/30（≤1M 档）' },
 };
 function samePriceEntry(a, b) {
   return !!a && typeof a === 'object' && a.input === b.input && a.output === b.output

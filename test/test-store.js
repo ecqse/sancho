@@ -521,6 +521,21 @@ injectCase('rename', 'injrename');
       !Object.prototype.hasOwnProperty.call(p, 'qwen4-plus') && !Object.prototype.hasOwnProperty.call(p, 'qwen4-flash'), Object.keys(p).filter((k) => k.startsWith('qwen4')));
   }
 
+  /* qwen4-max 缓存命中价订正（2026-12-21 模型广场卡片页 0.5）：旧内置快照（10/30 无 cacheInput）
+     加载时一次性补成 10/0.5/30；用户改过的价（上面 99/99 那块）不许被冲。 */
+  {
+    const d3 = fs.mkdtempSync(path.join(os.tmpdir(), 'minichat-q4cache-'));
+    tmpDirs.push(d3);
+    const f3 = path.join(d3, 'store.json');
+    fs.writeFileSync(f3, JSON.stringify({ version: 3, settings: { pricing: {
+      'qwen4-max': { input: 10, output: 30, currency: 'CNY', note: '千问4旗舰，官方 10/30（≤1M 档）' },
+    } }, sessions: [] }), 'utf8');
+    store.init(d3);
+    const q = store.get().settings.pricing['qwen4-max'];
+    check('[15] 旧内置 qwen4-max 快照订正：cacheInput 补 0.5（官方卡片页），input/output 不动',
+      q && q.cacheInput === 0.5 && q.input === 10 && q.output === 30, q);
+  }
+
   /* 用量聚合缓存（2026-12 计量面板重做「卡」那半截）：第二次开看板不重聚合；
      会话写入口（setSessions/upsertSession/removeSession）作废缓存；pricing 现取不缓存。 */
   {
