@@ -251,7 +251,8 @@
       const n3 = doc.createElement('span'); n3.className = 'data-size'; n3.textContent = size;
       const n5 = doc.createElement('span'); n5.className = 'data-open-hint'; n5.textContent = '↗ 打开';
       row.append(n1, n2, n3, n5);
-      if (note) { const n4 = doc.createElement('span'); n4.className = 'data-note'; n4.textContent = note; row.appendChild(n4); }
+      // 同一个理由给总览行也挂上：备份文件名那一格（names.join('、')）也可能长到被切
+      if (note) { const n4 = doc.createElement('span'); n4.className = 'data-note'; n4.textContent = note; n4.title = note; row.appendChild(n4); }
       row.addEventListener('click', () => openDataDir(key));
       el.appendChild(row);
     }
@@ -284,6 +285,12 @@
       const n3 = doc.createElement('span');
       n3.className = 'data-note';
       n3.textContent = '什么时候写：' + p.when + '　·　怎么清：' + p.how;
+      /* CSS 把 .data-note 收成一行（-webkit-line-clamp: 1），这条文案却常常两行都放不下
+         （「明文备份快照」那条的 how 就是被切在「…之外一…」）。原先只有样式注释里写着「悬停有
+         title 气泡兜底」，实际谁也没挂：整行 <button> 的 title 被「打开目录」占着，被切掉的尾巴
+         在任何地方都读不到。所以把全文挂到 note 自己身上 —— tooltip.js 取 closest('[title]')，
+         最近的就是它，悬停读出整句；整行还是「打开目录」。 */
+      n3.title = n3.textContent;
       const hint = doc.createElement('span');
       hint.className = 'data-open-hint';
       hint.textContent = '↗ 打开';
@@ -570,13 +577,53 @@
 
   /* ---------------- 用量看板 ---------------- */
 
+  let usageOpenSeq = 0;      // 并发闸门：连点两下时只让最后那次的结果落屏（旧结果晚到不覆盖新结果）
+  let usageRendered = false; // 画过一次没有：画过就亮旧数（不闪屏），没画过才摆「正在统计…」
+
+  /* 占位（只在还没画过数据时用）：数字格与柱区各说一句人话 —— 窗已经弹出来了，别让用户对着空白猜。 */
+  function setUsagePlaceholder(txt, label) {
+    const setText = (sel, v) => { const el = $(sel); if (el) el.textContent = v; };
+    setText('#usage-total-input', txt);
+    setText('#usage-total-output', txt);
+    setText('#usage-total-cost', txt);
+    setText('#usage-total-cost-label', label);
+    const chart = $('#usage-chart');
+    if (chart) chart.innerHTML = '<div class="usage-empty">' + label + '</div>';
+    const top = $('#usage-top');
+    if (top) top.innerHTML = '';
+    const models = $('#usage-models');
+    if (models) models.innerHTML = '';
+  }
+  /* 窗内错误条：窗已经开了（见 openUsageDialog 第一段），错误就必须说在窗里 ——
+     setDataStatus 那行在设置页的「本地数据」区，被 modal 盖着，用户根本看不到。 */
+  function setUsageError(msg) {
+    const el = $('#usage-error');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+
   async function openUsageDialog() {
+    /* 2026-12「用量面板点开要等」第一刀（渲染层）：showModal 原来压在函数最后一行 ——
+       await getUsageStats 的每一毫秒，用户看到的都是「点了没反应」。现在先开窗（画过就亮旧数，
+       没画过摆「正在统计…」），数据回来只填字段。
+       顺手修掉一个真 bug：慢的时候用户会连点两次，第二次 showModal 打在**已打开**的 dialog 上
+       会抛 InvalidStateError —— 所以这里必须判 open（面板先开之后这事更容易发生）。 */
+    const dlg = $('#usage-dialog');
+    if (dlg && !dlg.open) dlg.showModal();
+    const seq = ++usageOpenSeq;
+    if (!usageRendered) setUsagePlaceholder('…', '正在统计…');
+    setUsageError('');
     const stats = await api.getUsageStats();
+    if (seq !== usageOpenSeq) return; // 期间又点了一次：这次结果已过期，让最新那次说话
     /* 阶段④：主进程可能回 {ok:false,error}（占位行读不回时 getUsageStats 抛，ipc 收住）。
        不验形状的话下一行 stats.totalInput 是 undefined → formatTokens 里 TypeError，
        用户看到的是「点了用量看板没反应」。失败要说话（与 setDataStatus 同一条纪律）。 */
     if (!stats || stats.ok === false || typeof stats.totalInput !== 'number') {
-      setDataStatus('用量统计读不出来：' + String((stats && stats.error) || '主进程没有返回有效数据') + '（会话内容仍在盘上，没有丢）', true);
+      const msg = '用量统计读不出来：' + String((stats && stats.error) || '主进程没有返回有效数据') + '（会话内容仍在盘上，没有丢）';
+      setDataStatus(msg, true);             // 设置页那份状态行照旧（有历史可查）
+      setUsageError(msg);                   // 窗里也说一份 —— 用户眼前的是窗
+      if (!usageRendered) setUsagePlaceholder('—', '统计失败'); // 别让「正在统计…」永远停在那
       return;
     }
 
@@ -648,7 +695,7 @@
     const st = $('#pricing-status');
     if (st) st.textContent = '';
     renderUsageBalance(stats.usageBalance);
-    $('#usage-dialog').showModal();
+    usageRendered = true; // 从这一刻起：再开面板先亮旧数，不擦成「正在统计…」（showModal 在函数开头已做）
     /* 自动查余额（2026-12 计量第二刀，用户「一样的废」：余额卡要手点刷新才有数=废）。
        开看板即后台查一轮，但**快照新鲜（5 分钟内）就不查** —— 反复开关看板不该反复出网。
        不 await：看板先开（快照秒显），查完只重画余额卡。失败要说话（refreshUsageBalance 内建）。 */

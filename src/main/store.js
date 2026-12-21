@@ -1467,21 +1467,21 @@ function pruneBalanceSnapshots(opts) {
 // v2 改**按会话增量**：缓存每会话的 token 分桶（raw，不含钱）+ 行指纹；开看板只重读
 // 「指纹变了的」那几条会话（通常=刚聊的那条），其余直接用缓存桶合并。
 // · 钱不缓存：每次按现价目表现算（改价立即生效，历史账重算）；
-// · 指纹 = 占位行 id:len（readRowMeta 轻量查询，不拉正文）；真行（已加载）用对象身份 ——
+// · 指纹 = 占位行 id:len（readRowStamps：只 id + octet_length(payload)，不拉正文也不读尾部列）；真行（已加载）用对象身份 ——
 //   写入口一律整对象替换（upsertSession 的 state.sessions[i]=session），身份变了就是内容变了；
 //   外部直接改 db 由 len 兜住（与 v1 同一条防线：读不回/删行要能说话，不掩盖损坏）；
 // · setSessions/init 仍整体作废（整库替换/换库，旧桶不可信）；upsert/remove 不作废 ——
 //   靠指纹自然失效，这正是治「卡」的关键（每发一条消息不再连坐全库）。
 let usageSessionCache = null; // Map<sessionId, { sig, raw }>；raw = aggregateSessionRaw 的产物
 function invalidateUsageCache() { usageSessionCache = null; }
-/* 行指纹表：懒路用 readRowMeta（id → len），真行没有占位行不需要 len。
+/* 行指纹表：懒路用 readRowStamps（id → 行长，octet_length 极轻查询），真行没有占位行不需要 len。
    读不回返回 null → 本次不作任何命中（宁可重算，重算时借读会抛错说话）。 */
 function usageRowLens() {
   if (!lazyRows) return new Map();
-  const meta = storeDb.readRowMeta();
-  if (!Array.isArray(meta)) return null;
+  const rows = storeDb.readRowStamps(); // 只 id+行长（octet_length，O(1)）——见 store-db 注释，别换回 readRowMeta
+  if (!Array.isArray(rows)) return null;
   const m = new Map();
-  for (const r of meta) m.set(String(r.id), r.len);
+  for (const r of rows) m.set(String(r.id), r.len);
   return m;
 }
 function usageSigOf(session, lens) {

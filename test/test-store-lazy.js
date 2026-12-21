@@ -178,6 +178,34 @@ try {
   let threw9 = false;
   try { store.getUsageStats(); } catch (e) { threw9 = /读回失败/.test(String(e && e.message)); }
   check('[9] 占位行读不回 → getUsageStats 抛错说话（不报假账）', threw9);
+  /* ---- [9b] 开用量面板（温缓存）不读元数据列、不读正文（2026-12「点开要等」第二刀）----
+     指纹表原来走 readRowMeta（title/updatedAt 在列序里排在 payload **后面** → 要走 overflow 页链，
+     实测 275ms/次）+ length(payload)（UTF-8 逐字节数，330ms）：点一次看板就白付一次。
+     现在走 readRowStamps（只 id + octet_length，0.3ms）。钉三件：
+     ① 指纹值确实是**字节**长（换成 length() 就少算中文，这里会红）；
+     ② 温缓存不再碰 readRowMeta；③ 温缓存不读正文。 */
+  const d9s = mkDbLib('stamps', [sess('a'), sess('b')]);
+  const stamps9 = storeDb.readRowStamps();
+  check('[9b] readRowStamps 回 id + 行长', Array.isArray(stamps9) && stamps9.length === 2 && stamps9.every((r) => typeof r.len === 'number' && r.len > 0), stamps9);
+  const rawA9 = storeDb.readRowRaw('a');
+  const lenA9 = (stamps9.find((r) => String(r.id) === 'a') || {}).len;
+  check('[9b] 行长是字节长（octet_length ≠ length：中文按字节算）',
+    lenA9 === Buffer.byteLength(rawA9) && Buffer.byteLength(rawA9) > String(rawA9).length,
+    { len: lenA9, bytes: Buffer.byteLength(rawA9), chars: String(rawA9).length });
+  check('[9b] 冷缓存第一次照样算对（指纹换口径不影响账目）', store.getUsageStats().totalInput === 200);
+  const realMeta9 = storeDb.readRowMeta, realRow9 = storeDb.readRow;
+  let metaCalls9 = 0, rowCalls9 = 0;
+  storeDb.readRowMeta = () => { metaCalls9++; return realMeta9(); };
+  storeDb.readRow = (id) => { rowCalls9++; return realRow9(id); };
+  try {
+    const warm9 = store.getUsageStats();
+    check('[9b] 温缓存不读元数据列（readRowMeta 那条 = 卡的那 0.35s）', metaCalls9 === 0, metaCalls9);
+    check('[9b] 温缓存不读正文（readRow）', rowCalls9 === 0, rowCalls9);
+    check('[9b] 温缓存账目不变', warm9.totalInput === 200 && warm9.totalOutput === 400, { i: warm9.totalInput, o: warm9.totalOutput });
+  } finally {
+    storeDb.readRowMeta = realMeta9;
+    storeDb.readRow = realRow9;
+  }
   const d9b = mkDbLib('full2', [sess('a'), sess('b')]);
   const f9 = store.sessionsFull();
   check('[9] sessionsFull ok', f9.ok === true, f9);

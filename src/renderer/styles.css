@@ -2271,6 +2271,14 @@ body.is-ephemeral #composer.drop-on #composer-line {
   overflow: hidden; /* 滚动只交给 .usage-content，dialog 自己不滚（双层滚动=滑块出格） */
 }
 #usage-dialog::backdrop { background: rgba(20, 24, 30, 0.25); }
+/* 窗内错误条（2026-12「先开窗」配套）：showModal 提到函数开头之后，统计失败时窗已经开了 ——
+   这时候再写设置页的 #data-status 等于没说，错误必须落在用户眼前这个窗里。平时 hidden。 */
+.usage-error {
+  margin: -8px 0 14px; padding: 8px 10px;
+  border: 1px solid var(--danger); border-radius: var(--radius-2);
+  background: var(--danger-bg); color: var(--danger);
+  font-size: 12.5px; line-height: 1.55;
+}
 /* max-height 扣掉上下边框 2px：旧版 content 84vh + dialog 84vh + 边框 → 内容比窗高 2px，
    滚动条/末行被裁在窗外（用户原话「用量统计界面的滑块设计出格了」）。 */
 .usage-content { padding: 22px 26px; max-height: calc(84vh - 2px); overflow-y: auto; }
@@ -2699,8 +2707,18 @@ textarea.code { font-family: var(--font-mono); font-size: 12px; line-height: 1.6
 /* 「打开目录」出口（批次 13）：总览每一行都是可点按钮 —— 有数字也得有路看见实物。
    按钮的默认外观（灰底、边框、居中字、系统字体）必须清干净：这些行是**数据表的一行**，不是控件。
    末行那条 border-bottom:none 靠文件顺序压过这里（同权重），所以本块必须写在它前面。 */
-.data-row.openable { width: 100%; text-align: left; font: inherit; color: var(--ink); background: none; border: none; border-bottom: 1px solid var(--hairline); cursor: pointer; }
+/* ⚠ dialog button 这层皮会从「本规则没写的属性」漏下来：它 (0,0,2) 输给本规则的 (0,2,0)，
+   但**只有写了复位声明的属性**才算挡住。border / background / padding / white-space 都复位了，
+   border-radius 一直没写 → `dialog button` 的 999px 存活在行上：hover 的整行高亮
+   （background: var(--hover)）于是被画成一枚横跨整行、上下滚圆的药丸 ——
+   用户看到的「文字上浮着一个巨大的透明按钮」就是它（行越矮越像胶囊，越像按钮）。
+   行是数据表的一行，不是控件：圆角归零。 */
+.data-row.openable { width: 100%; text-align: left; font: inherit; color: var(--ink); background: none; border: none; border-bottom: 1px solid var(--hairline); border-radius: 0; cursor: pointer; }
 .data-row.openable:hover, .data-row.openable:focus-visible { background: var(--hover); }
+/* 同一层皮的第二处漏：dialog button:hover:not(:disabled) 的权重是 (0,3,2)，
+   比上面那条 (0,3,0) 高 —— 它会顺手把这条 1px 分隔线染成 --dim（hover 时行线忽深忽浅）。
+   带 :not(:disabled) 拉到 (0,4,0) 再靠后者压回 hairline —— 只有 hover 时的分隔线归它管。 */
+.data-row.openable:hover:not(:disabled), .data-row.openable:focus-visible:not(:disabled) { border-color: var(--hairline); }
 /* 「↗ 打开」只在悬停/聚焦时现形：平时不抢注意力，要找它的时候一定看得见 */
 .data-open-hint { flex: none; font-size: 12px; color: var(--dim); opacity: 0; transition: opacity 120ms ease-out; }
 .data-row.openable:hover .data-open-hint, .data-row.openable:focus-visible .data-open-hint { opacity: 1; }
@@ -2715,8 +2733,9 @@ textarea.code { font-family: var(--font-mono); font-size: 12px; line-height: 1.6
   display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
 }
 /* 「什么时候写 · 怎么清」hover 展开同批退役（同 .set-desc 的理由：数据行十几条，
-   悬停改行高 = 整列重排）。全文收在行里，悬停有 title 气泡（tooltip.js 全站接管）兜底，
-   要看全文点行打开目录 —— 这些行本来的点击语义就是「打开」。 */
+   悬停改行高 = 整列重排）。全文靠这几个 span 自己的 title 气泡读（渲染层在 renderDataSummary /
+   renderDataDescribe 里挂的；tooltip.js 取 closest，最近的就是这个 span）——
+   ⚠ 不能靠整行的 title：那是「在资源管理器里打开它所在的目录」，被切掉的尾巴会因此永远读不到。 */
 .data-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
 .data-actions .mini-btn.danger { color: var(--danger); border-color: var(--hairline); }
 .data-actions .mini-btn.danger:hover:not(:disabled) { color: #fff; background: #c0392b; border-color: #c0392b; }
@@ -2733,7 +2752,7 @@ textarea.code { font-family: var(--font-mono); font-size: 12px; line-height: 1.6
 .egress-row {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; width: 100%;
   padding: 3px 0; text-align: left; font: inherit; color: var(--ink);
-  background: none; border: none; cursor: pointer; white-space: normal;
+  background: none; border: none; border-radius: 0; cursor: pointer; white-space: normal;
 }
 .egress-row:hover, .egress-row:focus-visible { background: var(--hover); }
 .egress-time { flex: none; font-variant-numeric: tabular-nums; color: var(--dim); }

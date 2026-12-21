@@ -520,6 +520,33 @@ function readRowMeta() {
   try { return db.prepare('SELECT id, ord, length(payload) AS len, CASE WHEN length(payload) > 120 THEN 1 ELSE 0 END AS hasBody, title, createdAt, updatedAt, pinned, mode, readOnly, ephemeral, titleAuto, trustEdits, systemPrompt FROM sessions ORDER BY ord').all(); }
   catch (e) { lastShadowError = 'readRowMeta 失败：' + (e && e.message); return null; }
 }
+/* 用量指纹专用的极轻查询（2026-12「用量面板点开要等」第二刀）：只要 id + 行长，别的列一列不碰。
+   为什么不复用 readRowMeta —— 三条实测（55MB / 110 会话的合成库，真库 136MB 按比例放大）：
+     · readRowMeta 要的 title/updatedAt/… 在表列序里都排在 payload **后面**，SQLite 拿它们
+       必须走完这一行 payload 的 overflow 页链：275ms。开一次看板付一次，只为算「这行变了没」；
+     · length(payload) 是**字符**数，UTF-8 得逐字节数：330ms —— 就是用户感觉到的「点开卡一下」；
+     · octet_length(payload) 取 value 的字节长（sqlite3_value_bytes，O(1)）：同一张表 **0.3ms**。
+   指纹只要求「行变了就跟着变」：字节长与字符长同样称职；缓存桶只活在本进程内存里、不跨版本
+   比较，换口径没有副作用（老口径是 meta:<字符数>，新口径是 meta:<字节数>）。
+   老 SQLite（<3.43）没有 octet_length：只探一次并回落 length（慢但不撒谎，也不静默换个假数）。
+   失败返回 null —— 调用方据此「这次全部重算」，绝不把 null 当成「没有会话」。 */
+let octetLenUsable = null; // null = 没探过；false = 这个运行时认不了 octet_length
+function readRowStamps() {
+  if (!db) return null;
+  if (octetLenUsable !== false) {
+    try {
+      const rows = db.prepare('SELECT id, octet_length(payload) AS len FROM sessions').all();
+      octetLenUsable = true;
+      return rows;
+    } catch (e) {
+      // 探过能用还失败 = 真错（不是能力问题）：报出去，别悄悄换慢路径把问题糊过去
+      if (octetLenUsable === true) { lastShadowError = 'readRowStamps 失败：' + (e && e.message); return null; }
+      octetLenUsable = false;
+    }
+  }
+  try { return db.prepare('SELECT id, length(payload) AS len FROM sessions').all(); }
+  catch (e) { lastShadowError = 'readRowStamps 失败：' + (e && e.message); return null; }
+}
 
 /* 事故修复配套：有没有「payload 不是完整真行」的行（payloadValid=0）。
    读端（loadFromDb）拿它决定敢不敢走懒路 —— 有任何一行 0 就整库老路，从 payload 读真行。
@@ -582,4 +609,4 @@ function importEncryptedRows(rows, settingsObj) {
 
 module.exports = { readRowRaw, open, close, mirror, readBack, isOpen, lastError, mode, file, setDiag, SHADOW_VERSION,
   setMeta, getMeta, upsertRow, fillRowMeta, deleteRow, writeSettingsRow, flushRows, importAll, readRow, countRows, rowsMatchOrder, rowsMatchSet, compactOrd, META_KEYS,
-  readAllRows, readRowMeta, readSettingsRaw, importEncryptedRows, hasInvalidPayloadRows, hasBlankMetaRows, statsLite };
+  readAllRows, readRowMeta, readRowStamps, readSettingsRaw, importEncryptedRows, hasInvalidPayloadRows, hasBlankMetaRows, statsLite };

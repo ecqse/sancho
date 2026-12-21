@@ -79,8 +79,10 @@ function makeNode(tag) {
     addEventListener(t, fn) { (node._listeners[t] = node._listeners[t] || []).push(fn); },
     fire(t, ev) { (node._listeners[t] || []).slice().forEach((fn) => fn.call(node, ev || {})); },
     closest(sel) { let n = node; while (n) { if (match(n, sel)) return n; n = n.parentNode; } return null; },
-    showModal() { node._shown++; },
-    close() { node._closed++; },
+    // 真 DOM 的 dialog.showModal() 会把 open 置真（重复调用打已开的窗外会抛 InvalidStateError）——
+    // 桩必须跟上，否则「已开着就别再 showModal」这条护栏在测试里永远测不到
+    showModal() { node._shown++; node.open = true; },
+    close() { node._closed++; node.open = false; },
     querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
     querySelectorAll(sel) {
       const out = [];
@@ -198,7 +200,7 @@ function makeDom() {
   const root = makeNode('body');
   const reg = (id, tag) => { const n = makeNode(tag || 'div'); n.id = id; byId.set(id, n); root.appendChild(n); return n; };
   const IDS = ['data-status', 'data-summary', 'data-describe', 'session-enc-note', 'set-encrypt-sessions',
-    'usage-dialog', 'usage-total-input', 'usage-total-output', 'usage-total-cost', 'usage-total-cost-label', 'usage-chart', 'usage-top', 'usage-models',
+    'usage-dialog', 'usage-total-input', 'usage-total-output', 'usage-total-cost', 'usage-total-cost-label', 'usage-chart', 'usage-top', 'usage-models', 'usage-error',
     'usage-balance', 'usage-balance-refresh',
     'pricing-editor', 'pricing-status',
     // 防误删（2026-12）：八个破坏性按钮都要在替身里存在，bindDataActions 才包得上
@@ -342,6 +344,19 @@ console.log('\n[3] 总览与说明');
     check('敏感徽标由 sensitive 布尔决定（不靠人肉写标题）', badge.textContent === '含对话正文' && badge.classList.contains('warn'), badge && { text: badge.textContent, cls: badge.className });
     const badge2 = dom.byId.get('data-describe').children[1].querySelector('.data-badge');
     check('不敏感行徽标不带 warn', badge2.textContent === '不含对话正文' && !badge2.classList.contains('warn'), badge2 && { text: badge2.textContent, cls: badge2.className });
+    /* CSS 把 .data-note 收成一行（line-clamp:1），而这几条 how 常常两行都放不下 ——
+       被切掉的尾巴必须有地方能读回来：全文挂在 .data-note 自己的 title 上。
+       ⚠ 挂在整行上是没用的：整行 <button> 的 title 是「打开目录」，tooltip 取 closest
+       只会摸到它（现场截图：how 被切在「…store.json 之外一…」，怎么悬停都读不到后半句）。 */
+    const noteSpan = dom.byId.get('data-describe').children[0].querySelector('.data-note');
+    check('说明行 note 自带全文 title（clamp 掉的尾巴有路读）',
+      noteSpan.title === noteSpan.textContent && /什么时候写：/.test(noteSpan.title) && /怎么清：/.test(noteSpan.title),
+      noteSpan && noteSpan.title);
+    check('整行 title 仍是「打开目录」（两件事不互相顶掉）',
+      /打开/.test(dom.byId.get('data-describe').children[0].title), dom.byId.get('data-describe').children[0].title);
+    const sumNote = el.children[5].querySelector('.data-note');
+    check('总览行 note 同样自带 title（备份文件名那一格也可能长到被切）',
+      sumNote.title === sumNote.textContent, sumNote && sumNote.title);
     // 点行 → 只递 key（渲染层不拼路径）
     el.children[2].fire('click');
     await tick();
@@ -531,6 +546,25 @@ console.log('\n[3] 总览与说明');
   /* ---------------- [6] 用量看板 ---------------- */
   console.log('\n[6] openUsageDialog');
   {
+    /* 2026-12「点开要等」：showModal 原先压在函数最后一行 —— await getUsageStats 的每一毫秒，
+       用户看到的是「点了没反应」。现在窗先开，数据回来只填字段。
+       这一块必须是本段第一个用例：占位（「正在统计…」）只在**还没画过数据**时摆，
+       跑过别的用例之后 usageRendered 已经是 true，就只剩「亮旧数」这条路可测了。 */
+    const dom = makeDom(); const st = baseState();
+    let release; const gate = new Promise((r) => { release = r; });
+    wire(dom, st, { getUsageStats: () => gate });
+    const dl = dom.byId.get('usage-dialog');
+    const p = PU.openUsageDialog(); // 故意不 await：钉「点了」到「统计回来」之间那一刻
+    check('点了立刻有窗（统计还没回来，showModal 已经发生）', dl._shown === 1 && dl.open === true, dl._shown);
+    check('窗先出来时摆人话占位（不是空白也不是 0）',
+      dom.byId.get('usage-total-cost').textContent === '…' && dom.byId.get('usage-total-cost-label').textContent === '正在统计…'
+      && /正在统计/.test(dom.byId.get('usage-chart').innerHTML), dom.byId.get('usage-total-cost-label').textContent);
+    release({ totalInput: 2500000, totalOutput: 1500, totalCost: 12.345, byDay: {}, bySession: {}, byModel: {}, pricing: {} });
+    await p;
+    check('数据回来只填字段（总量三格照旧）', dom.byId.get('usage-total-input').textContent === '2.50M' && dom.byId.get('usage-total-output').textContent === '1.5K' && dom.byId.get('usage-total-cost').textContent === '¥12.35', dom.byId.get('usage-total-input').textContent);
+    check('数据回来不再重复 showModal（窗已开着 → 不会抛 InvalidStateError）', dl._shown === 1, dl._shown);
+  }
+  {
     const dom = makeDom(); const st = baseState();
     const byDay = {};
     for (let i = 1; i <= 20; i++) byDay['2026-11-' + String(i).padStart(2, '0')] = { cost: i * 0.1, input: 1000 * i, output: 500 * i };
@@ -558,6 +592,38 @@ console.log('\n[3] 总览与说明');
     check('零价行写「未配价」而不是 ¥0.00', /未配价/.test(top[2].innerHTML) && !/¥0\.00/.test(top[2].innerHTML), top[2] && top[2].innerHTML);
     check('标题走 escapeHtml（注入不落地）', /&lt;script&gt;/.test(top[1].innerHTML) && !/<script>/.test(top[1].innerHTML), top[1] && top[1].innerHTML);
     check('价目表编辑器渲染+状态清空+弹窗', dom.byId.get('pricing-editor').children.length === 2 && dom.byId.get('pricing-status').textContent === '' && dom.byId.get('usage-dialog')._shown === 1);
+  }
+  {
+    /* 连点两下：两个 await 都在飞 —— 后到的**旧**结果不许覆盖新结果 */
+    const dom = makeDom(); const st = baseState();
+    const resolvers = [];
+    wire(dom, st, { getUsageStats: () => new Promise((r) => resolvers.push(r)) });
+    const dl = dom.byId.get('usage-dialog');
+    const p1 = PU.openUsageDialog();
+    const p2 = PU.openUsageDialog();
+    check('两次调用只 showModal 一次（已开着就不再 show）', dl._shown === 1, dl._shown);
+    resolvers[0]({ totalInput: 100, totalOutput: 10, totalCost: 0.1, byDay: {}, bySession: {}, byModel: {}, pricing: {} });
+    resolvers[1]({ totalInput: 2500000, totalOutput: 1500, totalCost: 12.345, byDay: {}, bySession: {}, byModel: {}, pricing: {} });
+    await Promise.all([p1, p2]);
+    check('旧结果晚到不覆盖新结果（画的是第二次的数）', dom.byId.get('usage-total-input').textContent === '2.50M', dom.byId.get('usage-total-input').textContent);
+  }
+  {
+    /* 统计读不出来：窗已经开了，错必须说在窗里（#usage-error）—— 设置页那条 #data-status 被 modal 盖着 */
+    const dom = makeDom(); const st = baseState();
+    let fail = true;
+    wire(dom, st, {
+      getUsageStats: () => Promise.resolve(fail
+        ? { ok: false, error: '占位行读回失败（id=s1）' }
+        : { totalInput: 10, totalOutput: 1, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {} }),
+    });
+    await PU.openUsageDialog();
+    const err = dom.byId.get('usage-error');
+    check('失败：窗内错误条现形 + 说清原因 + 声明数据没丢',
+      err.hidden === false && /占位行读回失败/.test(err.textContent) && /会话内容仍在盘上/.test(err.textContent), err.textContent);
+    check('失败：设置页那条状态行照旧说话（双重说话，不丢诊断）', /用量统计读不出来/.test(dom.byId.get('data-status').textContent), dom.byId.get('data-status').textContent);
+    fail = false;
+    await PU.openUsageDialog();
+    check('下次成功：错误条收回去（不留在窗里吓人）', err.hidden === true && err.textContent === '', err.textContent);
   }
   {
     const dom = makeDom(); const st = baseState();
@@ -1019,6 +1085,38 @@ console.log('\n[3] 总览与说明');
     check('ipc：两条 handler 已注册且走 egress 模块（不在 ipc 里拼路径）', ipc.includes("ipcMain.handle('egress:volumes'") && ipc.includes("ipcMain.handle('egress:read'") && ipc.includes('egress.readVolume(vol)'));
     const app = read('src/renderer/app.js');
     check('app.js：api 依赖已喂（egressVolumes/egressRead）', app.includes('egressVolumes: () => window.api.egressVolumes()') && app.includes('egressRead: (v) => window.api.egressRead(v)'));
+  }
+
+  /* ---------------- CSS 反向钉：数据行按钮不许被 dialog button 的胶囊皮吃掉 ----------------
+     现场（用户截图，「明文备份快照」那一行）：字上浮着一个巨大的透明胶囊。
+     不是渲染层写错了文案，也不是 tooltip：hover 的整行高亮被画成了药丸。
+     成因：行是 <button>（可点开目录），而 `dialog button { … }` 里的 border-radius: 999px
+     属于「本规则没声明就挡不住的属性」—— .data-row.openable 复位了 border / background /
+     padding / white-space，**唯独漏了圆角**（它 (0,2,0) 只压得住自己写了的那些属性）。
+     行越高越像胶囊，只有一行字时活脱脱就是「一枚巨大的透明按钮」。
+     钉两件事：① 漏源还在（dialog button 确实给 999px —— 否则这条护栏是空转）；
+              ② 两族行按钮（.data-row.openable / .egress-row）自己写了 border-radius: 0。 */
+  {
+    const fsx = require('fs');
+    const css = fsx.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'styles.css'), 'utf8');
+    // 同一个选择器在文件里可能有多条规则（.data-row.openable 还有一条 transition 白名单）—— 全捞出来拼上
+    const blocksOf = (sel) => {
+      const out = [];
+      let i = 0;
+      while ((i = css.indexOf(sel + ' {', i)) >= 0) {
+        const j = css.indexOf('}', i);
+        if (j < 0) break;
+        out.push(css.slice(i, j));
+        i = j + 1;
+      }
+      return out.join('\n');
+    };
+    check('漏源还在：dialog button 给的是 999px 胶囊（护栏不是空转）',
+      /border-radius:\s*999px/.test(blocksOf('dialog button')), blocksOf('dialog button'));
+    check('数据行复位了圆角（hover 高亮是直角行，不是巨大药丸）',
+      /border-radius:\s*0/.test(blocksOf('.data-row.openable')), blocksOf('.data-row.openable'));
+    check('出网台账行同样复位（同一层皮，同一个错法）',
+      /border-radius:\s*0/.test(blocksOf('.egress-row')), blocksOf('.egress-row'));
   }
 
   console.log('\nPRIVACY-USAGE-TEST pass=' + pass + ' fail=' + fail);

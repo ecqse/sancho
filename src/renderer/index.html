@@ -149,6 +149,9 @@
         <h2>用量</h2>
         <button id="close-usage" class="dialog-close">✕</button>
       </div>
+      <!-- 统计读不出来时的说话位（2026-12「先开窗」配套）：窗已经弹出来了，错误就得说在窗里 ——
+           设置页那份状态行被 modal 盖着，用户看不到。平时 hidden。 -->
+      <div id="usage-error" class="usage-error" hidden></div>
       <div class="usage-summary">
         <div class="usage-stat"><div class="usage-value" id="usage-total-cost">-</div><div class="usage-label" id="usage-total-cost-label">估算总费用（元）</div></div>
         <div class="usage-stat"><div class="usage-value" id="usage-total-input">-</div><div class="usage-label">输入 tokens</div></div>
