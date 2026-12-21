@@ -281,10 +281,10 @@ function cmdReport() {
     // db 文件含空闲页（删行/截断后不缩文件），payload 合计才是「内容真有多大」——两个数都给，别让刻度骗人
     let payloadChars = 0;
     for (const sess of (s.sessions || [])) payloadChars += JSON.stringify(sess).length;
-    console.log('payload total : ' + kb(payloadChars) + ' KB  [会话行 JSON 字符合计；db 文件还含空闲页/WAL]');
+    console.log('payload total : ' + kb(payloadChars) + ' KB  [session rows JSON chars; the db FILE also holds free pages/WAL]');
     if (fs.existsSync(STORE)) {
       const st = fs.statSync(STORE);
-      console.log('json snapshot : ' + kb(st.size) + ' KB, ' + st.mtime.toISOString().slice(0, 10) + '  [旧快照，应用不读它]');
+      console.log('json snapshot : ' + kb(st.size) + ' KB, ' + st.mtime.toISOString().slice(0, 10) + '  [STALE snapshot - the app does not read it]');
     }
   }
   console.log('sessions      : ' + (s.sessions || []).length);
@@ -429,7 +429,7 @@ function cmdTrimDb(which, kbLimit) {
   storeDb.close(); // checkpoint：把改动收进主库文件（否则体积读数只算 WAL 前的旧页）
   console.log('[OK] trimmed ' + n + ' ' + label + ' (> ' + kbLimit + ' KB) in ' + rowsWritten + ' row(s), reclaimed ' + kb(saved) + ' KB');
   if (which === 'reasoning') console.log('     note: reasoning is never re-sent to the API (only the on-screen "thinking" block loses its tail).');
-  console.log('     new store.db size: ' + kb(fs.statSync(DBFILE).size) + ' KB  [db 文件含空闲页，不缩文件属正常；内容体积看 report 的 payload total]');
+  console.log('     new store.db size: ' + kb(fs.statSync(DBFILE).size) + ' KB  [db keeps freed pages, so this number will NOT shrink - normal; the content number is report\'s payload total]');
 }
 
 function cmdTrimTools(s, kbLimit) {
