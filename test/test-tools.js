@@ -480,6 +480,32 @@ console.log('\n[14] 双根（第二根 2026-12 起 = 文档目录 docDir）：�
     check('[11]-7 越界目录被拒', !!r.error && /越界/.test(r.error), r);
     r = await S('x', '../outside/secret.txt');
     check('[11]-7 越界文件被拒', !!r.error && /越界/.test(r.error), r);
+
+    // 11-8 扫描范围闸（2026-12 静默漏检事故）：e2e profile 缓存/探针归档/调研抓页不许吃
+    // 2000 文件预算 —— 真文件必须被扫到，跳过必须计数进 note（「跳过」≠「没有命中」）。
+    fs.mkdirSync(path.join(E, 'userdata-e2e', 'Cache'), { recursive: true });
+    fs.writeFileSync(path.join(E, 'userdata-e2e', 'Cache', 'junk.dat'), 'scopekeyword\n', 'utf8'); // .dat 不是 doctype-guard 拦的扩展名（.bin 会被当二进制镜像）
+    fs.mkdirSync(path.join(E, '_scratch'), { recursive: true });
+    fs.writeFileSync(path.join(E, '_scratch', 'old.txt'), 'scopekeyword\n', 'utf8');
+    fs.writeFileSync(path.join(E, 'so_probe.html'), 'scopekeyword\n', 'utf8'); // 根层抓页形态（E 是本次搜索根）
+    fs.writeFileSync(path.join(E, 'real.txt'), 'scopekeyword\n', 'utf8');
+    r = await S('scopekeyword', 'eleven');
+    check('[11]-8 缓存/归档/抓页被跳过，真文件命中（预算不被垃圾吃光）',
+      !r.error && r.matches.length === 1 && r.matches[0].file === 'eleven/real.txt', r);
+    check('[11]-8 跳过计数进 note（绝不静默：跳过 ≠ 没有命中）',
+      typeof r.note === 'string' && /已跳过 4 个缓存\/临时产物/.test(r.note), r.note); // 4 = userdata-e2e + _scratch + so_probe.html + 11-5 的 node_modules
+    // 11-9 逃生口：用户**直接指定**被跳目录/文件仍然可搜（范围闸只管目录递归，不是禁碰名单）
+    r = await S('scopekeyword', 'eleven/userdata-e2e');
+    check('[11]-9 直接指定被跳目录 → 照常搜（闸只管递归预算，不是不许看）',
+      !r.error && r.matches.length === 1 && r.matches[0].file === 'eleven/userdata-e2e/Cache/junk.dat', r);
+    r = await S('scopekeyword', 'eleven/so_probe.html');
+    check('[11]-9 直接指定根层抓页文件 → 照常搜（单文件路径不经范围闸）',
+      !r.error && r.matches.length === 1, r);
+    // 11-10 子目录里的同名文件不套根层散件闸（可能是真夹具，别误伤）
+    fs.writeFileSync(path.join(E, 'sub', 'so_probe.html'), 'scopekeyword\n', 'utf8');
+    r = await S('scopekeyword', 'eleven');
+    check('[11]-10 子目录同名抓页形态不跳（根层闸只在根那一层认；从 eleven 根搜，sub/ 里那份必须命中）',
+      !r.error && r.matches.some((m) => m.file === 'eleven/sub/so_probe.html') && !r.matches.some((m) => m.file === 'eleven/so_probe.html'), r);
   }
 
   // ── [12] read_file 分页：大文件不再整篇灌回模型 ──

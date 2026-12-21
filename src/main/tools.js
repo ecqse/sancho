@@ -28,6 +28,9 @@ const localdata = require('./localdata');
 // 文档目录（2026-12 方案 B）：OOXML → 纯文本提取器。顶层 require 安全：doc-extract 无模块级
 // 可变状态（只有常量表），不碰 electron —— 与 doctype-guard 同款前提，不破坏 loadFresh 热更。
 const docExtract = require('./doc-extract');
+// 「search_text 目录递归扫哪些、跳哪些」唯一真源（2026-12：e2e profile 缓存/探针归档/调研抓页
+// 吃光 2000 文件预算 → 真文件没被扫到的静默漏检）。纯函数、无 IO、无状态，顶层 require 不破坏热更前提。
+const searchScope = require('../shared/search-scope');
 
 // 工具 schema（OpenAI function calling 格式）
 const TOOLS = [
@@ -65,7 +68,7 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'search_text',
-      description: '在文件或目录中按字面量搜索文本（不区分大小写）；目录递归，自动跳过 node_modules/.git 等。【何时不用】仅当需要查找本目录文件里的具体内容时使用；通用知识/概念问题不要靠搜目录来回答。【写死规则】工作文档（Office/WPS/PDF…）、图片/音视频与软件本体一律跳过。唯一例外：用户设置的「文档目录」内的 docx/xlsx/pptx 与 PDF（文本层）会提取正文参与搜索',
+      description: '在文件或目录中按字面量搜索文本（不区分大小写）；目录递归，自动跳过 node_modules/.git 等构建目录与 e2e profile 缓存/_scratch 等本机临时产物（跳过会在 note 里计数；要搜它们就直接指定那个目录/文件）。【何时不用】仅当需要查找本目录文件里的具体内容时使用；通用知识/概念问题不要靠搜目录来回答。【写死规则】工作文档（Office/WPS/PDF…）、图片/音视频与软件本体一律跳过。唯一例外：用户设置的「文档目录」内的 docx/xlsx/pptx 与 PDF（文本层）会提取正文参与搜索',
       parameters: {
         type: 'object',
         properties: {
@@ -1198,7 +1201,8 @@ async function executeToolInner(name, args, workspace, opts) {
       { const gate = doctypeGuard.docDirExempt(v.resolved, opts && opts.docDir) ? null : doctypeGuard.checkPath(v.resolved); if (gate) return { error: gate.message }; }
       // pattern 按**字面量**匹配（不是正则）：工具名是 search_text 不是 grep，可预测性 > 表达力；
       // 模型真要正则可走 run_command。顺带修掉「pattern 含 ( [ * 等字符 → new RegExp 直接抛错」的硬失败。
-      const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '.cache']);
+      // 扫描范围真源在 search-scope.js（构建目录 + e2e profile/探针归档等本机状态目录 + 根层调研散件）。
+      // 跳过必须计数进 note：预算被缓存吃光时「仅扫描前 2000 个」= 真文件可能没被扫到（静默漏检）。
       const MAX_FILES = 2000;    // 目录递归扫描的文件数上限
       const MAX_MATCHES = 100;   // 命中条数上限（保持原语义）
       const MAX_LINE_LEN = 200;  // 单条命中行的字符上限（防压缩 bundle 的单行炸上下文）
@@ -1215,9 +1219,10 @@ async function executeToolInner(name, args, workspace, opts) {
       const files = [];
       let skippedBlocked = 0;    // 被写死规则跳过的文件数（工作文档 / 软件本体）—— 绝不静默，见返回的 note
       let skippedDenied = 0;     // 被用户禁碰名单跳过的文件数 —— 同样绝不静默
+      let skippedScope = 0;      // 被扫描范围闸跳过的目录/散件数（profile 缓存/探针归档/调研抓页）—— 同样绝不静默
       let fileLimitHit = false;
       if (st.isDirectory()) {
-        const walk = (dir) => {
+        const walk = (dir, isRoot) => {
           let entries;
           try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
           for (const e of entries) {
@@ -1225,18 +1230,20 @@ async function executeToolInner(name, args, workspace, opts) {
             const full = path.join(dir, e.name);
             if (deniedPath(full)) { skippedDenied++; continue; } // 禁碰名单：目录整棵跳过、文件不进清单
             if (e.isDirectory()) {
-              if (SKIP_DIRS.has(e.name)) continue;
+              if (searchScope.skipDir(e.name)) { skippedScope++; continue; }
               // 软链 / junction 穿透到两个根之外一律跳过（validatePathIn 兜底，绝不走出可访问目录）
               if (validatePathIn(roots, full).error) continue;
-              walk(full);
+              walk(full, false);
             } else if (e.isFile()) {
+              // 根层调研散件（抓页/数据备份/审计账）：只在根这一层认，子目录同名文件可能是真夹具
+              if (isRoot && searchScope.skipRootFile(e.name)) { skippedScope++; continue; }
               // 文档目录（方案 B）：目录里的 OOXML 不跳过，进清单走提取搜索（见下面读取处）
               if (!doctypeGuard.docDirExempt(full, opts && opts.docDir) && doctypeGuard.checkPath(full)) { skippedBlocked++; continue; }
               files.push(full);
             }
           }
         };
-        walk(v.resolved);
+        walk(v.resolved, true);
       } else if (st.isFile()) {
         files.push(v.resolved);
       } else {
@@ -1283,11 +1290,15 @@ async function executeToolInner(name, args, workspace, opts) {
       const denyNote = skippedDenied
         ? `已跳过 ${skippedDenied} 个用户禁碰名单里的文件/目录（不是没有命中，是不许看）`
         : '';
+      const scopeNote = skippedScope
+        ? `已跳过 ${skippedScope} 个缓存/临时产物目录或调研散件（e2e profile、_scratch、抓页等；不是没有命中，是不在扫描范围。要搜它们：直接指定那个目录/文件）`
+        : '';
       const result = note.length
         ? { matches, truncated: truncated || fileLimitHit, note: note.join('；') }
         : { matches, truncated: false };
       if (skipNote) result.note = result.note ? result.note + '；' + skipNote : skipNote;
       if (denyNote) result.note = result.note ? result.note + '；' + denyNote : denyNote;
+      if (scopeNote) result.note = result.note ? result.note + '；' + scopeNote : scopeNote;
       if (docFailed) {
         const dn = `文档目录里有 ${docFailed} 个文档提取失败被跳过（不是没有命中 —— 加密/扫描件/损坏等，单独 read_file 可看具体原因）`;
         result.note = result.note ? result.note + '；' + dn : dn;
