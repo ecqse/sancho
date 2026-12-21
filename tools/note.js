@@ -127,21 +127,8 @@ if (terms[0] === '陷阱' && /^\d+[a-z]?$/.test(terms[1] || '')) {
 }
 
 // ---- 通用：按段取回 ----
-// 段 = 标题行自成一「段头」；表格行/列表项连同缩进续行为一段；其余按空行分块。
-function segments(lines) {
-  const segs = [];
-  let cur = null;
-  const push = () => { if (cur && cur.text.trim()) segs.push(cur); cur = null; };
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
-    if (!l.trim()) { push(); continue; }
-    if (/^#{1,6}\s/.test(l)) { push(); cur = { start: i + 1, text: l }; push(); continue; }
-    if (/^(\||[-*]\s|\d+[a-z]?\.\s)/.test(l) || !cur) { push(); cur = { start: i + 1, text: l }; continue; }
-    cur.text += '\n' + l; // 普通行/缩进续行都并进当前段
-  }
-  push();
-  return segs;
-}
+// 段切分真源在 note-segments.js（本工具 / 测试夹具 / check-codemap K 闸三方共用，防口径漂移）
+const { segments } = require('./note-segments.js');
 
 const needles = terms.map((t) => t.toLowerCase());
 let hits = 0, shown = 0, bytes = 0;

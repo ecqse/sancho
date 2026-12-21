@@ -24,6 +24,11 @@
 //      app.js 还贵，「替代整文件阅读」自相矛盾）。判据三条：总字节上限 + 单行字符上限
 //      （防「一行一批次」——瘦身前清单单行几千字，read_file 的 32KB 分页闸在这种行上失效）。
 //      超限的修法**不是调大上限**，是把论证迁 docs/notes/ 并在索引里留一句指针。
+//   K) 盲区哨兵（2026-12 note.js 四修收尾）：docs/notes/ 档案 + CHANGELOG-batches.md 里
+//      不许有超过 note.js 单段预算（6KB）的段 —— 超限段只能靠命中居中窗口补偿，
+//      窗口外的内容对检索是盲区（陷阱 104/105）。段切分用 note-segments.js 真源
+//      （与 note.js 同一份规则，闸门量的段 = 工具取的段）。超限的修法是**拆段**
+//      （插空行/按子标记分组，内容逐字不动），不是调大窗口。
 // 用法：node tools/check-codemap.js       非零退出 = 有问题，改文档后重跑
 const fs = require('fs');
 const path = require('path');
@@ -403,6 +408,35 @@ let sizeGuard = 0;
   }
 }
 
+/* ---- K) 盲区哨兵：档案里不许有超 6KB 的段（note.js 的取回盲区，陷阱 104/105） ---- */
+// 超限段 = 检索只能给窗口、窗口外是盲区。2026-12 拆段后全档案超限段清零 —— 这道闸
+// 防的是「下次谁追加一段 8KB 论证，盲区静默回来」（陷阱 102：没有闸，三个月必然反弹）。
+// 段切分 require note-segments.js 真源：闸门与取回工具各抄一份规则 = 口径漂移，绿了也白绿。
+let blindChecked = 0;
+let blindBad = 0;
+{
+  const { segments } = require('./note-segments.js');
+  const SEG_MAX = 6 * 1024; // 与 note.js 的单段预算同值（那边改这边跟着改，测试钉一致性）
+  const notesDir = path.join(root, 'docs', 'notes');
+  const targets = [];
+  if (fs.existsSync(notesDir)) {
+    for (const f of fs.readdirSync(notesDir).filter((x) => x.endsWith('.md') && !x.startsWith('_backup-')).sort()) {
+      targets.push({ rel: 'docs/notes/' + f, lines: read('docs/notes/' + f) });
+    }
+  }
+  if (fs.existsSync(path.join(root, 'CHANGELOG-batches.md'))) targets.push({ rel: 'CHANGELOG-batches.md', lines: read('CHANGELOG-batches.md') });
+  for (const { rel, lines } of targets) {
+    for (const s of segments(lines)) {
+      blindChecked++;
+      const b = Buffer.byteLength(s.text, 'utf8');
+      if (b <= SEG_MAX) continue;
+      blindBad++;
+      bad++;
+      problems.push(`${rel}:${s.start}  段 ${(b / 1024).toFixed(1)}KB 超 note.js 单段预算 6KB —— 检索盲区（陷阱 104/105）：按子标记/空行拆段（内容逐字不动），别调大窗口`);
+    }
+  }
+}
+
 console.log(`I) 行号锚点防回流 checked=${reflowChecked}（回流 ${reflowBad}；行号已退役，见陷阱 100）`);
 console.log(`    另有 ${labelAnchors} 条「中文标签 数字」形状无判据（散文与真锚点同形，靠人工）`);
 console.log(`C) HANDOFF 节标题唯一性 guarded=${dupCheck}`);
@@ -411,6 +445,7 @@ console.log(`F) 逆向守卫 app.js 顶层函数 checked=${fnChecked}（漏索�
 console.log(`G) 逆向守卫 IPC 通道 checked=${ipcChecked}（漏记 ${ipcMissed}；节里过期/拼错 ${ipcStale}）`);
 console.log(`H) 逆向守卫 文件清单 ${filesChecked ? `checked=${filesChecked}（表行 ${fileRows}，漏 ${filesMissed}）` : '（跳过：读不到 git ls-files）'}`);
 console.log(`J) 体积闸 guarded=${sizeGuard}（CODEMAP ≤48KB / HANDOFF ≤18KB / 单行 ≤600 字符；论证在 docs/notes/）`);
+console.log(`K) 盲区哨兵 checked=${blindChecked}（超限段 ${blindBad}；档案单段 ≤6KB，与 note.js 取回预算同口径）`);
 if (bad) {
   console.log('BAD=' + bad);
   for (const p of problems) console.log('  ' + p);

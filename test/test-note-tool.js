@@ -34,19 +34,9 @@ const check = (name, cond, extra) => {
 };
 const run = (...args) => spawnSync(process.execPath, [path.join(root, 'tools', 'note.js'), ...args], { encoding: 'utf8', cwd: root });
 
-// 复刻 note.js 的段切分与字节截断（夹具动态找，不写死行号/符号——档案拆段后夹具自适应）
-const segsOf = (lines) => {
-  const segs = []; let cur = null;
-  const push = () => { if (cur && cur.text.trim()) segs.push(cur); cur = null; };
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
-    if (!l.trim()) { push(); continue; }
-    if (/^#{1,6}\s/.test(l)) { push(); cur = { start: i + 1, text: l }; push(); continue; }
-    if (/^(\||[-*]\s|\d+[a-z]?\.\s)/.test(l) || !cur) { push(); cur = { start: i + 1, text: l }; continue; }
-    cur.text += '\n' + l;
-  }
-  push(); return segs;
-};
+// 段切分用真源模块（与 note.js / check-codemap K 闸同一份规则，防口径漂移）；
+// 字节截断复刻 note.js（夹具动态找，不写死行号/符号——档案拆段后夹具自适应）
+const { segments: segsOf } = require('../tools/note-segments.js');
 const cutB = (s, max) => {
   if (Buffer.byteLength(s, 'utf8') <= max) return s;
   let lo = 0, hi = s.length;
@@ -244,6 +234,13 @@ if (fs.existsSync(path.join(root, 'CHANGELOG-batches.md'))) {
     const of = rf.stdout.toLowerCase();
     check('合成远跨（~9KB）：首词可见 + 第二词显式指路（静默吞 = 假答案）',
       rf.status === 0 && of.includes('zzprobe_aaa') && !of.includes('zzprobe_bbb\n') && /词「zzprobe_bbb」在第 \d+ 行，跨距超 6kb 未入窗；read_file/.test(of), { status: rf.status, pointed: /词「zzprobe_bbb」/.test(of) });
+    // 段尾唯一词（陷阱 104 的原始形状）：词只在段尾出现一次，截头实现必吞词。
+    // 真档案拆段后这个形状消失了（⑦ 的 skip）——skip 不是绿，合成夹具把这条路径钉死。
+    fs.writeFileSync(probe, `- ${pad(7000)} ZZPROBE_TAILONLY\n`);
+    const rt = run('--file', '_t-multiword-probe.md', 'ZZPROBE_TAILONLY');
+    const ot = rt.stdout.toLowerCase();
+    check('合成段尾唯一词（~7KB 段）：输出必须含所查词 + 居中窗口声明（截头吞词 = 假答案）',
+      rt.status === 0 && ot.includes('zzprobe_tailonly') && /已取命中「zzprobe_tailonly」居中窗口/.test(ot) && /（窗口起于第 \d+ 行）/.test(ot), { status: rt.status, has: ot.includes('zzprobe_tailonly') });
   } finally {
     try { fs.unlinkSync(probe); } catch {}
   }

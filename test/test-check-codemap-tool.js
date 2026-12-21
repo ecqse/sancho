@@ -13,6 +13,7 @@
 // 那个非零是假证据 —— 只钉消息与概要行。夹具 = 一份最小 CODEMAP 写到 test/_tmp-check-codemap.md
 // （`_*` 被 .gitignore 忽略，见陷阱 15），跑完删。
 // J 体积闸（2026-12 瘦身批次）另拿真 CODEMAP 的胖副本验：超限/单行超长必须红（陷阱 102）。
+// K 盲区哨兵（陷阱 104/105 收尾）拿临时档案验：超 6KB 段必须红、拆段后必须绿。
 const fs = require('fs');
 const path = require('path');
 const { spawnSync, execSync } = require('child_process');
@@ -204,6 +205,40 @@ try {
       r3.stdout.split('\n').filter((l) => /^J\)|体积|单行/.test(l)));
   } finally {
     try { fs.rmSync(FIX, { force: true }); } catch {}
+  }
+}
+
+// --- K 盲区哨兵（陷阱 104/105 收尾）：档案超 6KB 段必须红，拆段后必须绿 ---
+// 夹具 = 临时档案 _t-blind-probe.md（跑完即删；_t-* 不入库）。K 段扫真 docs/notes/，
+// 与 CODEMAP 夹具无关 —— 红/绿都由真档案目录的状态决定，这正是哨兵的职责。
+{
+  const NOTES = path.join(root, 'docs', 'notes');
+  const probe = path.join(NOTES, '_t-blind-probe.md');
+  const runReal = () => spawnSync(process.execPath, [TOOL], { cwd: root, encoding: 'utf8' });
+  if (!fs.existsSync(NOTES)) {
+    console.log('  skip K 盲区哨兵（docs/notes/ 不在，公开克隆属正常）');
+  } else {
+    try {
+      // ① 超限段（单列表项 ~9KB，中文按字节）→ K 必须红且点名出处与修法
+      fs.writeFileSync(probe, '- ' + '盲'.repeat(3100) + '\n', 'utf8');
+      const r1 = runReal();
+      check('K：档案里 9KB 巨段 → 红且点名「检索盲区」+ 指路拆段（不调大窗口）',
+        /_t-blind-probe\.md:1 {2}段 [\d.]+KB 超 note\.js 单段预算 6KB/.test(r1.stdout) && /检索盲区/.test(r1.stdout) && /别调大窗口/.test(r1.stdout),
+        r1.stdout.split('\n').filter((l) => /_t-blind-probe/.test(l)).slice(0, 2));
+      // ② 同内容插空行拆成两段（各 ~4.5KB）→ K 必须绿（拆段是修法，闸要认）
+      fs.writeFileSync(probe, '- ' + '盲'.repeat(1500) + '\n\n- ' + '盲'.repeat(1500) + '\n', 'utf8');
+      const r2 = runReal();
+      check('K：拆段后（两段各 ≤6KB）→ 绿（超限段 0；拆段是修法，闸要认）',
+        /K\) 盲区哨兵 checked=\d+（超限段 0/.test(r2.stdout) && !/_t-blind-probe/.test(r2.stdout),
+        r2.stdout.split('\n').filter((l) => /^K\)|_t-blind-probe/.test(l)));
+      // ③ 真档案现状：超限段 0（2026-12 拆段收尾后清零，哨兵防反弹）
+      const r3 = runReal();
+      check('K：真档案全量在闸内（超限段 0，checked>0 不是没查的假绿）',
+        /K\) 盲区哨兵 checked=[1-9]\d*（超限段 0/.test(r3.stdout),
+        r3.stdout.split('\n').filter((l) => /^K\)/.test(l)));
+    } finally {
+      try { fs.unlinkSync(probe); } catch {}
+    }
   }
 }
 
