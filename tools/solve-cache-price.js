@@ -30,6 +30,9 @@
 //     定价页/账单明细的 cached_token 单价列为准**；多日联立也拆不开（创建量无 usage 记录）。
 //   · 命中输入为 0（该周期没命中过缓存）时数学上无解，工具明说而不是编一个数。
 //   · 反算值为负 = 账单比「全按未命中价」还低 → 窗口/金额/模型对错了，或官方 input/output 价过期。
+//   · 反算值 > 未命中价 = 负折扣，不可能 → 价目表 input/output 不是真实账单价，或账单含 usage 外
+//     计费项。12-07/12-08 两张已关账单日（纯 qwen4-max）实测：账单≈全价上限 1.9 倍，反算 21.41/21.47
+//     两日几乎相等 ⇒ 公式结构对、系数错（表价 10/30 与真实计费价不符，或混显式创建/存储费）。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -133,6 +136,9 @@ if (otherReq) console.log('⚠ 口径护栏：窗口内还有别的模型 ' + ot
   + '若 --bill 是账户日总额而非该模型份额，反算无效 —— 先去账单明细按模型拆出该模型金额，或直接看控制台 cached_token 单价列。');
 if (!cached) die('该窗口命中输入为 0：账单里没有缓存折扣成分，数学上反算不出 cacheInput。换一个有命中的周期。');
 if (solved < 0) die('反算值为负（' + solved.toFixed(4) + '）：账单比全按未命中价还低 → --bill/--since/--until/--model 对错了，或官方 input/output 价已过期。不填负价。');
+if (solved > p.input) die('反算值（' + solved.toFixed(4) + '）比未命中价 ' + p.input + ' 还贵：命中是折扣，不可能负折扣 → '
+  + '价目表 input/output 与真实账单价不符，或账单含 usage 之外的计费项（显式缓存创建 125%/存储费等）。'
+  + '先去控制台定价页核对该模型真实单价，别把这个数填进价目表。');
 console.log('─'.repeat(60));
 console.log('反算分子（账单×1e6 − 未命中×input − 输出×output）= ' + (bill * 1e6 - miss * p.input - output * p.output).toLocaleString() + ' ；分母（命中输入）= ' + cached.toLocaleString());
 console.log('反算 cacheInput ≈ ' + solved.toFixed(4) + ' 元/百万 tokens（= 输入价的 ' + (100 * solved / p.input).toFixed(1) + '%）');

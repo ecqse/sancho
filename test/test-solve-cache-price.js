@@ -79,6 +79,11 @@ function run(args) {
   const out = (r.stdout || '') + (r.stderr || '');
   check('[8] pk 查价：--provider ds 用 ds:: 键且反算 ≈ 2.0000', r.status === 0 && /查价键：ds::qwen4-max/.test(out) && /cacheInput ≈ 2\.0000/.test(out), out.slice(-300));
 }
+{
+  // 账单 20 元 > 全价上限 19.5（1.5*10+0.15*30）→ 反算 ≈10.36 > input 10 → 负折扣护栏必须拦
+  const r = run(['--model', 'qwen4-max', '--bill', '20', '--since', '2026-01-01', '--until', '2026-01-31']);
+  check('[9] 反算比未命中价还贵（负折扣）→ 拒填并提示核对真实单价', r.code === 1 && /还贵/.test(r.out), r.out.slice(-250));
+}
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('SOLVE-CACHE-PRICE TEST pass=' + pass + ' fail=' + fail);
 process.exit(fail ? 1 : 0);
