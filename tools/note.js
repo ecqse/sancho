@@ -8,6 +8,7 @@
 //     回「命中所在的段」。段边界 = 空行分隔的块 / 标题行 / 表格行 / 列表项（含缩进续行）。
 // 预算闸门（两道，绝不静默截断；按**字节** Buffer.byteLength 计——中文 1 字符 3 字节，陷阱 103）：
 // 单段上限 6KB（超了取**命中居中窗口**——截头会把段尾的关键词吞掉，hits=1 却看不见词，陷阱 104；
+// 多词 AND 时窗口覆盖全部命中的跨距，装不下的词明说行号指路，陷阱 105；
 // 陷阱 N 特例无关键词，取头 4KB + 尾 2KB，结论常在尾部），总输出上限 24KB（超了停下列出
 // 「还有 N 段未展示」+ 每段所在文件:行号，让人缩关键词）。
 // 退出码：0 = 有命中；1 = 无命中（明说，不给「看起来没事」的空输出）；2 = 用法错/档案缺失。
@@ -69,22 +70,38 @@ function cutBytes(s, max) {
   return s.slice(0, lo);
 }
 
-// 命中居中窗口（陷阱 104）：截头会把段尾的关键词吞掉——hits=1 却看不见词，比报错更糟。
-// 以首个命中词为中心取 max 字节，前后各留一半；窗口起点尽量对齐行首（声明里的行号才准）。
-function windowBytes(s, needle, max) {
+// 命中居中窗口（陷阱 104/105）：截头会把段尾的关键词吞掉——hits=1 却看不见词，比报错更糟。
+// 收**全部**关键词：首末命中的跨距装得下就整跨入窗（AND 查询看的就是词与词的关联，
+// 只锚第一个词会把第二个吞掉——104 修了一半的残留形状，陷阱 105）；跨距超 max 才锚首词居中，
+// 窗外的词**逐个明说行号 + read_file 指路**（missing），绝不静默吞。窗口起点尽量对齐行首。
+function windowBytes(s, needles, max) {
   const total = Buffer.byteLength(s, 'utf8');
-  if (total <= max) return { text: s, lineOff: 0, cut: false };
-  const at = needle ? s.toLowerCase().indexOf(needle.toLowerCase()) : -1;
-  const center = at >= 0 ? at : 0;
-  let start = Math.max(0, center - (max >> 1));
-  if (start > 0) { const nl = s.lastIndexOf('\n', start); if (nl >= 0 && start - nl < 400) start = nl + 1; }
-  let lo = start, hi = s.length;
+  if (total <= max) return { text: s, lineOff: 0, cut: false, missing: [] };
+  const low = s.toLowerCase();
+  const hits = needles.map((n) => ({ n, at: low.indexOf(n) })).filter((h) => h.at >= 0).sort((a, b) => a.at - b.at);
+  const first = hits.length ? hits[0].at : 0;
+  const lastEnd = hits.length ? hits[hits.length - 1].at + hits[hits.length - 1].n.length : first;
+  const B = (a, b) => Buffer.byteLength(s.slice(a, b), 'utf8');
+  // 起点：跨距装得下 → 保住整跨，余量对半分给前后；装不下 → 首词居中（旧行为）
+  const back = B(first, lastEnd) <= max ? (max - B(first, lastEnd)) >> 1 : max >> 1;
+  let lo = 0, hi = first;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (B(mid, first) <= back) hi = mid; else lo = mid + 1; }
+  let start = lo;
+  if (start > 0) {
+    const nl = s.lastIndexOf('\n', start);
+    // 对齐行首只许「白捡」：对齐后仍装得下覆盖目标才对齐（否则前移会挤掉尾部命中）
+    if (nl >= 0 && start - nl < 400 && B(nl + 1, lastEnd) <= max) start = nl + 1;
+  }
+  lo = start; hi = s.length;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (Buffer.byteLength(s.slice(start, mid), 'utf8') <= max) lo = mid; else hi = mid - 1;
+    if (B(start, mid) <= max) lo = mid; else hi = mid - 1;
   }
+  const end = lo;
   const lineOff = (s.slice(0, start).match(/\n/g) || []).length;
-  return { text: (start > 0 ? '…\n' : '') + s.slice(start, lo) + (lo < s.length ? '\n…' : ''), lineOff, cut: true };
+  const missing = hits.filter((h) => h.at < start || h.at + h.n.length > end)
+    .map((h) => ({ n: h.n, line: (s.slice(0, h.at).match(/\n/g) || []).length }));
+  return { text: (start > 0 ? '…\n' : '') + s.slice(start, end) + (end < s.length ? '\n…' : ''), lineOff, cut: true, missing };
 }
 
 // ---- 特例：`陷阱 N` → 只回那一条（编号行到下一条编号行为止，含缩进续行）----
@@ -135,9 +152,12 @@ for (const f of files) {
     const low = s.text.toLowerCase();
     if (!needles.every((n) => low.includes(n))) continue;
     hits++;
-    const w = windowBytes(s.text, needles[0], SEG_MAX);
+    const w = windowBytes(s.text, needles, SEG_MAX);
     let body = w.text;
-    if (w.cut) body += `\n…（本段超 6KB，已取命中「${terms[0]}」居中窗口；全文 read_file ${relOf(f)} start_line=${s.start + w.lineOff}）`;
+    if (w.cut) {
+      body += `\n…（本段超 6KB，已取命中「${terms[0]}」居中窗口；全文 read_file ${relOf(f)} start_line=${s.start + w.lineOff}）`;
+      for (const m of w.missing) body += `\n…（词「${m.n}」在第 ${s.start + m.line} 行，跨距超 6KB 未入窗；read_file ${relOf(f)} start_line=${s.start + m.line}）`;
+    }
     const chunk = `[${f}:${s.start}]` + (w.cut ? `（窗口起于第 ${s.start + w.lineOff} 行）` : '') + `\n${body}\n`;
     const cb = Buffer.byteLength(chunk, 'utf8');
     if (bytes + cb > OUT_MAX) { rest.push(`${f}:${s.start}`); continue; }

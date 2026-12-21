@@ -12,7 +12,10 @@
 //     夹具钉「字符数不超但字节超」：大段必须真截断、宽词总输出必须真的 ≤24KB+概要；
 //   ⑦ CHANGELOG-batches.md（根目录 329KB 流水账）也在检索范围，--file 可限定它；
 //   ⑧ 截断不许吞关键词（陷阱 104）：超限段取**命中居中窗口**，输出必须含所查词；
-//     陷阱 N 特例取头 4KB+尾 2KB，尾行（修法结论）必须在——「hits=1 却看不见词」是假答案。
+//     陷阱 N 特例取头 4KB+尾 2KB，尾行（修法结论）必须在——「hits=1 却看不见词」是假答案；
+//   ⑨ 多词 AND（陷阱 105）：窗口覆盖全部命中的跨距；装不下的词显式指路，绝不静默吞。
+//     拆段后真档案可能没有多词大段夹具 → 用临时档案 _t-multiword-probe.md（跑完即删）
+//     钉死两条路径：跨距 ≤6KB 两词都可见 / 跨距超 6KB 第二词显式指路。
 // 夹具 = 真档案（docs/notes/ 不入库，公开克隆由 run-tests 打 SKIP）。只读，不写任何文件。
 const fs = require('fs');
 const path = require('path');
@@ -30,6 +33,27 @@ const check = (name, cond, extra) => {
   else { fail++; console.log('  FAIL ' + name + (extra === undefined ? '' : '  → ' + JSON.stringify(extra))); console.error('FAIL ' + name); }
 };
 const run = (...args) => spawnSync(process.execPath, [path.join(root, 'tools', 'note.js'), ...args], { encoding: 'utf8', cwd: root });
+
+// 复刻 note.js 的段切分与字节截断（夹具动态找，不写死行号/符号——档案拆段后夹具自适应）
+const segsOf = (lines) => {
+  const segs = []; let cur = null;
+  const push = () => { if (cur && cur.text.trim()) segs.push(cur); cur = null; };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (!l.trim()) { push(); continue; }
+    if (/^#{1,6}\s/.test(l)) { push(); cur = { start: i + 1, text: l }; push(); continue; }
+    if (/^(\||[-*]\s|\d+[a-z]?\.\s)/.test(l) || !cur) { push(); cur = { start: i + 1, text: l }; continue; }
+    cur.text += '\n' + l;
+  }
+  push(); return segs;
+};
+const cutB = (s, max) => {
+  if (Buffer.byteLength(s, 'utf8') <= max) return s;
+  let lo = 0, hi = s.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (Buffer.byteLength(s.slice(0, mid), 'utf8') <= max) lo = mid; else hi = mid - 1; }
+  return s.slice(0, lo);
+};
+const noteFiles = () => fs.readdirSync(NOTES).filter((x) => x.endsWith('.md') && !x.startsWith('_backup-')).sort();
 
 // --- ① 陷阱 N：只回那一条 ---
 {
@@ -66,11 +90,20 @@ const run = (...args) => spawnSync(process.execPath, [path.join(root, 'tools', '
 
 // --- ④ 预算闸门：超限明说，不静默；按字节计（陷阱 103） ---
 {
-  // 大段（cvHeightLedger ~13KB 字节 / ~6.8K 字符）：字节口径下必须真截断且带指路声明。
-  // 旧断言「要么全文要么带声明」在字符口径下「全文放行」也算过 —— 正是漏网形状，这里钉死字节。
+  // 大段夹具动态找：cvHeightLedger 在**本档案**的命中段（可能不止一段）——
+  // 有超 6KB 的命中段 → 必须真截断且带指路声明；全部 ≤6KB → 每段全文返回且无截断声明
+  //（拆段后不许假截断；也不许拿「别的段恰好变小」冒充本查询的段变小）。
+  const aiSegs = segsOf(fs.readFileSync(path.join(NOTES, 'codemap-app-index.md'), 'utf8').split('\n'))
+    .filter((s) => s.text.toLowerCase().includes('cvheightledger'));
+  const cvBig = aiSegs.some((s) => Buffer.byteLength(s.text, 'utf8') > 6 * 1024);
   const r = run('--file', 'codemap-app-index.md', 'cvHeightLedger');
-  check('大段命中：字节超 6KB 必须截断且带 read_file 指路（字符数不超不算装下）',
-    r.status === 0 && /…（本段超 6KB，已取命中「cvHeightLedger」居中窗口；全文 read_file docs\/notes\/codemap-app-index\.md start_line=\d+/.test(r.stdout), { status: r.status, bytes: Buffer.byteLength(r.stdout, 'utf8') });
+  if (cvBig) {
+    check('大段命中：字节超 6KB 必须截断且带 read_file 指路（字符数不超不算装下）',
+      r.status === 0 && /…（本段超 6KB，已取命中「cvHeightLedger」居中窗口；全文 read_file docs\/notes\/codemap-app-index\.md start_line=\d+/.test(r.stdout), { status: r.status, bytes: Buffer.byteLength(r.stdout, 'utf8') });
+  } else {
+    check('cvHeightLedger 命中段全部 ≤6KB：每段全文返回且无截断声明（拆段后不许假截断）',
+      r.status === 0 && aiSegs.length > 0 && !/本段超 6KB/.test(r.stdout) && aiSegs.every((s) => r.stdout.includes(s.text)), { status: r.status, segs: aiSegs.length });
+  }
   // 总预算：宽词多段命中。概要行会列未展示段的出处（本身占体积），放宽到 24KB + 8KB 概要余量；
   // 关键是**必须真的停了**（有未展示声明），而不是字符口径下放行 48KB。
   const wide = run('批次');
@@ -128,26 +161,8 @@ if (fs.existsSync(path.join(root, 'CHANGELOG-batches.md'))) {
 {
   // 复刻段切分（与 note.js 同规则），在真档案里找漏网形状的活夹具：
   // 词只出现一次 + 落在段头 6KB 之外 ⇒ 截头实现必吞词，居中窗口必含词。
-  const segsOf = (lines) => {
-    const segs = []; let cur = null;
-    const push = () => { if (cur && cur.text.trim()) segs.push(cur); cur = null; };
-    for (let i = 0; i < lines.length; i++) {
-      const l = lines[i];
-      if (!l.trim()) { push(); continue; }
-      if (/^#{1,6}\s/.test(l)) { push(); cur = { start: i + 1, text: l }; push(); continue; }
-      if (/^(\||[-*]\s|\d+[a-z]?\.\s)/.test(l) || !cur) { push(); cur = { start: i + 1, text: l }; continue; }
-      cur.text += '\n' + l;
-    }
-    push(); return segs;
-  };
-  const cutB = (s, max) => {
-    if (Buffer.byteLength(s, 'utf8') <= max) return s;
-    let lo = 0, hi = s.length;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (Buffer.byteLength(s.slice(0, mid), 'utf8') <= max) lo = mid; else hi = mid - 1; }
-    return s.slice(0, lo);
-  };
   let fixture = null;
-  for (const f of fs.readdirSync(NOTES).filter((x) => x.endsWith('.md') && !x.startsWith('_backup-')).sort()) {
+  for (const f of noteFiles()) {
     const text = fs.readFileSync(path.join(NOTES, f), 'utf8');
     for (const s of segsOf(text.split('\n'))) {
       if (Buffer.byteLength(s.text, 'utf8') <= 6 * 1024) continue;
@@ -166,6 +181,71 @@ if (fs.existsSync(path.join(root, 'CHANGELOG-batches.md'))) {
     check('居中窗口：声明含「居中窗口」+ 窗口行号指路', /已取命中「[^」]+」居中窗口/.test(r.stdout) && /（窗口起于第 \d+ 行）/.test(r.stdout));
   } else {
     console.log('  skip 段尾唯一词夹具（档案里没有这个形状了——盲区被拆段消灭属好事）');
+  }
+}
+
+// --- ⑧ 多词 AND：窗口必须覆盖全部命中（陷阱 105：只锚首词会吞第二个词）---
+{
+  // 夹具 A（跨距超 6KB）：大段里首尾各一个全文件唯一词 ⇒ 装不下，第二个词必须**显式指路**（不许静默吞）
+  // 夹具 B（跨距 ≤6KB 但 >3KB）：旧「首词±3KB」窗口必吞 B，新「整跨入窗」必须两词都可见
+  let far = null, near = null;
+  for (const f of noteFiles()) {
+    const text = fs.readFileSync(path.join(NOTES, f), 'utf8');
+    const uniq = (w) => text.split(w).length === 2;
+    for (const s of segsOf(text.split('\n'))) {
+      if (Buffer.byteLength(s.text, 'utf8') <= 6 * 1024) continue;
+      const head = s.text.slice(0, 1200), tail = s.text.slice(-1200);
+      const wa = [...new Set(head.match(/[A-Za-z_][A-Za-z0-9_]{7,}/g) || [])].find((w) => uniq(w) && s.text.indexOf(w) < 1200);
+      if (!wa) continue;
+      const wbFar = [...new Set(tail.match(/[A-Za-z_][A-Za-z0-9_]{7,}/g) || [])]
+        .find((w) => uniq(w) && w !== wa && s.text.lastIndexOf(w) > s.text.length - 1200);
+      if (wbFar && !far) far = { f, start: s.start, wa, wb: wbFar };
+      if (!near) {
+        const atA = s.text.indexOf(wa);
+        const mid = s.text.slice(atA);
+        const wbNear = [...new Set(mid.match(/[A-Za-z_][A-Za-z0-9_]{7,}/g) || [])].find((w) => {
+          if (!uniq(w) || w === wa) return false;
+          const d = Buffer.byteLength(s.text.slice(atA, s.text.indexOf(w, atA) + w.length), 'utf8');
+          return d > 3.5 * 1024 && d < 5.5 * 1024;
+        });
+        if (wbNear) near = { f, start: s.start, wa, wb: wbNear };
+      }
+    }
+    if (far && near) break;
+  }
+  if (far) {
+    const r = run('--file', far.f, far.wa, far.wb);
+    const o = r.stdout.toLowerCase();
+    const bVisible = o.includes(far.wb.toLowerCase());
+    const bPointed = new RegExp(`词「${far.wb.toLowerCase()}」在第 \\d+ 行，跨距超 6KB 未入窗；read_file`).test(o);
+    check(`多词跨距超 6KB（${far.f}:${far.start}）：首词可见 + 第二词要么可见要么显式指路（静默吞 = 假答案）`,
+      r.status === 0 && o.includes(far.wa.toLowerCase()) && (bVisible || bPointed), { status: r.status, bVisible, bPointed });
+  } else console.log('  skip 多词远跨夹具（档案里没有这个形状了——拆段消灭属好事）');
+  if (near) {
+    const r = run('--file', near.f, near.wa, near.wb);
+    const o = r.stdout.toLowerCase();
+    check(`多词跨距 ≤6KB（${near.f}:${near.start}）：两词必须都可见（只锚首词的旧窗口必吞第二词）`,
+      r.status === 0 && o.includes(near.wa.toLowerCase()) && o.includes(near.wb.toLowerCase()), { status: r.status, a: o.includes(near.wa.toLowerCase()), b: o.includes(near.wb.toLowerCase()) });
+  } else console.log('  skip 多词近跨夹具（档案里没有这个形状了）');
+  // 合成夹具（临时档案，跑完即删）：拆段消灭真夹具后，两条路径仍必须有测试盯着。
+  // 段 = 单列表项一行；A 在头、B 在尾，中间填充中文（字节口径）。
+  const probe = path.join(NOTES, '_t-multiword-probe.md');
+  const pad = (bytes) => '填'.repeat(Math.ceil(bytes / 3));
+  try {
+    // 近跨：A→B 跨距 ~4.5KB（>3KB 旧窗口必吞 B；≤6KB 新窗口整跨入窗）
+    fs.writeFileSync(probe, `- ZZPROBE_AAA ${pad(4400)} ZZPROBE_BBB\n`);
+    const rn = run('--file', '_t-multiword-probe.md', 'ZZPROBE_AAA', 'ZZPROBE_BBB');
+    const on = rn.stdout.toLowerCase();
+    check('合成近跨（~4.5KB）：两词都可见（只锚首词±3KB 的旧窗口必吞第二词）',
+      rn.status === 0 && on.includes('zzprobe_aaa') && on.includes('zzprobe_bbb'), { status: rn.status, a: on.includes('zzprobe_aaa'), b: on.includes('zzprobe_bbb') });
+    // 远跨：A→B 跨距 ~9KB（超 6KB 装不下）→ B 必须显式指路（词 + 行号 + read_file）
+    fs.writeFileSync(probe, `- ZZPROBE_AAA ${pad(9000)} ZZPROBE_BBB\n`);
+    const rf = run('--file', '_t-multiword-probe.md', 'ZZPROBE_AAA', 'ZZPROBE_BBB');
+    const of = rf.stdout.toLowerCase();
+    check('合成远跨（~9KB）：首词可见 + 第二词显式指路（静默吞 = 假答案）',
+      rf.status === 0 && of.includes('zzprobe_aaa') && !of.includes('zzprobe_bbb\n') && /词「zzprobe_bbb」在第 \d+ 行，跨距超 6kb 未入窗；read_file/.test(of), { status: rf.status, pointed: /词「zzprobe_bbb」/.test(of) });
+  } finally {
+    try { fs.unlinkSync(probe); } catch {}
   }
 }
 
