@@ -26,6 +26,7 @@ fs.writeFileSync(storeFile, JSON.stringify({
     msg('b', D(2026, 1, 3), { prompt_tokens: 500000, completion_tokens: 50000, prompt_tokens_details: { cached_tokens: 999999 } }), // 命中钳住 → 500000
     msg('c', D(2025, 12, 1), { prompt_tokens: 7777777, completion_tokens: 7777777 }), // 窗口外
     { id: 'd', role: 'assistant', model: 'qwen4-max', createdAt: D(2026, 1, 2) }, // 无 usage 跳过
+    { id: 'e', role: 'assistant', model: 'deepseek-flash', createdAt: D(2026, 1, 2), usage: { prompt_tokens: 100, completion_tokens: 10 } }, // 窗口内别的模型 → 口径护栏
   ] }],
 }), 'utf8');
 // 窗口内合计：input 1.5M（命中 1.4M / 未命中 0.1M）out 0.15M
@@ -40,6 +41,7 @@ function run(args) {
   check('[1] 窗口过滤生效：请求 2 次（窗口外/无 usage 不算）', /请求 2 次/.test(r.out), r.out);
   check('[1] 命中钳住：命中 1,400,000', /命中 1,400,000/.test(r.out), r.out);
   check('[1] 占比说话：= 输入价的 10.0%', /输入价的 10\.0%/.test(r.out), r.out);
+  check('[1] 口径护栏：窗口内别模型被点名（deepseek-flash×1）', /口径护栏/.test(r.out) && /deepseek-flash×1/.test(r.out), r.out);
 }
 {
   const r = run(['--model', 'qwen4-max', '--bill', '6.9']); // 不开窗 → 窗口外 7.7M 那条混进来 → 6.9 元账单对不上 → 负值护栏必须拦

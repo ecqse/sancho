@@ -18,12 +18,16 @@
 // ⚠ 口径警告（输出里也会再说一遍）：
 //   · 读 JSON 快照时它可能滞后于活库；窗口内请求数对不上账单条数就是口径错了。
 //   · 账单若含别的模型/别的服务的费用，--bill 必须只填**该模型该周期**的金额，否则反算无意义。
+//     控制台「金额」柱状图是**账户日总额**：2026-12-21 实测混着 qwen4-max / deepseek-flash /
+//     一条 model 缺失三路用量，拿总额单模型反算必错。工具现在会点名窗口内别模型用量（口径护栏）。
 //   · **标定用已关账的周期**（昨天及更早）：当天的活库还在被正在进行的会话写新请求（开发会话自己
 //     就是大头），而控制台账单有 lag —— 两边 token 集合不相等，当天窗口反算出的任何数都不可信。
-//     2026-12-21 实测：全窗口解漂移；按时间前缀枚举在 k=24 落 2.40（=输入价 20%），
-//     但 12-20 关账日同法解出 ≈0.5 —— 单日账单还混着**显式缓存创建费**（125% 输入价，usage 里没有
-//     这个字段），单方程拆不开两个未知数。结论：单日反算只能给候选值，**真值以控制台定价页/
-//     账单明细的 cached_token 单价列为准**；多日联立也拆不开（创建量无 usage 记录）。
+//     2026-12-21 实测（表价 input 10 / output 30）：全窗口解 0.536；按时间前缀枚举 x_k 从 ~241
+//     单调漂到 0.27，**没有任何前缀落在干净两位小数**（k=17~18 ≈2.37–2.39，最接近 2.4 但不等）
+//     ⇒ 账单的 token 集合 ≠ 本地 usage 的任何前缀（控制台 lag + 进行中会话续写）。
+//     且单日账单还混着**显式缓存创建费**（官方口径 125% 输入价，usage 里没有这个字段），
+//     单方程两个未知数（命中价 x 与创建量）拆不开。结论：单日反算只能给候选值，**真值以控制台
+//     定价页/账单明细的 cached_token 单价列为准**；多日联立也拆不开（创建量无 usage 记录）。
 //   · 命中输入为 0（该周期没命中过缓存）时数学上无解，工具明说而不是编一个数。
 //   · 反算值为负 = 账单比「全按未命中价」还低 → 窗口/金额/模型对错了，或官方 input/output 价过期。
 const fs = require('fs');
@@ -83,6 +87,7 @@ function cachedOf(usage, inp) {
 const dayOf = (ts) => { const d = new Date(ts); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 
 let pricing = null, req = 0, input = 0, output = 0, cached = 0, t0 = Infinity, t1 = 0, skippedNoUsage = 0;
+let otherReq = 0, otherIn = 0; const otherModels = {}; // 口径护栏：窗口内别的模型的用量（账单若是账户总额，单模型反算无效）
 const sources = dbView ? [dbView] : files.map((f) => {
   try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { die('读不了 ' + f + '：' + e.message); }
 });
@@ -90,15 +95,19 @@ for (const data of sources) {
   if (!pricing) pricing = (data.settings && data.settings.pricing) || {};
   for (const s of data.sessions || []) {
     for (const m of s.messages || []) {
-      if (m.role !== 'assistant' || m.model !== model) continue;
-      if (provider && (m.providerId || '') !== provider) continue;
-      if (!m.usage) { skippedNoUsage++; continue; }
+      if (m.role !== 'assistant' || !m.usage) { if (m.role === 'assistant' && m.model === model && !m.usage) skippedNoUsage++; continue; }
       if (m.createdAt) {
         const d = dayOf(m.createdAt);
         if (since && d < since) continue;
         if (until && d > until) continue;
-        t0 = Math.min(t0, m.createdAt); t1 = Math.max(t1, m.createdAt);
       }
+      if (m.model !== model || (provider && (m.providerId || '') !== provider)) {
+        otherReq++; otherIn += m.usage.prompt_tokens || 0;
+        const k = m.model || '(model 字段缺失)';
+        otherModels[k] = (otherModels[k] || 0) + 1;
+        continue;
+      }
+      if (m.createdAt) { t0 = Math.min(t0, m.createdAt); t1 = Math.max(t1, m.createdAt); }
       const inp = m.usage.prompt_tokens || 0, out = m.usage.completion_tokens || 0;
       req++; input += inp; output += out; cached += cachedOf(m.usage, inp);
     }
@@ -119,6 +128,9 @@ console.log('模型：' + model + (provider ? '（provider=' + provider + '）' 
 console.log('窗口：' + (since || '不限') + ' ~ ' + (until || '不限') + '  实际请求时间 ' + new Date(t0).toLocaleString('zh-CN') + ' ~ ' + new Date(t1).toLocaleString('zh-CN'));
 console.log('请求 ' + req + ' 次 | 输入 ' + input.toLocaleString() + '（命中 ' + cached.toLocaleString() + ' / 未命中 ' + miss.toLocaleString() + '）| 输出 ' + output.toLocaleString());
 console.log('已知单价：input ' + p.input + ' / output ' + p.output + '（元/百万 tokens）' + (p.cacheInput != null ? '；表里现有 cacheInput ' + p.cacheInput : '；cacheInput 未配（现按全价估高）'));
+if (otherReq) console.log('⚠ 口径护栏：窗口内还有别的模型 ' + otherReq + ' 次请求 / 输入 ' + otherIn.toLocaleString() + ' tokens（'
+  + Object.entries(otherModels).map(([k, n]) => k + '×' + n).join('、') + '）。'
+  + '若 --bill 是账户日总额而非该模型份额，反算无效 —— 先去账单明细按模型拆出该模型金额，或直接看控制台 cached_token 单价列。');
 if (!cached) die('该窗口命中输入为 0：账单里没有缓存折扣成分，数学上反算不出 cacheInput。换一个有命中的周期。');
 if (solved < 0) die('反算值为负（' + solved.toFixed(4) + '）：账单比全按未命中价还低 → --bill/--since/--until/--model 对错了，或官方 input/output 价已过期。不填负价。');
 console.log('─'.repeat(60));
