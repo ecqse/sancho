@@ -216,11 +216,32 @@ function applyNavigationGate(w) {
   w.webContents.on('will-attach-webview', (e) => e.preventDefault());
 }
 
-/* ---------------- DevTools 按键改为「窗口级」（隐私批次 1） ----------------
-   旧实现用 globalShortcut.register('F12' / 'Ctrl+Shift+I')：那是**系统级**注册 —— 在任何程序里按
-   F12 都会 toggle 本窗口的 DevTools，既抢了别的程序（浏览器/编辑器）的调试键，也会在窗口不可见时
-   被意外打开（DevTools 里能跑任意脚本 = 这个窗口的全部能力）。改成只在本窗口收到按键时响应。 */
+/* ---------------- DevTools：窗口级按键（隐私批次 1）+ 打包版不给（隐私批次 12） ----------------
+   批次 1（旧实现是 globalShortcut.register('F12' / 'Ctrl+Shift+I')）：那是**系统级**注册 ——
+   在任何程序里按 F12 都会 toggle 本窗口的 DevTools，既抢了别的程序（浏览器/编辑器）的调试键，
+   也会在窗口不可见时被意外打开（DevTools 里能跑任意脚本 = 这个窗口的全部能力）。改成只在本窗口
+   收到按键时响应。
+
+   批次 12 补的是**同一个风险的另一半**：批次 1 只管「在哪按」，没管「打包版能不能按」。
+   DevTools 的 Console 能在**当前页面**里跑任意脚本，而这个页面挂着 window.api ——
+   全部会话内容、设置的读写、工具调用的确认通道都在它后面。于是：
+     · 「按 F12 把这段贴进去」是远程协助类诈骗的标准话术，不需要任何技术门槛；
+     · 人离开座位时，碰电脑的人不必懂 hacking，按个 F12 就能翻完全部聊天记录；
+     · 页面里一旦有 XSS，DevTools 的存在让某些手法多一条落地路径。
+   浏览器里开 DevTools 只拿到那个网页的权限，这个窗口的权限大得多 —— 不能照搬「浏览器也开着」。
+   判据（DEVTOOLS_ALLOWED）：打包版（app.isPackaged）一律不给，开发期照旧（要调试）。
+   排障要在打包版开就显式设 MINICHAT_DEVTOOLS=1（=0 强制关，与 MINICHAT_HOT_RELOAD 同一手法）；
+   判法在**主进程这一处**，渲染层与菜单都没有第二份口径（陷阱 55）。 */
+const DEVTOOLS_ALLOWED = (() => {
+  const v = process.env.MINICHAT_DEVTOOLS;
+  if (v === '1') return true;
+  if (v === '0') return false;
+  return !(app && app.isPackaged); // app 缺失（非 electron 环境）按开发期处理，与 fresh.setEnabled 同一条
+})();
 function applyDevToolsKeys(w) {
+  // 打包版连按键都不挂：devTools:false 已让任何入口失效（见 createWindow 的 webPreferences），
+  // 这里只是少一条监听 + 少一个「万一顺手改成 openDevTools」的落点。
+  if (!DEVTOOLS_ALLOWED) return;
   w.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
     const k = String(input.key || '').toLowerCase();
@@ -321,6 +342,17 @@ function createWindow() {
       preload: path.join(__dirname, '..', 'preload', 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      /* 沙箱（隐私批次 12）：给渲染进程一道 **OS 级**牢笼。
+         contextIsolation / nodeIntegration:false 只挡 JS 层的越界 —— 渲染进程本身仍是个能
+         require('fs') 的完整 Node 进程。sandbox:true 之后它关进 Chromium 沙箱（没有 fs /
+         child_process），想干任何事只能走 window.api 这条受控 IPC。
+         与 CSP（防注入）、导航闸门（防外带）同一个方向：这两道管「别被注入/别把东西送出去」，
+         沙箱管「万一被注入了，能走多远」。
+         为什么写死这一行：Electron ≥20 的缺省本来就是 true（本项目 electron ^44），但不写出来
+         等于把安全属性交给缺省值 —— 将来谁动一下组合（比如开 nodeIntegration 的调试分支），
+         「默认沙箱」会静默失效而没人看得见。test-window-security.js 静态钉住这一行。
+         preload 只用 require('electron') 的 contextBridge/ipcRenderer，沙箱下照常可用（已核）。 */
+      sandbox: true,
       // e2e：流式画面（吐字/光标/跟随滚动）全靠 rAF 绘制，而 Chromium 会把「被完全遮挡/隐藏」的窗口的
       // rAF 暂停、顺手把定时器压到 ~1s → 断言会看到一屏未绘制（看着像产品 bug，其实是环境没渲染）。
       // 2026-12 起**恒关**（不再只 e2e 关）：本应用的吐字节拍器/看门狗/对账全由 rAF 驱动，
@@ -330,6 +362,10 @@ function createWindow() {
       // 拼写检查显式关掉：本应用没有「编辑文字」的场景（输入框里是写给模型的话，红波浪线纯干扰），
       // 顺带少一条会去碰系统词典 / 下载词典数据的 Chromium 通道（隐私批次 1）。
       spellcheck: false,
+      /* DevTools（隐私批次 12）：**打包版一律不给**（判据与理由见 DEVTOOLS_ALLOWED 的注释）。
+         这是最硬的一处闸门：devTools:false 之后 F12、默认菜单里的 Toggle Developer Tools、
+         以及脚本化的 webContents.openDevTools() 全部失效 —— 不依赖「别处记得不要调」这种约定。 */
+      devTools: DEVTOOLS_ALLOWED,
     },
   });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -342,7 +378,7 @@ function createWindow() {
   // 屏幕共享遮挡（隐私批次 8）：默认关（Windows 下 setContentProtection 会连用户自己的截图一起挡住，
   // 那是它的语义，不该替用户默默打开）。开了之后由系统侧遮挡内容 —— 会议投屏/录屏时不再带出聊天正文。
   try { win.setContentProtection(!!store.get().settings.hideFromScreenShare); } catch {}
-  applyDevToolsKeys(win);   // F12 / Ctrl+Shift+I 只在本窗口生效
+  applyDevToolsKeys(win);   // F12 / Ctrl+Shift+I 只在本窗口生效；打包版整块不挂（DEVTOOLS_ALLOWED）
   // e2e 窗口必须真在渲染：被别的窗口完全盖住时 Chromium 会停 rAF（画面停在最后一帧），而这次跑
   // 断言的正是「边流边画」。置顶后只有另一个置顶窗口盖得住它。仅**可见** e2e 生效，不影响开发期窗口行为；
   // 后台模式不置顶（窗口根本不上屏，「被盖住」无从谈起，节流已由 backgroundThrottling:false 关掉）。

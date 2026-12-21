@@ -66,6 +66,7 @@ const NODE_TESTS = [
   'test-userdata-pin.js', // userData 目录钉死（2026-12-04「开发版接口全缺失/打包版打不开」事故）：开发期与打包版共用 sancho 一个库（钉死不分 isPackaged）+ --user-data-dir 豁免（e2e profile）+ 目录搬迁/复制不许出现（两个活库的根因；曾配套的 mini-chat→sancho 搬迁模块已在公开前删除）
 
 
+  'test-window-security.js', // 窗口安全基线（隐私批次 12）：webPreferences 四层防线（sandbox:true 显式钉死 + contextIsolation/nodeIntegration/spellcheck）+ preload 只用 electron 桥（沙箱前提）+ 打包版不给 DevTools（DEVTOOLS_ALLOWED 真源在 vm 里求值：打包/开发/显式开关/脏值四向）+ 全文件不许裸 openDevTools
   'test-blob-url.js', // 渲染层取址 displaySrcOfPart 双读 + 主进程反解
   'test-import-blobs.js', // 导入路径先外置再落盘
   'test-blobs-gc.js', // store-doctor blobs-gc：孤儿判定 + 三道护栏（假 userData，不碰真实图库）
