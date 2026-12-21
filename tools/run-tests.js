@@ -22,6 +22,7 @@ const testDir = path.join(root, 'test');
 const NODE_TESTS = [
   'test-tools.js', // validatePath 越界/realpath + 重定向落点识别
   'test-http-fetch.js', // 主进程出网唯一入口（2026-12 系统代理）：纯 node 回落逐字同旧 + ready 才走 net.fetch + 回落说话只说一次 + 网络错误原样上抛不重试 + 静态护栏（chat-service/balance 无裸 fetch）
+  'test-tool-bytes.js', // 工具字节账本（2026-12 token 降本批次）：TOOLBYTES 行累计/forget/只记数不记内容/日志炸了不带走执行 + executeTool 真调接线（read_file 也记账）+ ipc requestId/forget 静态护栏
   'test-protocol.js', // 多协议翻译纯函数（2026-12）：openai 恒等自证 + anthropic/gemini 请求/流事件/响应/模型列表 + 脏数据 dropped 计数 + 往返配平（改 shared/protocol.js 必跑）
   'test-wire.js', // toWireMessages 配平 + 图片 hydrate/降级 + 标题取材
   'test-model.js', // SSE model 采集 → chat:done 上报
@@ -86,6 +87,7 @@ const NODE_TESTS = [
   'test-router.js', // 智能模型路由：任务分类 + 硬约束/打分/粘性 + 判定取证（routeRecord 必须够回放）+ 非对话模型过滤
   'test-pricing.js', // 价目表键规则（pk）：同名模型分接口计价 + 老价目表/老消息的裸键回落
   'test-price-sync.js', // 同步官方价：定价页解析（rowspan/原价折扣/首档/只北京）+ 只补缺键用户价不动 + 失败要说话 + 看板按钮防连点
+  'test-solve-cache-price.js', // 账单反算缓存命中单价（2026-12 qwen4-max 官方不公布 cached_token 价）：反算算术全等 + 命中钳住 + pk 查价 + 窗口过滤 + 无命中/负值/缺价/缺参四条拒填护栏
   'test-autoroute-glue.js', // ⚡ 选型胶水层：sessionOfMessage / decideRouteForAssistant（重试·续写也带模型）+ 取证随 chat:start 下发
   'test-replay-tool.js', // tools/replay-route.js 冒烟：离线回放的退出码契约（0 一致 / 1 可疑 / 2 无记录 / 3 用法错）
   'test-route-audit-tool.js', // tools/route-audit.js 冒烟：标定复算的**只读承诺**（store 逐字节不变）+ 退出码契约 + 四张表真算出来了
