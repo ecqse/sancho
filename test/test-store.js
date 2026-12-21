@@ -641,6 +641,34 @@ injectCase('rename', 'injrename');
     check('[15] 余额快照：空 pid / 非对象 snap 一律忽略（不造脏键）',
       !('' in s3.usageBalance) && !('x' in s3.usageBalance), Object.keys(s3.usageBalance));
   }
+
+  /* 孤儿快照清理（2026-12）：删接口只改 providers，快照键没人清 → 看板上留一行「名字是 id」的
+     僵尸余额（现场 p1797335720912 ¥31.53，时间戳停在删除前）。清理 = 按「现存接口白名单」摘键。 */
+  {
+    const prevProviders = store.get().settings.providers;
+    const prevActive = store.get().settings.activeProviderId;
+    store.setSettings({ providers: [{ id: 'p1', name: '深度求索', baseUrl: 'https://api.deepseek.com' }], activeProviderId: 'p1' });
+    store.setBalanceSnapshot('p1', { ok: true, available: '5.00' });
+    store.setBalanceSnapshot('p1797335720912', { ok: true, available: '31.53' });
+    const removed = store.pruneBalanceSnapshots();
+    const u = store.get().settings.usageBalance || {};
+    check('[15] 孤儿快照清理：不在 providers 里的键被摘掉（删接口留下的那行）',
+      removed.includes('p1797335720912') && !('p1797335720912' in u), { removed, keys: Object.keys(u) });
+    check('[15] 孤儿快照清理：现存接口的快照原样留着', !!u.p1 && u.p1.available === '5.00', u.p1);
+    check('[15] 孤儿快照清理：没有接口时 (settings) 那条回落槽才留（有接口 = 它也成了孤儿）',
+      !('(settings)' in u), Object.keys(u));
+    // 幂等：再摘一次什么都不动（返回空数组 = 没有可清的，不该反复写盘）
+    const again = store.pruneBalanceSnapshots();
+    check('[15] 孤儿快照清理：第二次调用无键可摘（幂等）', again.length === 0, again);
+    // 一个接口都没有时，"(settings)" 是 balance:fetch 的 pid 回落槽（见 ipc.js）→ 那时它不算孤儿
+    store.setSettings({ providers: [], usageBalance: { '(settings)': { ok: true, available: '9.99' }, ghost: { ok: true, available: '1' } } });
+    const removed2 = store.pruneBalanceSnapshots();
+    const u2 = store.get().settings.usageBalance || {};
+    check('[15] 孤儿快照清理：没有接口时 (settings) 留着，别的脏键照摘',
+      removed2.includes('ghost') && ('(settings)' in u2) && !('ghost' in u2), { removed2, keys: Object.keys(u2) });
+    // 收拾现场：别的用例还指望 providers 是它原来的样子
+    store.setSettings({ providers: prevProviders, activeProviderId: prevActive, usageBalance: {} });
+  }
 }
 
 /* ---------------- [16] 密钥明文保存闸门（隐私批次 4） ----------------

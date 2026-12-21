@@ -273,6 +273,10 @@ function register(getWin) {
     const encGuard = store.checkSessionsEncryptable(s);
     if (!encGuard.ok) return { ok: false, error: encGuard.error };
     store.setSettings(s);
+    /* 孤儿余额快照清理（2026-12）：删掉接口后 usageBalance 里那一行没人再刷新（刷新只遍历现存
+       providers），时间戳停在删除前，看板却照画 —— 用户看到一行「名字是 p1797335720912 的 ¥31.53」，
+       根本认不出是什么服务商。设置是唯一写入口，清理就挂在这条路上：写完立刻按「现存接口白名单」摘。 */
+    try { store.pruneBalanceSnapshots(); } catch { /* 清理失败不影响本次保存 */ }
     // 屏幕共享遮挡（隐私批次 8）：即时生效，不必重启
     try {
       const w = getWin();

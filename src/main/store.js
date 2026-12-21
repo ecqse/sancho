@@ -372,6 +372,7 @@ function init(userDataDir) {
   state = load();
   migrateImages(); // 在 ipc.register / createWindow 之前跑完 → 与渲染层保存天然串行（见 main.js）
   migrateStudyMode(); // 学习功能退役：老库 mode:'study' 摘标降级（提示词逐字保留），同上串行
+  pruneBalanceSnapshots(); // 孤儿余额快照开库即摘并落盘（删接口留下的那行）：看板不再画「名字是 id」的僵尸行
   if (dbPrimary && migration.ok && migration.migrated) storeDb.setMeta('storeVersion', String(SCHEMA_VERSION)); // ②b：migrateImages 已把外置结果写进 db，格式版本随之推进（否则下次启动重迁）
   // （storeDb.open 已提前到 load 之前 —— ②b 启动读 db 需要句柄）
 }
@@ -1437,6 +1438,29 @@ function setBalanceSnapshot(providerId, snap) {
   setSettings({ usageBalance: table });
 }
 
+/* 孤儿余额快照清理（2026-12）：看板上会留一行「名字是一串 id」的僵尸余额（现场：p1797335720912 ¥31.53，
+   时间戳停在删接口那天）。原因：快照按 providerId 存，删接口只改 providers、没人清快照键 ——
+   那行再也不会被刷新（刷新只遍历现存 providers），却照样画出来，用户认不出它是什么服务商。
+   判据 = 「现存接口 id 白名单」：不在名单里的键是孤儿，摘掉；'(settings)' 是 balance:fetch 在
+   「一个接口都没有」时的 pid 回落槽（见 ipc.js balance:fetch），**只在真的没有接口时才留** ——
+   有接口时它还留着就又是一个永不刷新的僵尸（显示成「当前接口」）。
+   返回被摘掉的键（诊断/测试用）。落盘走 setSettings 同一条路；persist:false 时只收内存，
+   留给下一次真保存一并写（调用方要「只收内存不落盘」时用）。 */
+function pruneBalanceSnapshots(opts) {
+  const table = state.settings.usageBalance;
+  if (!table || typeof table !== 'object') return [];
+  const providers = Array.isArray(state.settings.providers) ? state.settings.providers : [];
+  const keep = new Set(providers.map((p) => p && p.id).filter(Boolean));
+  if (!keep.size) keep.add('(settings)');
+  const removed = Object.keys(table).filter((k) => !keep.has(k));
+  if (!removed.length) return [];
+  const next = {};
+  for (const [k, v] of Object.entries(table)) if (keep.has(k)) next[k] = v;
+  if (opts && opts.persist === false) state.settings.usageBalance = next;
+  else setSettings({ usageBalance: next });
+  return removed;
+}
+
 // 用量聚合缓存 v2（2026-12 计量面板重做第二刀，用户「一样的卡和废」）：
 // v1 缓存**整库聚合结果**、任一会话写入就整体作废 —— 真实用法是「聊几句→开看板」，
 // 每次打开都撞上作废 → 整库 486M tokens 的正文逐行借读重算，命中率≈0，等于没缓存。
@@ -1601,4 +1625,5 @@ module.exports = { init, get, setSettings, setSessions, upsertSession, removeSes
   maskedOnDisk: () => lastMask,
   // 内置价目表增量补齐（2026-12）：导出给测试钉「只补缺键、用户价不动」的语义
   fillBuiltinPricing,
-  setBalanceSnapshot };
+  setBalanceSnapshot,
+  pruneBalanceSnapshots };
