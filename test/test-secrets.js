@@ -249,7 +249,7 @@ function copyDir() {
   const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'secrets-copy-'));
   fs.mkdirSync(path.join(copy, 'tools'), { recursive: true });
   fs.mkdirSync(path.join(copy, 'src', 'main'), { recursive: true });
-  for (const f of [['tools', 'store-doctor.js'], ['src/main', 'blobs.js'], ['src/main', 'secrets.js']]) {
+  for (const f of [['tools', 'store-doctor.js'], ['src/main', 'blobs.js'], ['src/main', 'secrets.js'], ['src/main', 'store-db.js']]) {
     fs.copyFileSync(path.join(root, f[0], f[1]), path.join(copy, f[0], f[1]));
   }
   return copy;

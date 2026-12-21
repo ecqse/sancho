@@ -88,8 +88,8 @@ function copyRepo() {
   fs.mkdirSync(path.join(copy, 'src', 'main'), { recursive: true });
   fs.copyFileSync(DOCTOR, path.join(copy, 'tools', 'store-doctor.js'));
   // 工具 require 的模块要跟着搬，否则副本里 MODULE_NOT_FOUND，整条写盘路径测不到
-  // （2026-09-18 因漏搬 secrets.js 红过一次）
-  for (const m of ['blobs.js', 'secrets.js']) {
+  // （2026-09-18 因漏搬 secrets.js 红过一次；2026-12 真源感知批次新增 store-db.js）
+  for (const m of ['blobs.js', 'secrets.js', 'store-db.js']) {
     fs.copyFileSync(path.join(root, 'src', 'main', m), path.join(copy, 'src', 'main', m));
   }
   copyRepo._dir = copy;

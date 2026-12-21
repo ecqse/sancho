@@ -1,7 +1,13 @@
-// tools/store-doctor.js — store.json 体检与瘦身（一次性维护工具，输出纯 ASCII 以兼容 PS5 控制台）
+// tools/store-doctor.js — 会话库体检与瘦身（一次性维护工具，输出纯 ASCII 以兼容 PS5 控制台）
+//
+// 真源感知（2026-12「用一会就卡」批次）：store.db meta.source='db' 时 **db 才是真源**，
+// store.json 只是切真源那一刻的旧快照。report/export 只读真源；trim-tools/trim-reasoning
+// 逐行写真源（复用 store-db.upsertRow 的空覆盖/合并闸与元数据列维护，不造第二把尺）。
+// 其余写命令（set-workspace/archive/fix-tools/redact-secrets）仍只认 JSON 路 —— db 真源下
+// 直接拒绝并说明（改旧快照 = 白改，应用根本不读它；这正是本批次要堵的坑）。
 //
 // 用法（在项目根目录，先完全退出 Sancho）：
-//   node tools/store-doctor.js report                      体检：体积/会话/图片/工具结果占比（只读，安全）
+//   node tools/store-doctor.js report                      体检：体积/会话/图片/工具结果占比（只读，安全；真源优先）
 //   node tools/store-doctor.js set-workspace <path>        改 settings.workspace（拒绝指向仓库自身）
 //   node tools/store-doctor.js export <sessionId|index>    完整导出某会话到桌面 JSON（保真，含图片 base64）
 //   node tools/store-doctor.js trim-tools [KB]             截断历史 tool_results 正文到 KB（默认 4），渲染安全
@@ -32,6 +38,7 @@ const path = require('path');
 const os = require('os');
 const blobs = require('../src/main/blobs');
 const secrets = require('../src/main/secrets'); // 模式表只许有一份（scan 与 redact 共用，见该文件头）
+const storeDb = require('../src/main/store-db'); // db 真源路的行写原语（upsertRow：空覆盖/合并闸与元数据列同一份实现）
 
 // —— 凭证扫描/清洗（隐私批次 9）——
 // 为什么放在这里而不是应用里：真库 59MB × 9 条模式，在「打开设置」时扫一遍会把主进程卡住一下，
@@ -113,9 +120,49 @@ const USERDATA = ['sancho', 'mini-chat'].map((n) => path.join(APPDATA_ROOT, n))
   .find((d) => fs.existsSync(path.join(d, 'store.json')) || fs.existsSync(path.join(d, 'store.db')))
   || path.join(APPDATA_ROOT, 'sancho');
 const STORE = path.join(USERDATA, 'store.json');
+const DBFILE = path.join(USERDATA, 'store.db');
 const DESKTOP = path.join(os.homedir(), 'Desktop');
 
 function die(msg) { console.error('[FAIL] ' + msg); process.exit(1); }
+
+/* ---- 真源感知（2026-12「用一会就卡」批次）----
+   store.db meta.source='db'（store.js loadFromDb 的准入判据，同一把尺）⇒ db 是真源，
+   store.json 只是切真源那一刻的旧快照。此前本工具全部命令只认 JSON：在 db 真源机器上
+   report 量的是三周前的旧库（读数撒谎），trim 写的是应用根本不读的快照（白改）。
+   打开失败不装懂：返回 null，调用方回落 JSON 路并明说。 */
+let dbTruth = null; // null=未判定；true=db 真源；false=JSON 真源/无 db
+function dbIsTruth() {
+  if (dbTruth !== null) return dbTruth;
+  dbTruth = false;
+  if (!fs.existsSync(DBFILE)) return false;
+  if (!storeDb.open(USERDATA)) {
+    console.log('[WARN] store.db exists but cannot be opened (' + storeDb.lastError() + '); falling back to store.json view.');
+    return false;
+  }
+  dbTruth = storeDb.getMeta('source') === 'db';
+  return dbTruth;
+}
+// db 真源下的整库视图（report/export/scan 这类只读消费方用）：行序即 ord，settings 原样。
+// 任何一行解不开就 die —— 半份视图会让 report 的占比与 blobs-gc 的孤儿判定撒谎。
+function readDbView() {
+  const rows = storeDb.readAllRows();
+  if (!rows) die('store.db read failed: ' + storeDb.lastError());
+  const sessions = [];
+  for (const r of rows) {
+    let s = null;
+    try { s = JSON.parse(r.payload); } catch { /* 下面统一 die */ }
+    if (!s || typeof s !== 'object') die('store.db row payload is not plain JSON (id=' + r.id + ') - encrypted or corrupt; refusing to guess.');
+    sessions.push(s);
+  }
+  let settings = {};
+  try { settings = JSON.parse(storeDb.readSettingsRaw() || '{}'); } catch { settings = {}; }
+  return { version: 3, settings, sessions };
+}
+// 写命令的 db 真源准入：加密态（整份密文/逐行密文）纯 node 解不开，一律拒绝（与 readStore 的 ENCRYPTED 闸同语义）
+function dbWritableOrDie() {
+  if (storeDb.getMeta('sessionsEnc')) die('sessions are ENCRYPTED in store.db (only the app can decrypt). Untick session-encryption in the app first.');
+  if (storeDb.getMeta('encMode') === 'per-session') die('store.db rows are per-session ENCRYPTED (only the app can decrypt). Untick session-encryption in the app first.');
+}
 
 function readStore() {
   if (!fs.existsSync(STORE)) die('store.json not found: ' + STORE);
@@ -139,6 +186,14 @@ function readStore() {
 
 function backup() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  // db 真源：备份真源本体（JSON 快照是旧的，备它等于没备）。WAL 先收进主库再拷，备份才是完整库。
+  if (dbIsTruth()) {
+    const dst = path.join(USERDATA, 'store.backup-' + stamp + '.db');
+    storeDb.close(); // checkpoint(TRUNCATE) + 关句柄；拷完重开
+    fs.copyFileSync(DBFILE, dst);
+    storeDb.open(USERDATA);
+    return dst;
+  }
   const dst = path.join(USERDATA, 'store.backup-' + stamp + '.json');
   fs.copyFileSync(STORE, dst);
   return dst;
@@ -148,6 +203,13 @@ function writeStore(s) {
   const tmp = STORE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(s, null, 2), 'utf8');
   fs.renameSync(tmp, STORE);
+}
+
+/* db 真源下「改完整库再写回」的写命令一律拒绝：它们只认 JSON 快照，改它 = 白改。
+   trim 两条已单独走 db 逐行路（cmdTrimToolsDb/cmdTrimReasoningDb）；其余命令等有需要再逐条接。 */
+function refuseDbWrite(cmd) {
+  die('store.db is the source of truth on this machine; "' + cmd + '" only rewrites the stale store.json snapshot.\n' +
+      '         The app would never read that change. Supported on db: report | export | trim-tools | trim-reasoning.');
 }
 
 // 写操作前的闸门：检测 Sancho 是否在运行（运行则退出时会 flush 覆盖改动）
@@ -173,8 +235,10 @@ function ensureClosed(note) {
     detail = 'pids ' + pids.join(', ');
   } catch (e) {
     // 探测本身失败（powershell 不可用等）→ 一律视为不安全，退回 mtime 启发式且从严
-    const age = (Date.now() - fs.statSync(STORE).mtimeMs) / 1000;
-    if (age < 60) { running = true; detail = 'store.json written ' + age.toFixed(0) + 's ago; process probe failed: ' + e.message.split('\n')[0]; }
+    // db 真源看 store.db 的 mtime（JSON 快照可能三周没动，拿它判「刚写过」永远放行 = 闸门失效）
+    const probeFile = dbIsTruth() ? DBFILE : STORE;
+    const age = (Date.now() - fs.statSync(probeFile).mtimeMs) / 1000;
+    if (age < 60) { running = true; detail = path.basename(probeFile) + ' written ' + age.toFixed(0) + 's ago; process probe failed: ' + e.message.split('\n')[0]; }
     else { console.log('[WARN] process probe failed (' + e.message.split('\n')[0] + '); falling back to mtime check.'); }
   }
   if (running) {
@@ -200,18 +264,29 @@ function msgBytes(m) {
 function kb(n) { return (n / 1024).toFixed(1); }
 
 function cmdReport() {
-  const raw = fs.readFileSync(STORE, 'utf8');
-  const s = JSON.parse(raw);
-  console.log('== store.json ==');
-  console.log('path          : ' + STORE);
+  const dbMode = dbIsTruth();
+  const s = dbMode ? readDbView() : readStore();
+  const truthFile = dbMode ? DBFILE : STORE;
+  console.log(dbMode ? '== store.db (source of truth) ==' : '== store.json ==');
+  console.log('path          : ' + truthFile);
   // 刻度（2026-10-19 修）：原来写的是 kb(raw.length) —— raw 是 fs.readFileSync(..., 'utf8') 读出来的
   // **字符串**，`.length` 数的是**字符**，而中文一个字符占 3 个字节 ⇒ 真库 115,030,134 字节被报成
   // 「92.14 MB」，少算约 16%。后果不是数字难看，是**读数会骗人**：我拿它和 `dir` 的字节数一对比，
   // 差点把「两次读数差了 17MB」当成「跑着的实例把库改小了（疑似丢数据）」写进 HANDOFF ——
   // 陷阱 75 的同一个形状：刻度错了，读数就是错的。所以这里改用磁盘字节数（与 dir / 资源管理器一致），
   // 下面按字段摊开的明细**仍按字符计**（它要的是「谁占大头」这个比例，不是绝对字节），标题已标明单位。
-  const diskBytes = fs.statSync(STORE).size;
+  const diskBytes = fs.statSync(truthFile).size;
   console.log('size          : ' + kb(diskBytes) + ' KB  (' + (diskBytes / 1048576).toFixed(2) + ' MB)  [磁盘字节数]');
+  if (dbMode) {
+    // db 文件含空闲页（删行/截断后不缩文件），payload 合计才是「内容真有多大」——两个数都给，别让刻度骗人
+    let payloadChars = 0;
+    for (const sess of (s.sessions || [])) payloadChars += JSON.stringify(sess).length;
+    console.log('payload total : ' + kb(payloadChars) + ' KB  [会话行 JSON 字符合计；db 文件还含空闲页/WAL]');
+    if (fs.existsSync(STORE)) {
+      const st = fs.statSync(STORE);
+      console.log('json snapshot : ' + kb(st.size) + ' KB, ' + st.mtime.toISOString().slice(0, 10) + '  [旧快照，应用不读它]');
+    }
+  }
   console.log('sessions      : ' + (s.sessions || []).length);
   console.log('workspace     : ' + JSON.stringify(s.settings.workspace || ''));
   console.log('model         : ' + (s.settings.model || '(none)'));
@@ -275,6 +350,10 @@ function cmdExport(s, key) {
   console.log('     id   : ' + sess.id);
   console.log('     file : ' + dst + '  (' + kb(fs.statSync(dst).size) + ' KB)');
 }
+// export 的入口分流：真源优先（db 真源下导出旧快照 = 导出三周前的历史，用户以为备份了最新）
+function cmdExportEntry(key) {
+  cmdExport(dbIsTruth() ? readDbView() : readStore(), key);
+}
 
 /* 截断的**唯一实现**（trim-tools 与 trim-reasoning 共用）—— 两条命令的差别只在「截哪个字段」，
    而「截成什么样」这件事一旦写成两份，迟早一份记住原长度、另一份忘了（本仓的老毛病：第二份真源）。
@@ -301,11 +380,14 @@ function trimText(cur, recorded, limit) {
   return { text: next, orig };
 }
 
-function cmdTrimTools(s, kbLimit) {
-  const limit = Math.max(1, kbLimit || 4) * 1024;
+/* ---- db 真源的两条截断（2026-12「用一会就卡」批次）----
+   与 JSON 路共用 trimText（截断形状唯一实现）；行写走 storeDb.upsertRow —— 空覆盖闸/
+   合并闸/元数据列维护全部原样生效，不在这里造第二套行写（陷阱 32）。
+   只写**真的截过**的行；一行没截就不写（幂等由 trimText 保证）。 */
+function trimSessionInPlace(sess, which, limit) {
   let n = 0, saved = 0;
-  for (const sess of (s.sessions || [])) {
-    for (const m of (sess.messages || [])) {
+  for (const m of (sess.messages || [])) {
+    if (which === 'tools') {
       if (!Array.isArray(m.tool_results)) continue;
       for (const r of m.tool_results) {
         const t = trimText(r.content, r.trimmedFrom, limit);
@@ -315,7 +397,47 @@ function cmdTrimTools(s, kbLimit) {
         r.trimmedFrom = t.orig;
         n++;
       }
+    } else {
+      const t = trimText(m.reasoning, m.reasoningTrimmedFrom, limit);
+      if (!t) continue;
+      saved += m.reasoning.length - t.text.length;
+      m.reasoning = t.text;
+      m.reasoningTrimmedFrom = t.orig;
+      n++;
     }
+  }
+  return { n, saved };
+}
+function cmdTrimDb(which, kbLimit) {
+  dbWritableOrDie();
+  const limit = Math.max(1, kbLimit || 4) * 1024;
+  const rows = storeDb.readAllRows();
+  if (!rows) die('store.db read failed: ' + storeDb.lastError());
+  let n = 0, saved = 0, rowsWritten = 0;
+  for (const r of rows) {
+    let sess = null;
+    try { sess = JSON.parse(r.payload); } catch { continue; } // 密文/脏行：上面 dbWritableOrDie 已拦加密，这里防御性跳过
+    if (!sess || typeof sess !== 'object') continue;
+    const t = trimSessionInPlace(sess, which, limit);
+    if (!t.n) continue;
+    if (!storeDb.upsertRow(r.id, r.ord, JSON.stringify(sess))) die('row write failed (id=' + r.id + '): ' + storeDb.lastError());
+    rowsWritten++;
+    n += t.n; saved += t.saved;
+  }
+  const label = which === 'tools' ? 'tool_result bodies' : 'reasoning trace(s)';
+  if (!n) { console.log('[OK] no ' + (which === 'tools' ? 'tool_result' : 'reasoning trace') + ' over ' + kbLimit + ' KB; nothing to trim.'); return; }
+  storeDb.close(); // checkpoint：把改动收进主库文件（否则体积读数只算 WAL 前的旧页）
+  console.log('[OK] trimmed ' + n + ' ' + label + ' (> ' + kbLimit + ' KB) in ' + rowsWritten + ' row(s), reclaimed ' + kb(saved) + ' KB');
+  if (which === 'reasoning') console.log('     note: reasoning is never re-sent to the API (only the on-screen "thinking" block loses its tail).');
+  console.log('     new store.db size: ' + kb(fs.statSync(DBFILE).size) + ' KB  [db 文件含空闲页，不缩文件属正常；内容体积看 report 的 payload total]');
+}
+
+function cmdTrimTools(s, kbLimit) {
+  const limit = Math.max(1, kbLimit || 4) * 1024;
+  let n = 0, saved = 0;
+  for (const sess of (s.sessions || [])) {
+    const t = trimSessionInPlace(sess, 'tools', limit);
+    n += t.n; saved += t.saved;
   }
   if (!n) { console.log('[OK] no tool_result over ' + kbLimit + ' KB; nothing to trim.'); return; }
   writeStore(s);
@@ -341,14 +463,8 @@ function cmdTrimReasoning(s, kbLimit) {
   const limit = Math.max(1, kbLimit || 4) * 1024;
   let n = 0, saved = 0;
   for (const sess of (s.sessions || [])) {
-    for (const m of (sess.messages || [])) {
-      const t = trimText(m.reasoning, m.reasoningTrimmedFrom, limit);
-      if (!t) continue;
-      saved += m.reasoning.length - t.text.length;
-      m.reasoning = t.text;
-      m.reasoningTrimmedFrom = t.orig;
-      n++;
-    }
+    const t = trimSessionInPlace(sess, 'reasoning', limit);
+    n += t.n; saved += t.saved;
   }
   if (!n) { console.log('[OK] no reasoning trace over ' + kbLimit + ' KB; nothing to trim.'); return; }
   writeStore(s);
@@ -401,7 +517,7 @@ function cmdFixTools(s) {
 // 用途：不写磁盘就能确认「协议配平」防线是否覆盖当前数据（悬空 0 = 发请求不会再报 400）。
 function cmdCheckWire() {
   const { toWireMessages } = require('../src/main/chat-service.js');
-  const s = readStore();
+  const s = dbIsTruth() ? readDbView() : readStore();
   let bad = 0, totalDangling = 0, totalOrphan = 0;
   const perSess = [];
   for (const sess of (s.sessions || [])) {
@@ -538,18 +654,36 @@ function main() {
   const [cmd, ...args] = process.argv.slice(2);
   if (!cmd || cmd === 'report') { cmdReport(); return; }
   if (cmd === 'check-wire') { cmdCheckWire(); return; } // 只读，不写 store
-  if (cmd === 'scan-secrets') { cmdScanSecrets(readStore()); return; } // 只读，不写 store
-  if (cmd === 'redact-secrets') { cmdRedactSecrets(readStore(), process.argv.includes('--yes')); return; } // 闸门在函数内（--yes 才需要）
-  if (cmd === 'export') { cmdExport(readStore(), args[0]); return; } // 只读，不写 store
-  if (cmd === 'blobs-gc') { cmdBlobsGc(readStore(), process.argv.includes('--yes')); return; } // 闸门在函数内（只删才需要）
-  if (cmd === 'set-workspace' || cmd === 'trim-tools' || cmd === 'trim-reasoning' || cmd === 'archive' || cmd === 'fix-tools') {
+  if (cmd === 'scan-secrets') { cmdScanSecrets(dbIsTruth() ? readDbView() : readStore()); return; } // 只读，真源优先
+  if (cmd === 'redact-secrets') {
+    if (dbIsTruth()) refuseDbWrite('redact-secrets'); // 只认 JSON 快照的写命令：db 真源下白改，拒绝
+    cmdRedactSecrets(readStore(), process.argv.includes('--yes')); return;
+  }
+  if (cmd === 'export') { cmdExportEntry(args[0]); return; } // 只读，真源优先
+  if (cmd === 'blobs-gc') { cmdBlobsGc(dbIsTruth() ? readDbView() : readStore(), process.argv.includes('--yes')); return; } // 引用集必须来自真源，否则新会话的图全成「孤儿」
+  if (cmd === 'trim-tools' || cmd === 'trim-reasoning') {
+    ensureClosed();
+    const which = cmd === 'trim-tools' ? 'tools' : 'reasoning';
+    if (dbIsTruth()) {
+      const bk = backup();
+      console.log('[OK] backup -> ' + bk);
+      cmdTrimDb(which, Number(args[0]) || 4);
+    } else {
+      const s = readStore();
+      const bk = backup();
+      console.log('[OK] backup -> ' + bk);
+      if (which === 'tools') cmdTrimTools(s, Number(args[0]) || 4);
+      else cmdTrimReasoning(s, Number(args[0]) || 4);
+    }
+    return;
+  }
+  if (cmd === 'set-workspace' || cmd === 'archive' || cmd === 'fix-tools') {
+    if (dbIsTruth()) refuseDbWrite(cmd);
     ensureClosed();
     const s = readStore();
     const bk = backup();
     console.log('[OK] backup -> ' + bk);
     if (cmd === 'set-workspace') cmdSetWorkspace(s, args[0]);
-    else if (cmd === 'trim-tools') cmdTrimTools(s, Number(args[0]) || 4);
-    else if (cmd === 'trim-reasoning') cmdTrimReasoning(s, Number(args[0]) || 4);
     else if (cmd === 'fix-tools') cmdFixTools(s);
     else if (cmd === 'archive') cmdArchive(s, args[0]);
     return;

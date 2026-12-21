@@ -71,8 +71,9 @@ function runGcFromCopy(profile, args) {
   fs.copyFileSync(DOCTOR, path.join(copy, 'tools', 'store-doctor.js'));
   fs.copyFileSync(path.join(root, 'src', 'main', 'blobs.js'), path.join(copy, 'src', 'main', 'blobs.js'));
   // 工具新加的 require 要跟着搬（否则副本里 MODULE_NOT_FOUND，整条写盘路径测不到）——
-  // 2026-09-18 就因漏搬 secrets.js 红过一次（隐私批次 9）
+  // 2026-09-18 就因漏搬 secrets.js 红过一次（隐私批次 9）；2026-12 真源感知批次新增 store-db.js
   fs.copyFileSync(path.join(root, 'src', 'main', 'secrets.js'), path.join(copy, 'src', 'main', 'secrets.js'));
+  fs.copyFileSync(path.join(root, 'src', 'main', 'store-db.js'), path.join(copy, 'src', 'main', 'store-db.js'));
   const env = Object.assign({}, process.env, { APPDATA: profile.tmp });
   delete env.ELECTRON_RUN_AS_NODE;
   const r = spawnSync(process.execPath, [path.join(copy, 'tools', 'store-doctor.js'), 'blobs-gc'].concat(args || []), {

@@ -70,6 +70,7 @@ const NODE_TESTS = [
   'test-localdata.js', // 本地数据总览与清理：保留期取交集 + 只删自己的文件 + 孤儿护栏（假 userData）
   'test-secrets.js', // 会话正文里的疑似凭证：模式表（含假阳）+ store-doctor 的 scan-secrets（只读且不回显明文）/ redact-secrets（默认 DRY-RUN、--yes 才写）
   'test-store-doctor-trim.js', // store-doctor 的两条截断命令（trim-tools / trim-reasoning）：保留头 N KB + 标记 + 原字节数留档、恰好等于档位的不截（> 才截）、**二次运行幂等**（不重贴标记、不把原字节数改小）、写盘前的备份与改动前逐字节相同、脏数据（数字/null）不被改写、加密库直接拒绝、**本仓库直跑被 ensureClosed 挡住**
+  'test-store-doctor-db.js', // store-doctor 真源感知（2026-12「用一会就卡」批次）：db 真源下 report 量的是 store.db 不是旧快照、trim 逐行写真源（快照逐字节不动 + 备份是 .db + 二次幂等）、export 读真源、加密态拒绝、其余写命令明确拒绝不静默白改、source=json 机器语义一字不变
   'test-store-db.js', // SQLite 影子库对账（迁移阶段 1）：影子读回 == store.json 落盘副本（同源 diskPayload，不重算三件套）+ 掩码/临时会话过滤同源 + 锁定态影子一字不动 + **失败隔离**（mirror 抛错/返回 false 都不许把 saveNow 带走）+ 幂等不堆行 + flush 收口重开读回
   'test-store-db-primary.js', // SQLite 切真源（迁移阶段 ②a，未加密 opt-in）：默认不切零行为变化 + 迁移行数校验 + store.json 留快照逐字节不动 + **单行写只动那一行别的行逐字节不动** + 掩码同源 + 临时会话不落 + 结构性操作全量行写 + 回滚切回 JSON + 加密库/锁定态拒绝切 + 迁移幂等
   'test-store-bg-migrate.js', // 启动后台分片迁移（陷阱 82 启动版）：startBackgroundMigration 立即返回不卡开机 + 每片字节预算（含对账跳过的行）+ 搬完对账全平才切真源 + 迁移期间保存（mirror 盖旧值）对账补搬 + flush/init 停表后 JSON 仍是真源重启重搬 + 加密库/重复启动/已切拒绝 + 真库量级单片 ≪ 整库同步
