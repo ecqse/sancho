@@ -149,7 +149,9 @@ function encryptSessionsForDisk(sessions) {
 // 老库快照里已存在的键**不主动删**（那是用户账本的一部分，删键=毁账）；只是不再内置补齐。
 // 千问新模型不往这张表里加 —— 走「同步官方价」（price-sync，只补缺键）；DeepSeek 官方价变动改这里。
 const DEFAULT_PRICING = {
-  'qwen3.8-max': { input: 12, output: 36, currency: 'CNY', note: '综合推理最强，复杂任务与长链思考' },
+  /* 缓存命中价 1.5 来自官方定价页（2026-12-21 用户截图：输入 12 / 输入(缓存命中) 1.5 / 输出 36）。
+     与 qwen4-max 同一条理由：长对话输入大头是命中，不列就按 12 全价计、虚高近八倍。 */
+  'qwen3.8-max': { input: 12, cacheInput: 1.5, output: 36, currency: 'CNY', note: '综合推理最强，复杂任务与长链思考；官方 12/1.5/36（入未命中/入命中/出）' },
   'qwen-plus': { input: 2, output: 6, currency: 'CNY', note: '均衡性价比，日常通用' },
   'qwen-flash': { input: 0, output: 0, currency: 'CNY', note: '响应极快近乎免费，简单问答' },
   /* DeepSeek 官方价订正（2026-12 计量面板重做第二刀，用户「一样的卡和废」的「废」）：
@@ -202,6 +204,9 @@ const LEGACY_BUILTIN_PRICING = {
      快照一次性订正成 10/0.5/30；用户改过任何字段（含 note）都不动。订正后不再全等 → 幂等。 */
   'qwen4-max': { input: 10, output: 30, currency: 'CNY', note: '千问4旗舰，官方 10/30（≤1M 档）' },
 };
+/* qwen3.8-max 旧快照缺缓存命中价（官方 1.5，定价页 2026-12-21 用户截图）：老内置/早期快照是
+   12/36 且 note 空。与旧形状逐字段全等才订正；用户改过任何字段都不动。订正后不再全等 → 幂等。 */
+LEGACY_BUILTIN_PRICING['qwen3.8-max'] = { input: 12, output: 36, currency: 'CNY', note: '' };
 function samePriceEntry(a, b) {
   return !!a && typeof a === 'object' && a.input === b.input && a.output === b.output
     && (a.currency || 'CNY') === b.currency && (a.note || '') === b.note && a.cacheInput == null;
