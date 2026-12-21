@@ -10,7 +10,9 @@
 //   ⑤ --list 列档案与体积；_backup-* 不参与检索；
 //   ⑥ 闸门按**字节**计（陷阱 103：中文 1 字符 3 字节，字符口径会让闸门虚设一倍）——
 //     夹具钉「字符数不超但字节超」：大段必须真截断、宽词总输出必须真的 ≤24KB+概要；
-//   ⑦ CHANGELOG-batches.md（根目录 329KB 流水账）也在检索范围，--file 可限定它。
+//   ⑦ CHANGELOG-batches.md（根目录 329KB 流水账）也在检索范围，--file 可限定它；
+//   ⑧ 截断不许吞关键词（陷阱 104）：超限段取**命中居中窗口**，输出必须含所查词；
+//     陷阱 N 特例取头 4KB+尾 2KB，尾行（修法结论）必须在——「hits=1 却看不见词」是假答案。
 // 夹具 = 真档案（docs/notes/ 不入库，公开克隆由 run-tests 打 SKIP）。只读，不写任何文件。
 const fs = require('fs');
 const path = require('path');
@@ -68,7 +70,7 @@ const run = (...args) => spawnSync(process.execPath, [path.join(root, 'tools', '
   // 旧断言「要么全文要么带声明」在字符口径下「全文放行」也算过 —— 正是漏网形状，这里钉死字节。
   const r = run('--file', 'codemap-app-index.md', 'cvHeightLedger');
   check('大段命中：字节超 6KB 必须截断且带 read_file 指路（字符数不超不算装下）',
-    r.status === 0 && /…（本段超 6KB 截断，全文 read_file docs\/notes\/codemap-app-index\.md start_line=\d+/.test(r.stdout), { status: r.status, bytes: Buffer.byteLength(r.stdout, 'utf8') });
+    r.status === 0 && /…（本段超 6KB，已取命中「cvHeightLedger」居中窗口；全文 read_file docs\/notes\/codemap-app-index\.md start_line=\d+/.test(r.stdout), { status: r.status, bytes: Buffer.byteLength(r.stdout, 'utf8') });
   // 总预算：宽词多段命中。概要行会列未展示段的出处（本身占体积），放宽到 24KB + 8KB 概要余量；
   // 关键是**必须真的停了**（有未展示声明），而不是字符口径下放行 48KB。
   const wide = run('批次');
@@ -89,7 +91,11 @@ const run = (...args) => spawnSync(process.execPath, [path.join(root, 'tools', '
   if (bigIdx >= 0) {
     const num = /^(\d+[a-z]?)\./.exec(traps[starts[bigIdx]])[1];
     const r2 = run('陷阱', num);
-    check(`陷阱 ${num}（字节超 6KB）：截断声明 + 指路行号`, r2.status === 0 && /…（本条超 6KB 截断，全文 read_file docs\/notes\/codemap-traps\.md start_line=\d+/.test(r2.stdout), { status: r2.status });
+    check(`陷阱 ${num}（字节超 6KB）：头尾截断声明 + 指路行号`, r2.status === 0 && /…（本条超 6KB，头 4KB \+ 尾 2KB；尾段起于第 \d+ 行，全文 read_file docs\/notes\/codemap-traps\.md start_line=\d+/.test(r2.stdout), { status: r2.status });
+    // 陷阱 104：截头会吞尾行（修法结论）——尾行必须真的在输出里
+    const end = bigIdx + 1 < starts.length ? starts[bigIdx + 1] : traps.length;
+    const lastLine = traps.slice(starts[bigIdx], end).filter((l) => l.trim()).pop().trim();
+    check(`陷阱 ${num}：尾行（结论）在输出里（截头吞尾 = 假答案）`, r2.stdout.includes(lastLine), { lastLine: lastLine.slice(0, 60) });
   } else {
     const r2 = run('陷阱', '5');
     check('陷阱特例：无超 6KB 条目时小条全文（口径自检）', r2.status === 0 && !/截断/.test(r2.stdout));
@@ -116,6 +122,51 @@ if (fs.existsSync(path.join(root, 'CHANGELOG-batches.md'))) {
   check('--file 缺值 → exit 2 + 明说（不把 undefined 当档案名）', noVal.status === 2 && /--file/.test(noVal.stderr), { status: noVal.status });
 } else {
   console.log('  skip CHANGELOG-batches.md 不在（公开克隆属正常）');
+}
+
+// --- ⑦ 截断不许吞关键词（陷阱 104）：动态找「全文件唯一、且在超 6KB 段尾部」的词 ---
+{
+  // 复刻段切分（与 note.js 同规则），在真档案里找漏网形状的活夹具：
+  // 词只出现一次 + 落在段头 6KB 之外 ⇒ 截头实现必吞词，居中窗口必含词。
+  const segsOf = (lines) => {
+    const segs = []; let cur = null;
+    const push = () => { if (cur && cur.text.trim()) segs.push(cur); cur = null; };
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      if (!l.trim()) { push(); continue; }
+      if (/^#{1,6}\s/.test(l)) { push(); cur = { start: i + 1, text: l }; push(); continue; }
+      if (/^(\||[-*]\s|\d+[a-z]?\.\s)/.test(l) || !cur) { push(); cur = { start: i + 1, text: l }; continue; }
+      cur.text += '\n' + l;
+    }
+    push(); return segs;
+  };
+  const cutB = (s, max) => {
+    if (Buffer.byteLength(s, 'utf8') <= max) return s;
+    let lo = 0, hi = s.length;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (Buffer.byteLength(s.slice(0, mid), 'utf8') <= max) lo = mid; else hi = mid - 1; }
+    return s.slice(0, lo);
+  };
+  let fixture = null;
+  for (const f of fs.readdirSync(NOTES).filter((x) => x.endsWith('.md') && !x.startsWith('_backup-')).sort()) {
+    const text = fs.readFileSync(path.join(NOTES, f), 'utf8');
+    for (const s of segsOf(text.split('\n'))) {
+      if (Buffer.byteLength(s.text, 'utf8') <= 6 * 1024) continue;
+      const head = cutB(s.text, 6 * 1024).toLowerCase();
+      const tail = s.text.slice(cutB(s.text, 6 * 1024).length);
+      const w = [...new Set(tail.match(/[A-Za-z_][A-Za-z0-9_]{7,}/g) || [])]
+        .find((x) => !head.includes(x.toLowerCase()) && text.split(x).length === 2);
+      if (w) { fixture = { f, word: w, start: s.start }; break; }
+    }
+    if (fixture) break;
+  }
+  if (fixture) {
+    const r = run('--file', fixture.f, fixture.word);
+    check(`词在段尾（${fixture.f}:${fixture.start} 查 ${fixture.word}）：输出必须含所查词（截头吞词 = 假答案）`,
+      r.status === 0 && r.stdout.toLowerCase().includes(fixture.word.toLowerCase()), { status: r.status, hits: (r.stdout.match(/NOTE hits=\d+/) || ['?'])[0] });
+    check('居中窗口：声明含「居中窗口」+ 窗口行号指路', /已取命中「[^」]+」居中窗口/.test(r.stdout) && /（窗口起于第 \d+ 行）/.test(r.stdout));
+  } else {
+    console.log('  skip 段尾唯一词夹具（档案里没有这个形状了——盲区被拆段消灭属好事）');
+  }
 }
 
 console.log('');

@@ -7,7 +7,8 @@
 //   · `note.js <关键词>...`  → 全部档案（含 CHANGELOG-batches.md）按字面量（不分大小写）找，
 //     回「命中所在的段」。段边界 = 空行分隔的块 / 标题行 / 表格行 / 列表项（含缩进续行）。
 // 预算闸门（两道，绝不静默截断；按**字节** Buffer.byteLength 计——中文 1 字符 3 字节，陷阱 103）：
-// 单段上限 6KB（超了按字节截断 + 指路 read_file 原文件），总输出上限 24KB（超了停下列出
+// 单段上限 6KB（超了取**命中居中窗口**——截头会把段尾的关键词吞掉，hits=1 却看不见词，陷阱 104；
+// 陷阱 N 特例无关键词，取头 4KB + 尾 2KB，结论常在尾部），总输出上限 24KB（超了停下列出
 // 「还有 N 段未展示」+ 每段所在文件:行号，让人缩关键词）。
 // 退出码：0 = 有命中；1 = 无命中（明说，不给「看起来没事」的空输出）；2 = 用法错/档案缺失。
 //
@@ -68,6 +69,24 @@ function cutBytes(s, max) {
   return s.slice(0, lo);
 }
 
+// 命中居中窗口（陷阱 104）：截头会把段尾的关键词吞掉——hits=1 却看不见词，比报错更糟。
+// 以首个命中词为中心取 max 字节，前后各留一半；窗口起点尽量对齐行首（声明里的行号才准）。
+function windowBytes(s, needle, max) {
+  const total = Buffer.byteLength(s, 'utf8');
+  if (total <= max) return { text: s, lineOff: 0, cut: false };
+  const at = needle ? s.toLowerCase().indexOf(needle.toLowerCase()) : -1;
+  const center = at >= 0 ? at : 0;
+  let start = Math.max(0, center - (max >> 1));
+  if (start > 0) { const nl = s.lastIndexOf('\n', start); if (nl >= 0 && start - nl < 400) start = nl + 1; }
+  let lo = start, hi = s.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (Buffer.byteLength(s.slice(start, mid), 'utf8') <= max) lo = mid; else hi = mid - 1;
+  }
+  const lineOff = (s.slice(0, start).match(/\n/g) || []).length;
+  return { text: (start > 0 ? '…\n' : '') + s.slice(start, lo) + (lo < s.length ? '\n…' : ''), lineOff, cut: true };
+}
+
 // ---- 特例：`陷阱 N` → 只回那一条（编号行到下一条编号行为止，含缩进续行）----
 if (terms[0] === '陷阱' && /^\d+[a-z]?$/.test(terms[1] || '')) {
   const f = 'codemap-traps.md';
@@ -79,9 +98,14 @@ if (terms[0] === '陷阱' && /^\d+[a-z]?$/.test(terms[1] || '')) {
   while (b < L.length && !/^\d+[a-z]?\.\s/.test(L[b])) b++;
   const body = L.slice(a, b).join('\n');
   console.log(`[${f}:${a + 1}]`);
-  console.log(Buffer.byteLength(body, 'utf8') > SEG_MAX
-    ? cutBytes(body, SEG_MAX) + `\n…（本条超 6KB 截断，全文 read_file ${relOf(f)} start_line=${a + 1}）`
-    : body);
+  if (Buffer.byteLength(body, 'utf8') > SEG_MAX) {
+    // 无关键词可居中：头 4KB + 尾 2KB（陷阱条目「病灶在头、修法在尾」，只截头会吞结论，陷阱 104）
+    const head = cutBytes(body, SEG_MAX - 2 * 1024);
+    const tailAll = body.slice(head.length);
+    const tailKeep = cutBytes(tailAll.split('').reverse().join(''), 2 * 1024).split('').reverse().join('');
+    const tailStart = a + 1 + (body.slice(0, body.length - tailKeep.length).match(/\n/g) || []).length;
+    console.log(head + `\n…（本条超 6KB，头 4KB + 尾 2KB；尾段起于第 ${tailStart} 行，全文 read_file ${relOf(f)} start_line=${a + 1}）\n` + tailKeep);
+  } else console.log(body);
   process.exit(0);
 }
 
@@ -111,9 +135,10 @@ for (const f of files) {
     const low = s.text.toLowerCase();
     if (!needles.every((n) => low.includes(n))) continue;
     hits++;
-    let body = s.text;
-    if (Buffer.byteLength(body, 'utf8') > SEG_MAX) body = cutBytes(body, SEG_MAX) + `\n…（本段超 6KB 截断，全文 read_file ${relOf(f)} start_line=${s.start}）`;
-    const chunk = `[${f}:${s.start}]\n${body}\n`;
+    const w = windowBytes(s.text, needles[0], SEG_MAX);
+    let body = w.text;
+    if (w.cut) body += `\n…（本段超 6KB，已取命中「${terms[0]}」居中窗口；全文 read_file ${relOf(f)} start_line=${s.start + w.lineOff}）`;
+    const chunk = `[${f}:${s.start}]` + (w.cut ? `（窗口起于第 ${s.start + w.lineOff} 行）` : '') + `\n${body}\n`;
     const cb = Buffer.byteLength(chunk, 'utf8');
     if (bytes + cb > OUT_MAX) { rest.push(`${f}:${s.start}`); continue; }
     process.stdout.write(chunk + '\n');
