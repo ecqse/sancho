@@ -779,7 +779,13 @@ console.log('\n[组 5] 表格：坏表要救回来，救不回来的部分必须
    菜单是用户唯一能核对的凭据。 */
 console.log('\n[组 6] 会话级接口绑定：绑定优先 / 不绑回落全局 / 指向已删也回落 / 模型不串号 / 菜单照实打勾');
 {
-  const { ctx, dom } = makeSandbox({ saveOneSession: () => true, saveSessions: () => undefined });
+  // saveSettings 是给「删接口」那半组的：persistProviderChanges 会 api.saveSettings(...).then(...)，
+  // 桩缺它就是一个 undefined.then 的 TypeError（桩自己造出来的失败，不是产品的问题）
+  const { ctx, dom } = makeSandbox({
+    saveOneSession: () => true,
+    saveSessions: () => undefined,
+    saveSettings: async () => ({ ok: true }),
+  });
   const PROVS = [
     { id: 'pa', name: 'A家', baseUrl: 'https://a.example/v1', apiKey: 'sk-a', model: 'a-model', protocol: 'openai' },
     { id: 'pb', name: 'B家', baseUrl: 'https://b.example/v1', apiKey: 'sk-b', model: 'b-model', protocol: 'openai' },
@@ -848,6 +854,44 @@ console.log('\n[组 6] 会话级接口绑定：绑定优先 / 不绑回落全局
   setSettings(ctx, Object.assign({}, BASE_SETTINGS, { providers: [PROVS[0]], activeProviderId: 'pa', model: 'a-model' }));
   check('只有一个接口 → 菜单里没有「接口」那节', menuOf('s1').texts.indexOf('接口') < 0, menuOf('s1').texts);
   check('只有一个接口（且没绑）→ 会话照旧用那唯一一家', inCtx(ctx, 'sessionProvider(state.sessions[0]).id') === 'pa');
+
+  /* ---- 删接口：绑着它的会话要报数（回落方向安全，但「发给谁」被改了不能静默） ----
+     这里两半都要钉：一半是「有绑定 → 必须说话」（否则用户只会发现回复换了家/换了模型）；
+     另一半是「没绑定 → 不许喊狼来了」（一条空提示和一条假提示同样坏）。 */
+  // ⚠ bind() 是真 boot 里 await getState() **之后**才跑的，而桩的 getState 永不返回 ⇒
+  // 不手动绑这一次，#del-provider 上根本没有监听器，点下去什么都不发生（那两条断言就会
+  // 变成「测了个空」——本组第一次就是这么红的，三条全红正是它暴露出来的）。
+  let delBindOk = true;
+  try { ctx.bind(); } catch (e) { delBindOk = false; console.log('      bind() 抛了：' + e.message); }
+  check('bind() 跑完没抛（删接口这条路要先真的挂上监听器）', delBindOk);
+  setSettings(ctx, Object.assign({}, BASE_SETTINGS, { providers: PROVS, activeProviderId: 'pb', model: 'b-model' }));
+  setState(ctx, 'sessions = ' + JSON.stringify([
+    { id: 's1', title: '跟随全局', updatedAt: 300, messages: [] },
+    { id: 's2', title: '绑了 B 家', updatedAt: 200, providerId: 'pb', messages: [] },
+    { id: 's3', title: '也绑了 B 家', updatedAt: 100, providerId: 'pb', messages: [] },
+  ]));
+  const toastEl = dom.nodeById('toast');
+  toastEl.textContent = '';
+  await dom.fire(dom.nodeById('del-provider'), 'click');
+  check('删掉「B家」→ toast 报出受影响的会话数（2 个绑着它）与后果（已回落跟随全局）',
+    /B家/.test(toastEl.textContent) && /2 个会话/.test(toastEl.textContent) && /回落/.test(toastEl.textContent),
+    toastEl.textContent);
+  check('删掉「B家」→ 接口真没了、激活项落到剩下那家',
+    inCtx(ctx, 'state.settings.providers.length') === 1 && inCtx(ctx, 'state.settings.activeProviderId') === 'pa');
+  check('删掉「B家」→ **不**改写那些会话（惰性字段留着：save-one 要带正文，代价不该付）',
+    inCtx(ctx, 'state.sessions.filter((s) => s.providerId === "pb").length') === 2);
+  check('删掉「B家」→ 取值链当场回落全局（provider 与 model 一起，不留悬空）',
+    inCtx(ctx, 'boundProvider(state.sessions[1])') === null &&
+    inCtx(ctx, 'sessionProvider(state.sessions[1]).id') === 'pa' &&
+    inCtx(ctx, 'sessionModel(state.sessions[1])') === 'a-model');
+  // 没人绑着它：删了不该弹提示（空提示与假提示同样坏）
+  setSettings(ctx, Object.assign({}, BASE_SETTINGS, { providers: PROVS, activeProviderId: 'pb', model: 'b-model' }));
+  setState(ctx, 'sessions = ' + JSON.stringify([{ id: 's1', title: '跟随全局', updatedAt: 300, messages: [] }]));
+  toastEl.textContent = '';
+  await dom.fire(dom.nodeById('del-provider'), 'click');
+  check('删掉没人绑的接口 → 不弹 toast（不喊狼来了）',
+    toastEl.textContent === '', toastEl.textContent);
+  try { inCtx(ctx, 'Feedback.hideToast()'); } catch { /* 收起 toast 的 4s 定时器，别让进程白等 */ }
   try { ctx.saveNow(); } catch { /* 落盘出口在桩上是空转，这里只为不留着 600ms 的定时器 */ }
 }
 
