@@ -106,6 +106,9 @@ node tools/upload-audit.js --release  # before a release: this version's artifac
 - **Red = blocked**: a file `.gitignore` says to ignore but git still tracks (`git add -f` / renamed around it),
   credential-shaped strings outside test fixtures, your real local username, files named like personal
   documents, phone numbers.
+- A fifth axis covers **history**: paths that appeared in the commits this push would carry but are no longer
+  in the tree get the same two checks — so "commit by mistake, then delete and commit again" is **not** a fix
+  (that commit still leaves the machine; you have to rewrite that part of history).
 - **Yellow = take a look**: sentinel strings under `test/`, placeholder user segments in `X:\Users\<seg>`,
   non-reserved-domain emails, and **binaries that cannot be content-scanned**.
 - The push-time gate is wired as a git hook: `git config core.hooksPath .githooks` (once per clone).

@@ -5,6 +5,8 @@
 # 为什么拦在 push 而不是 commit：commit 是本地动作，push 才是「出门」—— 一次 push 可能带上几十个
 #   提交（本仓实测 49 个）。pre-commit 只能看见当次改的那几个文件，看不见这一路上攒的全部。
 # 判据与理由写在 tools/upload-audit.js 的头注释里（红=拦 / 黄=过目 / 退出码 0·1·2）。
+# 五道判据里第五道是**历史面**：出门的那段提交区间里出现过、现在已不在树上的路径也要过一遍 ——
+# 所以「误提交了，删掉再提交」不算处理完（删文件不顶事，得改写那段历史）。
 # 逃生口照实写在这儿，免得有人把「拦住了」当成故障：
 #   git push --no-verify
 #   —— 用了它请在当次汇报里说清绕过了什么；一次不说，它就会变成默认。
@@ -15,7 +17,20 @@ if ! command -v node >/dev/null 2>&1; then
   echo "            装了 node 再推；确需上传：git push --no-verify" >&2
   exit 1
 fi
-node "$root/tools/upload-audit.js"
+# 历史面的起点 = **这次真要推的那几个 local sha**（git 从 stdin 传给钩子）。不用 HEAD 顶替：
+# 推的可能不是当前分支。删分支那一行 local sha 是全 0，跳过。
+revs=""
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+  case "$local_sha" in
+    0000000000000000000000000000000000000000|"") continue ;;
+  esac
+  revs="${revs}${revs:+,}${local_sha}"
+done
+if [ -n "$revs" ]; then
+  node "$root/tools/upload-audit.js" --revs "$revs"
+else
+  node "$root/tools/upload-audit.js"
+fi
 rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "" >&2

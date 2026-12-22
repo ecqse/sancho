@@ -46,6 +46,12 @@ const out = (r) => (r.stdout || '') + (r.stderr || '');
 const KEY = 'sk-' + 'Q7mZk2Lp9Rt4Xv8Bc3Nd6Wf1q';
 
 /* ---------------- 夹具 ---------------- */
+/* 提交一笔（历史面的夹具必须真提交，才造得出「误提交 → 删掉再提交」那个形状） */
+function commitAll(dir, msg) {
+  execSync('git -c user.email=a@example.com -c user.name=a -c core.autocrlf=false commit -q -m "' + msg + '"', { cwd: dir });
+}
+const sha = (dir, rev) => execSync('git rev-parse ' + rev, { cwd: dir, encoding: 'utf8' }).trim();
+
 function mkrepo(name, files, forceAdd) {
   const dir = path.join(TMP, name);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -150,6 +156,71 @@ try {
   check('手机号 → exit 1', r.status === 1, r.status);
   check('报了手机号形态', /手机号形态/.test(out(r)), out(r).slice(0, 300));
 
+  /* ---- A8 历史面（判据⑤）：删掉再提交 ≠ 处理完 ---- */
+  console.log('A8 历史面：误提交后删掉再提交，push 照样带出门');
+  // 为什么要钉：①~④ 问的是 git ls-files（现在还挂在树上的文件），而「误提交 → 发现 → 删掉再提交」
+  // 这个最常见的补救动作做完之后它们全绿 —— 2026-12-22 实测过：删掉后 exit=0 / VERDICT 绿，
+  // 可 `git rev-list --all --objects` 里那个路径仍取得到。判据不是判错了，是问错了对象。
+  d = mkrepo('history-removed', { '.gitignore': '*.pdf\n', 'readme.txt': 'hello\n' });
+  commitAll(d, 'init');
+  fs.writeFileSync(path.join(d, '简历-投递版.html'), '<html>张三</html>\n');
+  execSync('git -c core.autocrlf=false add -A', { cwd: d });
+  commitAll(d, 'oops');
+  fs.unlinkSync(path.join(d, '简历-投递版.html'));      // 发现后「删掉再提交」——树上看不见了
+  execSync('git -c core.autocrlf=false add -A', { cwd: d });
+  commitAll(d, 'remove personal file');
+  r = run(['--root', d]);
+  check('删掉再提交 → 仍然 exit 1（不因树上没有就放过）', r.status === 1, r.status + ' ' + out(r).slice(0, 200));
+  check('说清是「历史里出现过、已不在树上」', /历史里出现过、现在已不在树上/.test(out(r)), out(r).slice(0, 400));
+  check('仍然点名命中词', /命中词 简历/.test(out(r)), out(r).slice(0, 400));
+  check('并说清了正确处置是改写历史（不是删文件）', /改写那段历史/.test(out(r)), out(r).slice(0, 400));
+
+  /* ---- A9 历史面无假阳性：干净仓库 / 普通改名 / 还没提交 ---- */
+  console.log('A9 历史面不许误伤');
+  d = mkrepo('history-clean', { '.gitignore': '*.pdf\n', 'readme.txt': 'hello\n' });
+  commitAll(d, 'init');
+  r = run(['--root', d]);
+  check('干净仓库（有提交）→ exit 0', r.status === 0, r.status + ' ' + out(r).slice(0, 300));
+  check('报告里写出了历史面这一段的规模', /历史面（起点 HEAD）/.test(out(r)), out(r).slice(-300));
+
+  d = mkrepo('history-rename', { '.gitignore': '*.pdf\n', 'src/old-name.js': 'const a = 1;\n' });
+  commitAll(d, 'init');
+  execSync('git mv src/old-name.js src/new-name.js', { cwd: d });
+  commitAll(d, 'rename');
+  r = run(['--root', d]);
+  check('普通改名（旧路径已不在树上）→ 不误伤，exit 0', r.status === 0, r.status + ' ' + out(r).slice(0, 300));
+
+  d = mkrepo('history-nocommit', { '.gitignore': '*.pdf\n', 'readme.txt': 'hello\n' }); // 有 add 没 commit
+  r = run(['--root', d]);
+  check('还没有提交的仓库 → exit 0 且不报黄', r.status === 0 && !/历史面没审成|没有解析得出提交/.test(out(r)),
+    r.status + ' ' + out(r).slice(-300));
+  check('如实说明「没有历史可扫」', /没有提交，没有历史可扫/.test(out(r)), out(r).slice(-300));
+
+  /* ---- A10 --revs：审的是**要推的那个 ref**，不是「所有本地分支」 ---- */
+  console.log('A10 --revs：另开一个没合并的分支带着私人文件，推 master 不该红、推它才红');
+  // 为什么要钉：本仓真有一个未合并的本地分支 dev-history-backup，`--all` 把它的历史也算进「要出门的」，
+  // 于是本地笔记（CHANGELOG-batches.md / CODEMAP.md / HANDOFF.md…）被点名成红 —— 推 master 时它们不会出门。
+  // 口径错了就会整天喊狼来了，喊久了这道闸就没人看了。
+  d = mkrepo('history-branch', { '.gitignore': '*.pdf\n', 'readme.txt': 'hello\n' });
+  commitAll(d, 'init');
+  execSync('git checkout -q -b side', { cwd: d });
+  fs.writeFileSync(path.join(d, '发票-2026.png'), 'x\n');
+  execSync('git -c core.autocrlf=false add -A', { cwd: d });
+  commitAll(d, 'side');
+  const sideSha = sha(d, 'side');
+  execSync('git checkout -q master', { cwd: d });     // 回到没有那份文件的 master
+  r = run(['--root', d]);
+  check('在 master 上审（侧分支不算「要出门的」）→ exit 0', r.status === 0, r.status + ' ' + out(r).slice(0, 300));
+  r = run(['--root', d, '--revs', sideSha]);
+  check('--revs 指向那个侧分支 → exit 1 且点名', r.status === 1 && /发票-2026\.png/.test(out(r)),
+    r.status + ' ' + out(r).slice(0, 400));
+  check('说清了是「这一段提交会随 push 一起出门」', /随 push 一起出门/.test(out(r)), out(r).slice(0, 400));
+  r = run(['--root', d, '--revs', 'no-such-rev']);
+  check('--revs 解析不出提交 → 黄档如实说（不静默当 0 个路径）', r.status === 0 && /没有解析得出提交/.test(out(r)),
+    r.status + ' ' + out(r).slice(0, 300));
+  r = run(['--root', d, '--revs']);
+  check('--revs 没跟值 → exit 2', r.status === 2, r.status);
+
   /* ---- B release 模式 ---- */
   console.log('B release 模式（dist 产物 + 发布说明）');
   const relFiles = {
@@ -193,6 +264,42 @@ try {
   check('不认的参数 → exit 2', r.status === 2, r.status);
   r = run(['--root', path.join(TMP, 'not-exist')]);
   check('目录不存在 → exit 2', r.status === 2, r.status);
+
+  /* ---- E pre-push 钩子端到端：判据⑤真的接在 git 里，不只是「工具能跑」 ---- */
+  console.log('E pre-push 钩子端到端');
+  // 为什么要钉：判据⑤只是在工具里跑得出还不够 —— 钩子得把「这次要推的 local sha」递进去（--revs），
+  // 这条 stdin 管道没人测过，坏了的表现**恰恰是绿灯**（传丢了就退回 HEAD 或扫不到，照样 exit 0）。
+  const bare = path.join(TMP, '_bare.git');
+  const wk = path.join(TMP, '_hookwork');
+  execSync('git init -q --bare "' + bare + '"');
+  fs.mkdirSync(wk, { recursive: true });
+  execSync('git init -q', { cwd: wk });
+  execSync('git config user.email a@example.com && git config user.name a && git config core.hooksPath .githooks', { cwd: wk });
+  execSync('git remote add origin "' + bare + '"', { cwd: wk });
+  execSync('git checkout -q -b master', { cwd: wk });
+  fs.mkdirSync(path.join(wk, '.githooks'), { recursive: true });
+  fs.copyFileSync(path.join(root, '.githooks', 'pre-push'), path.join(wk, '.githooks', 'pre-push'));
+  fs.mkdirSync(path.join(wk, 'tools'), { recursive: true });
+  fs.mkdirSync(path.join(wk, 'src', 'main'), { recursive: true });
+  fs.copyFileSync(TOOL, path.join(wk, 'tools', 'upload-audit.js'));   // 钩子 require 的是「工具所在仓」的 secrets.js
+  fs.copyFileSync(path.join(root, 'src', 'main', 'secrets.js'), path.join(wk, 'src', 'main', 'secrets.js'));
+  fs.writeFileSync(path.join(wk, '.gitignore'), '*.pdf\n');
+  fs.writeFileSync(path.join(wk, 'readme.txt'), 'hello\n');
+  execSync('git add -A && git commit -q -m init', { cwd: wk });
+  let p = spawnSync('git', ['push', '-q', 'origin', 'master'], { cwd: wk, encoding: 'utf8' });
+  check('干净分支首推被钩子放行', p.status === 0, p.status + ' ' + ((p.stderr || '') + (p.stdout || '')).slice(-300));
+  fs.writeFileSync(path.join(wk, '简历-投递版.html'), '<html>张三</html>\n');
+  execSync('git add -A && git commit -q -m oops', { cwd: wk });
+  fs.unlinkSync(path.join(wk, '简历-投递版.html'));
+  execSync('git add -A && git commit -q -m "remove personal file"', { cwd: wk });
+  p = spawnSync('git', ['push', 'origin', 'master'], { cwd: wk, encoding: 'utf8' });
+  const pout = (p.stdout || '') + (p.stderr || '');
+  check('误提交→删掉→再推：钩子把这次 push 拦下（非 0）', p.status !== 0, p.status + ' ' + pout.slice(-300));
+  check('钩子点名历史面那一条', /历史里出现过、现在已不在树上/.test(pout), pout.slice(-400));
+  const remoteHead = execSync('git ls-remote "' + bare + '" refs/heads/master', { encoding: 'utf8' }).trim();
+  const initSha = execSync('git rev-parse master~2', { cwd: wk, encoding: 'utf8' }).trim();
+  check('远端确实没被推上去（master 还停在第一笔）', remoteHead.startsWith(initSha),
+    remoteHead.slice(0, 20) + ' vs ' + initSha.slice(0, 12));
 
   /* ---- D 真仓库上跑一遍：必须是绿（否则链子一上线就废） ---- */
   console.log('D 在真仓库上跑一遍');

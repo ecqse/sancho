@@ -8,7 +8,7 @@
 // 直到判据挪到「产物侧 + 退出码」才真的守住；「记得手动看一眼」等于没有守卫。同理，这条规矩
 // 也必须是**一条跑得出退出码的命令**，而不是一段共识。
 //
-// 四道判据，都不维护例外表（理由各写在判据旁）：
+// 五道判据，都不维护例外表（理由各写在判据旁）：
 //   ① 文件面 —— **问 git**，不复制名单。`.gitignore` 是「什么算私人文件」的唯一政策来源；
 //      这里反向跑 `git check-ignore --no-index`：凡是「.gitignore 明说该忽略、却仍然被跟踪」的
 //      文件一律红 —— 那是 `git add -f` 或改个名绕过防线，也是盘上 77 个私人文件唯一可能溜出去的路。
@@ -24,6 +24,10 @@
 //   ④ 内容面·本机痕迹 —— 本机**真实用户名**（os.userInfo()）出现在任何文件里 = 红；
 //      `X:\Users\<段>` 形态的绝对路径 = 黄（打印用户名段去重清单，`<user>`/`someone` 一眼是占位符）；
 //      手机号 = 红；邮箱 = 黄（RFC 保留域名 example.com/.invalid/.test/localhost 自动放过）。
+//   ⑤ 历史面 —— ①~④ 问的都是 `git ls-files`（现在还挂在树上的文件），于是「误提交 → 删掉再提交」
+//      这套最常见的补救动作做完之后全绿，可那个 blob 仍在历史里、push 照样带出门（2026-12-22 实测）。
+//      这一道扫「所有本地 ref 有、任何 remote ref 都没有」的那段提交区间，对**已不在树上**的路径
+//      再过一遍 ① 与 ② —— 也就是说：删文件不是处理方式，改写历史才是。
 //
 // 明确的边界（不给假的安全感，这条跟判据本身一样重要）：
 //   **二进制不可内容扫描**（png / ico / exe / blockmap / asar）。release 模式的 exe 之所以仍可信，
@@ -33,6 +37,8 @@
 //
 // 用法：
 //   node tools/upload-audit.js                 push 前审（这次会随 push 出门的全部跟踪文件）
+//   node tools/upload-audit.js --revs <sha,…>  同上，但历史面的起点换成这几个 ref（pre-push 钩子从 stdin 取
+//                                              要推的 local sha 传进来；不传就是 HEAD）
 //   node tools/upload-audit.js --release       release 资产上传前审（dist/ 里当前版本的产物 + 发布说明）
 //   node tools/upload-audit.js --notes <path>  指定发布说明正文（默认 test/_release-notes-<version>.md）
 //   node tools/upload-audit.js --root <dir>    审另一个目录（测试夹具用；默认是工具所在仓）
@@ -146,25 +152,95 @@ function judgeText(rep, label, text, fixtureOk) {
   return r;
 }
 
+/* ---------------- 判据①的机制：一批路径里哪些被 .gitignore 挡住（问 git，不复制名单） ---------------- */
+function gitignoreHits(root, paths) {
+  if (!paths.length) return [];
+  const ci = git(root, ['check-ignore', '--no-index', '-v', '--stdin'], paths.join('\n') + '\n');
+  const hits = [];
+  for (const raw of (ci.stdout || '').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const tab = line.indexOf('\t');
+    const left = tab >= 0 ? line.slice(0, tab) : line;
+    const file = (tab >= 0 ? line.slice(tab + 1) : line).trim();
+    const parts = left.split(':');
+    const rule = parts.length >= 3 ? parts.slice(2).join(':') : left;
+    hits.push({ file, rule });
+  }
+  return hits;
+}
+
+/* ---------------- 判据⑤：历史面（这次 push 要带走的那段提交区间） ----------------
+   为什么要有：①②③④ 问的都是 `git ls-files`（当前索引 = **现在还挂在树上**的文件）。
+   于是最常见的那个补救动作 —— 「误提交 → 发现 → 删掉再提交」—— 做完之后这套判据全绿，
+   而那个 blob 仍在历史里，push 照样把它带出门（2026-12-22 实测：删掉后 exit=0、
+   VERDICT 绿，`git rev-list --all --objects` 里路径仍取得到）。判据不是判错了，是问错了对象。
+   区间口径：**所有本地 ref 有、任何 remote ref 都没有**的对象 = 这次 push 会出门的那一段。
+   边界（照实写）：远端跟踪 ref 缺失/过期时口径偏宽（没 fetch 过 → 整段历史都扫），偏宽只多报不放过；
+   已经 push 出去的历史不再复查（那得靠 GitHub 那侧清理，本工具管不了）；
+   `--release` 模式不跑这条（release 传的是 dist 产物，跟提交历史无关）。 */
+function auditHistory(root, rep, treeFiles, revs) {
+  const rrefs = git(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes']);
+  const remoteRefs = (rrefs.stdout || '').split('\n').map((s) => s.trim()).filter(Boolean);
+  /* 起点 = **要推的那几个 ref**（钩子从 stdin 传来的 local sha）；没传就用 HEAD。
+     ⚠ 别用 `--all`：本仓有一个未合并的本地分支 dev-history-backup，`--all` 会把它的历史也算进
+     「要出门的那段」，于是本地笔记（CHANGELOG-batches.md / CODEMAP.md / HANDOFF.md …）被点名成红
+     —— 推 master 时它们根本不会出门。口径的错会让这道判据整天喊狼来了，喊久了就没人看了。 */
+  const include = (revs && revs.length) ? revs : ['HEAD'];
+  /* 起点解析不出提交就别往下走：新仓库（还没第一笔提交）是常态、不该报警；
+     但用户显式给了 --revs 却一个都解析不出来，那是参数错，得说出来。 */
+  const valid = include.filter((r) => git(root, ['rev-parse', '--verify', '-q', r + '^{commit}']).status === 0);
+  if (!valid.length) {
+    if (revs && revs.length) rep.yellows.push(`--revs 里没有解析得出提交的：${include.join('、')} —— 历史面这一道没审`);
+    else rep.infos.push('历史面：仓库还没有提交，没有历史可扫');
+    rep.stats.histPaths = 0;
+    rep.stats.histGone = 0;
+    return;
+  }
+  const args = ['rev-list', '--objects', ...valid];
+  if (remoteRefs.length) args.push('--not', ...remoteRefs);
+  const rv = git(root, args);
+  if (rv.status !== 0) {
+    rep.yellows.push('历史面没审成（读不到提交区间）：' + (rv.stderr || '').trim().split('\n')[0]);
+    return;
+  }
+  // `--objects` 输出是「<sha> <path>」；光有 sha 的行是 commit/tag，以 / 结尾的是 tree 目录，都不是文件
+  const all = new Set();
+  for (const line of (rv.stdout || '').split('\n')) {
+    const sp = line.indexOf(' ');
+    if (sp < 0) continue;
+    const p = line.slice(sp + 1).trim();
+    if (p && !p.endsWith('/')) all.add(p);
+  }
+  const gone = [...all].filter((p) => !treeFiles.has(p));
+
+  for (const p of gone) {
+    const kw = nameHits(p);
+    if (kw.length) {
+      rep.reds.push(`历史里出现过、现在已不在树上的私人文档：${p}（命中词 ${kw.join('、')}）`
+        + ' —— 现在的树里没有它，但这一段提交会随 push 一起出门，删文件不顶事，得改写那段历史');
+    }
+  }
+  for (const h of gitignoreHits(root, gone)) {
+    rep.reds.push(`历史里出现过、被 .gitignore 判为「不该进仓库」的路径：${h.file}（规则 ${h.rule}）`
+      + ' —— 同上，已提交过就还在出门的那段历史里');
+  }
+  rep.stats.histPaths = all.size;
+  rep.stats.histGone = gone.length;
+  rep.stats.histFrom = valid.join('+');
+  rep.infos.push(`历史面（起点 ${valid.join('+')}）：出门的那段提交区间里 ${all.size} 个路径，`
+    + `其中 ${gone.length} 个已不在树上（逐个过了词形与 .gitignore 判据）`);
+}
+
 /* ---------------- push 模式：这棵树里所有 git 跟踪的文件 ---------------- */
-function auditPush(root, rep) {
+function auditPush(root, rep, opts) {
   const ls = git(root, ['ls-files']);
   if (ls.status !== 0) throw new Error('读不到 git ls-files（这个目录是 git 仓库吗？）：' + (ls.stderr || '').trim());
   const files = ls.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
 
   // ① 被 .gitignore 判为「不该进仓库」却仍被跟踪
-  if (files.length) {
-    const ci = git(root, ['check-ignore', '--no-index', '-v', '--stdin'], files.join('\n') + '\n');
-    for (const raw of (ci.stdout || '').split('\n')) {
-      const line = raw.trim();
-      if (!line) continue;
-      const tab = line.indexOf('\t');
-      const left = tab >= 0 ? line.slice(0, tab) : line;
-      const file = (tab >= 0 ? line.slice(tab + 1) : line).trim();
-      const parts = left.split(':');
-      const rule = parts.length >= 3 ? parts.slice(2).join(':') : left;
-      rep.reds.push(`被 .gitignore 判为「不该进仓库」却仍然被跟踪：${file}（规则 ${rule}）—— git add -f 或改名绕过了防线`);
-    }
+  for (const h of gitignoreHits(root, files)) {
+    rep.reds.push(`被 .gitignore 判为「不该进仓库」却仍然被跟踪：${h.file}（规则 ${h.rule}）—— git add -f 或改名绕过了防线`);
   }
 
   // ②③④ 逐文件
@@ -194,6 +270,9 @@ function auditPush(root, rep) {
   rep.stats.textFiles = textFiles;
   rep.stats.binFiles = binFiles;
   rep.stats.bigFiles = bigFiles;
+
+  // ⑤ 历史面：跑在 ①~④ 之后，好让「已不在树上」这个差集用得上 files
+  auditHistory(root, rep, new Set(files), opts && opts.revs);
   return rep;
 }
 
@@ -261,7 +340,8 @@ function printReport(rep, mode, root) {
   console.log('上传前审核 · ' + mode + ' 模式');
   console.log('  仓库/目录：' + root);
   if (mode === 'push') {
-    console.log(`  范围：git 跟踪 ${s.files} 个文件（文本 ${s.textFiles} · 二进制 ${s.binFiles}${s.bigFiles ? ` · 超大未扫 ${s.bigFiles}` : ''}）`);
+    console.log(`  范围：git 跟踪 ${s.files} 个文件（文本 ${s.textFiles} · 二进制 ${s.binFiles}${s.bigFiles ? ` · 超大未扫 ${s.bigFiles}` : ''}）`
+      + `＋ 出门的那段历史 ${s.histPaths || 0} 个路径（其中 ${s.histGone || 0} 个已不在树上）`);
   } else {
     console.log(`  范围：package.json 版本 ${s.version} 的 dist 产物 ${s.assets.length} 个：${s.assets.join('，') || '（无）'}`);
   }
@@ -290,13 +370,19 @@ function printReport(rep, mode, root) {
 
 function main() {
   const argv = process.argv.slice(2);
-  const opts = { release: false, notes: '', root: SELF_ROOT };
+  const opts = { release: false, notes: '', root: SELF_ROOT, revs: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--release') opts.release = true;
     else if (a === '--notes') { opts.notes = argv[++i] || ''; if (!opts.notes) return bad('--notes 后面要跟一个路径'); }
     else if (a === '--root') { opts.root = path.resolve(argv[++i] || ''); if (!argv[i]) return bad('--root 后面要跟一个目录'); }
-    else return bad('不认的参数：' + a + '（可用：--release / --notes <path> / --root <dir>）');
+    else if (a === '--revs') {
+      const v = argv[++i] || '';
+      if (!v) return bad('--revs 后面要跟要审视的 ref（逗号分隔，如 master 的两个 sha）');
+      opts.revs = v.split(',').map((s) => s.trim()).filter(Boolean);
+      if (!opts.revs.length) return bad('--revs 后面要跟要审视的 ref');
+    }
+    else return bad('不认的参数：' + a + '（可用：--release / --notes <path> / --root <dir> / --revs <sha,…>）');
   }
   if (!fs.existsSync(opts.root)) return bad('目录不存在：' + opts.root);
 
@@ -304,7 +390,7 @@ function main() {
   rep.stats.pathSegs = new Set();
   rep.stats.emails = new Set();
   try {
-    if (opts.release) auditRelease(opts.root, rep, opts); else auditPush(opts.root, rep);
+    if (opts.release) auditRelease(opts.root, rep, opts); else auditPush(opts.root, rep, opts);
   } catch (e) {
     console.error('上传前审核：判不出来 —— ' + (e && e.message ? e.message : e));
     process.exit(2);
