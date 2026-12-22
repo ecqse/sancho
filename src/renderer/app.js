@@ -3543,6 +3543,7 @@ function openModelMenu() {
     return;
   }
   $('#model-menu-filter').value = '';
+  modelMenuShowNonChat = {}; // 非对话模型的展开状态每次开菜单重来（上次为了找一只展开的，不该一直摊着）
   renderModelMenuList();
   // 菜单右缘对齐 pill 右缘：箭头在 pill 里，菜单必须正好从箭头正上方弹出，
   // 否则箭头指着的位置和菜单出现的位置错开，观感=箭头位置怪
@@ -3597,6 +3598,63 @@ function modelMenuFoot(p, id) {
   foot.textContent = bits.join(' · ');
 }
 
+/* ---------- 模型下拉的三条降噪（2026-12 用户报障「千问的模型太多了，这里我要翻一大半才能找到我要的模型」）----------
+   /models 返回的是接口的**全量**清单：用户配一家阿里云百炼，回来的是几百只 —— 千问全系 + 万相（图像/视频）
+   + cosyvoice/sambert（语音）+ embedding/rerank + 它代卖的第三方（xiaomi/*、vanchin/*、z image turbo…），
+   按字母序一铺，能用的那几只被埋在最底下。三条改动，各自对应一种「找不到」：
+   ① **最近用过**置顶（RECENT_MODEL_MAX 条，settings.recentModels 里记，pickModel 写入）——
+      「我要的那只」多半就是上一两次用过的那只，不该靠翻列表找；
+   ② **非对话模型折起来**：主列表只摆能对话的，其余收进组末尾一行「还有 N 只非对话模型 · 点开」。
+      判定用的是 shared/router.js 的 isChatModel（**同一把尺**，不在这里另写一份索引）；
+      折叠而不是删除：那把尺是子串匹配，会误伤 gpt-4o-audio-preview 这类名字像语音的真对话模型，
+      而且用户偶尔就是要手动选一只（比如故意点一只 embedding 看它报错）→ 点开就在；
+   ③ 过滤框一有字就**不看折叠**（命中即列出）—— 那时候用户是在找东西，不该再多点一次展开。 */
+const RECENT_MODEL_MAX = 5;
+let modelMenuShowNonChat = {}; // { pid: true }：这一组的非对话模型已展开（每次开菜单重来，不留跨次记忆）
+
+// 记着的「最近用过」：只要带 pid + id 的条目（老库没这个字段 = 空数组，零迁移）
+function recentModelList() {
+  const arr = (state.settings && Array.isArray(state.settings.recentModels)) ? state.settings.recentModels : [];
+  return arr.filter((r) => r && r.pid && r.id);
+}
+
+// 记一笔「刚用了这只」：最近的在最前、同一只不重复、封顶 RECENT_MODEL_MAX 条
+function noteRecentModel(pid, id) {
+  if (!state.settings || !pid || !id) return;
+  const rest = recentModelList()
+    .filter((r) => !(String(r.pid) === String(pid) && String(r.id) === String(id)));
+  rest.unshift({ pid: String(pid), id: String(id) });
+  state.settings.recentModels = rest.slice(0, RECENT_MODEL_MAX);
+}
+
+// 这只模型能不能对话：认 router.js 那一把尺（热加载途中模块没了 → 一律当能对话：宁可多列，
+// 不许把能用的藏进折叠里）。取模块的口径同 providerLabel：先认裸全局（index.html 里那条 <script>
+// 建的就是它，单测沙箱也只喂裸全局），再回落 window 上那份。
+function isChatModelId(id) {
+  const R = (typeof SanchoRouter !== 'undefined' && SanchoRouter)
+    || ((typeof window !== 'undefined' && window.SanchoRouter) || null);
+  if (!R || typeof R.isChatModel !== 'function') return true;
+  return R.isChatModel(id);
+}
+
+// 组末尾那一行「还有 N 只非对话模型 · 点开」：不是菜单项（不进 modelMenuItems，键盘 ↑↓ 不落在它上面）
+function modelMenuToggleRow(p, n, open) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'pick-more' + (open ? ' open' : '');
+  b.textContent = open ? `收起这 ${n} 只非对话模型`
+    : `还有 ${n} 只非对话模型（图片/语音/向量…）· 点开`;
+  b.addEventListener('click', (e) => {
+    // 别让 document 那层「点空白关菜单」把它当空白：这一下会重画整份列表，
+    // 点击目标已经从树上摘掉了，冒泡上去时 e.target.closest('#model-menu') 会得 null → 菜单自己关掉。
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (open) delete modelMenuShowNonChat[p.id];
+    else modelMenuShowNonChat[p.id] = true;
+    renderModelMenuList();
+  });
+  return b;
+}
+
 // 下拉列表：按服务商分组的全量模型；输入文字过滤（命中模型 id 或服务商名都算）
 function renderModelMenuList() {
   const list = $('#model-menu-list');
@@ -3607,22 +3665,69 @@ function renderModelMenuList() {
   const curPid = prov ? String(prov.id) : '';
   const filter = ($('#model-menu-filter').value || '').trim().toLowerCase();
   const provs = (state.settings && state.settings.providers) || [];
-  let hitAny = false;
-  let selectedBtn = null;
+
+  // 每家的清单先算好：「最近用过」那段也要按它核对（换过服务商/清单里没有的条目静默不列，不留悬空项）
+  const sections = [];
   provs.forEach((p) => {
     if (!p) return;
-    const pname = providerLabel(p, provs);
     // 这一节的清单 = 拉回来的全量 + 这一家当前记着的那只（可能是手填的、/models 不返回的别名）
     const ids = Array.isArray(state.providerModels[p.id]) ? state.providerModels[p.id].slice() : [];
     if (p.model && ids.indexOf(p.model) < 0) ids.unshift(p.model);
+    sections.push({ p, pname: providerLabel(p, provs), ids });
+  });
+
+  let selectedBtn = null;
+  const addItem = (p, pname, id, withPname) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mini-item';
+    const note = modelNote(id, p.id);
+    // 「最近用过」那一段没有服务商分组标题压着 → 每条自己挂服务商名（同名不同家要分得清）
+    b.innerHTML = `<span class="pick-name">${escapeHtml(prettyModel(id))}</span>` +
+      (withPname ? `<span class="pick-note">${escapeHtml(pname)}</span>`
+        : (note ? `<span class="pick-note">${escapeHtml(note)}</span>` : ''));
+    b.dataset.id = id;
+    b.dataset.pid = String(p.id);
+    // 同名模型（两家的 deepseek-v3）靠 aria-label 里的服务商名 + 完整 id 区分
+    b.setAttribute('aria-label', pname + ' · ' + id);
+    // 同名同家可能出现两次（最近用过置顶一次、分组里一次）：键盘起始位取**靠前**那一条，
+    // 这样开菜单时视口停在最上面那段（置顶区），而不是留着不动滚到下面去
+    if (String(p.id) === curPid && id === cur) { b.classList.add('selected'); if (!selectedBtn) selectedBtn = b; }
+    b.addEventListener('click', () => pickModel(id, p.id));
+    b.addEventListener('mouseenter', () => modelMenuFoot(p, id));
+    b.addEventListener('focus', () => modelMenuFoot(p, id));
+    list.appendChild(b);
+    modelMenuItems.push(b);
+  };
+  const addHead = (text) => {
+    const head = document.createElement('div'); // 标题不可点（它只是限定词，不是菜单项）
+    head.className = 'pick-group';
+    head.textContent = text;
+    list.appendChild(head);
+  };
+
+  let hitAny = false;
+  // ① 最近用过置顶（过滤框有字时不摆：那时用户是在搜别的东西，置顶区只会挡路）
+  if (!filter) {
+    const recent = [];
+    recentModelList().forEach((r) => {
+      const sec = sections.find((s) => String(s.p.id) === String(r.pid));
+      if (sec && sec.ids.indexOf(r.id) >= 0) recent.push({ sec, id: r.id });
+    });
+    if (recent.length) {
+      hitAny = true;
+      addHead('最近用过');
+      recent.forEach(({ sec, id }) => addItem(sec.p, sec.pname, id, true));
+    }
+  }
+
+  // ② 按服务商分节（非对话模型折在每节末尾）
+  sections.forEach(({ p, pname, ids }) => {
     const provHit = !!filter && pname.toLowerCase().includes(filter);
     const shown = (filter && !provHit) ? ids.filter((id) => String(id).toLowerCase().includes(filter)) : ids;
     if (filter && !provHit && !shown.length) return; // 这一节整节被过滤掉（不留空标题）
     hitAny = true;
-    const head = document.createElement('div'); // 分组标题 = 服务商全称，不可点（选项里就不重复写，列表干净）
-    head.className = 'pick-group';
-    head.textContent = pname;
-    list.appendChild(head);
+    addHead(pname);
     if (!shown.length) {
       const note = document.createElement('div');
       note.className = 'pick-empty';
@@ -3633,25 +3738,18 @@ function renderModelMenuList() {
       list.appendChild(note);
       return;
     }
-    shown.forEach((id) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'mini-item';
-      const note = modelNote(id, p.id);
-      b.innerHTML = `<span class="pick-name">${escapeHtml(prettyModel(id))}</span>` +
-        (note ? `<span class="pick-note">${escapeHtml(note)}</span>` : '');
-      b.dataset.id = id;
-      b.dataset.pid = String(p.id);
-      // 同名模型（两家的 deepseek-v3）靠 aria-label 里的服务商名 + 完整 id 区分
-      b.setAttribute('aria-label', pname + ' · ' + id);
-      if (String(p.id) === curPid && id === cur) { b.classList.add('selected'); selectedBtn = b; }
-      b.addEventListener('click', () => pickModel(id, p.id));
-      b.addEventListener('mouseenter', () => modelMenuFoot(p, id));
-      b.addEventListener('focus', () => modelMenuFoot(p, id));
-      list.appendChild(b);
-      modelMenuItems.push(b);
-    });
+    // 主列表 = 能对话的 + 当前选中的那只（正在用的东西不许藏起来，哪怕它是非对话模型）
+    const selId = String(p.id) === curPid ? cur : '';
+    const main = [];
+    const others = [];
+    shown.forEach((id) => { ((id === selId || isChatModelId(id)) ? main : others).push(id); });
+    main.forEach((id) => addItem(p, pname, id, false));
+    if (!others.length) return;
+    const open = !!filter || modelMenuShowNonChat[p.id] === true; // 过滤中一律摊开（命中即见）
+    if (open) others.forEach((id) => addItem(p, pname, id, false));
+    if (!filter) list.appendChild(modelMenuToggleRow(p, others.length, open));
   });
+
   if (!hitAny) list.innerHTML = '<div class="pick-empty">无匹配模型</div>';
   const selIdx = selectedBtn ? modelMenuItems.indexOf(selectedBtn) : -1; // 键盘起始位 = 当前选中那只
   modelMenuActive = selIdx >= 0 ? selIdx : 0;
@@ -3693,6 +3791,7 @@ async function pickModel(id, pid) {
       scheduleSave(sess); // 只动这一条会话：save-one，不整库
     }
   }
+  noteRecentModel(p.id, id); // 「最近用过」置顶（模型下拉顶部那一节）—— 随这份 settings 一起落盘
   await window.api.saveSettings(state.settings);
   updateComposerModel();
   closeModelMenu();

@@ -267,6 +267,9 @@ function makeSandbox(apiImpl) {
      底栏副信息 / 提示语都读它。不喂进去，本组那些「分组标题写的是谁」的断言就会量到回落口径
      （p.name），等于把这一批改动整个测空。 */
   sandbox.SanchoProviderNames = require(path.join(__dirname, '..', 'src', 'shared', 'provider-names.js'));
+  /* 模型「能不能对话」那把尺（2026-12 模型下拉降噪）：app.js 的 isChatModelId 读 window.SanchoRouter。
+     不喂进来，本组那条「非对话模型折起来」的断言就量到回落口径（一律当能对话）= 把改动测空。 */
+  sandbox.SanchoRouter = require(path.join(__dirname, '..', 'src', 'shared', 'router.js'));
 sandbox.Sidebar = require(path.join(__dirname, '..', 'src', 'renderer', 'sidebar.js')); // app.js 的前置 <script>（index.html 同序）
   sandbox.Composer = require(path.join(__dirname, '..', 'src', 'renderer', 'composer.js')); // app.js 的前置 <script>（index.html 同序）
   sandbox.ToolConfirm = require(path.join(__dirname, '..', 'src', 'renderer', 'tool-confirm.js')); // app.js 的前置 <script>（index.html 同序）
@@ -919,6 +922,92 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
   check('只有一个服务商 → 模型钮上不写服务商名（没得选就没歧义）',
     !/model-provider/.test(dom.nodeById('composer-model').innerHTML), dom.nodeById('composer-model').innerHTML);
   check('只有一个服务商（且没绑）→ 会话照旧用那唯一一家', inCtx(ctx, 'sessionProvider(state.sessions[0]).id') === 'pa');
+
+  /* ---- 模型下拉降噪（2026-12 用户报障「千问的模型太多了，这里我要翻一大半才能找到我要的模型」）----
+     三条：① 最近用过置顶 ② 非对话模型折到组末尾一行 ③ 过滤框有字就不看折叠。
+     百炼一家的 /models 就是**几百只**（千问全系 + 万相图像/视频 + 语音 + 向量 + 它代卖的第三方），
+     按字母序一铺，能用的那几只被埋在最底下 —— 所以这里的夹具照真形状摆。 */
+  const BAILIAN = {
+    id: 'pbl', name: '百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKey: 'sk-x', model: 'qwen3-max', protocol: 'openai',
+  };
+  const setBailian = (extra) => setSettings(ctx, Object.assign({}, BASE_SETTINGS, {
+    providers: [Object.assign({}, BAILIAN, (extra && extra.prov) || {})],
+    activeProviderId: 'pbl', model: (extra && extra.model) || 'qwen3-max',
+  }, (extra && extra.top) || {}));
+  setBailian();
+  setState(ctx, 'providerModels = ' + JSON.stringify({
+    pbl: ['qwen3-max', 'text-embedding-v4', 'wan2.7-image', 'z-image-turbo'],
+  }));
+  inCtx(ctx, 'state.draft = null; state.activeId = "s1";');
+  const headsOf = () => menuNodes().filter((n) => n.className === 'pick-group').map((n) => n.textContent);
+  // 只数**菜单项**（.mini-item）：折叠行也是个 <button>，但它不是菜单项（dataset.id 是 undefined），
+  // 数进来会多出一个 null —— 那会把「折叠行不进 modelMenuItems」这条断言测反。
+  const namesOf = () => itemsOf().filter((b) => /\bmini-item\b/.test(' ' + b.className + ' ')).map((b) => b.dataset.id);
+  const moreRow = () => menuNodes().find((n) => /\bpick-more\b/.test(' ' + n.className + ' ')) || null;
+
+  check('非对话模型不进主列表：主列表只剩能对话的那只（向量/图像那三只没占一行）',
+    namesOf().join('|') === 'qwen3-max', namesOf());
+  const more = moreRow();
+  check('组末尾留一行折叠项，写明还剩几只（要点开就在，不是删掉）',
+    !!more && /还有 3 只非对话模型/.test(more.textContent) && /点开/.test(more.textContent),
+    more && more.textContent);
+  check('折叠行**不是菜单项**：不进 modelMenuItems（↑↓ 键盘不落在它上面，Enter 也不会误选）',
+    inCtx(ctx, 'modelMenuItems.length') === 1, inCtx(ctx, 'modelMenuItems.length'));
+
+  let stopped = false;
+  await dom.fire(more, 'click', {
+    type: 'click', target: more, preventDefault() {}, stopPropagation() { stopped = true; },
+  });
+  check('点折叠行 → 那三只逐条列出来', namesOf().length === 4 && namesOf().indexOf('wan2.7-image') >= 0, namesOf());
+  check('点折叠行要 stopPropagation（否则 document 那层「点空白关菜单」会把刚展开的菜单关掉 —— 这一下会重画整份列表，点击目标已经不在树上了）',
+    stopped);
+  const more2 = moreRow();
+  check('展开后那一行改成「收起」（同一颗钮来回切，不另开一个入口）',
+    !!more2 && /收起这 3 只非对话模型/.test(more2.textContent), more2 && more2.textContent);
+  await dom.fire(more2, 'click', { type: 'click', target: more2, preventDefault() {}, stopPropagation() {} });
+  check('再点一下收回折叠', namesOf().join('|') === 'qwen3-max', namesOf());
+
+  // ③ 过滤框一有字就不看折叠（那时候用户是在找东西，不该再多点一次）
+  dom.nodeById('model-menu-filter').value = 'wan';
+  check('过滤框打「wan」→ 命中的非对话模型照列，且不留折叠行（不用先点开）',
+    namesOf().join('|') === 'wan2.7-image' && !moreRow(), namesOf());
+  dom.nodeById('model-menu-filter').value = '';
+  check('过滤框清空 → 回到折叠状态（过滤那一下摊开不留痕）',
+    namesOf().join('|') === 'qwen3-max' && !!moreRow(), namesOf());
+
+  // 正在用的那只哪怕是非对话模型也不许藏（否则钮上写着 embedding、列表里却找不到它）
+  // 模型记在**服务商自己头上**（sessionModel 只认 p.model，不回退全局 settings.model）→ 两处都摆上
+  setBailian({ model: 'text-embedding-v4', prov: { model: 'text-embedding-v4' } });
+  const keptSel = namesOf();
+  check('当前选中的非对话模型仍留在主列表（正在用的东西不许被折叠藏起来）',
+    keptSel.indexOf('text-embedding-v4') >= 0 && keptSel.indexOf('qwen3-max') >= 0, keptSel);
+
+  // ① 最近用过置顶
+  setBailian();
+  await inCtx(ctx, 'pickModel("qwen3-max", "pbl")');
+  await inCtx(ctx, 'pickModel("qwen3-max", "pbl")'); // 再选一次：同一只不许记两条
+  check('选过一只 → 记进 settings.recentModels（随 settings 一起落盘，老库没这字段 = 空数组）',
+    JSON.stringify(inCtx(ctx, 'state.settings.recentModels')) === JSON.stringify([{ pid: 'pbl', id: 'qwen3-max' }]),
+    inCtx(ctx, 'state.settings.recentModels'));
+  const heads2 = headsOf();
+  check('再开菜单 → 最上面第一段就是「最近用过」（不用翻）', heads2[0] === '最近用过', heads2);
+  const recentBtn = itemsOf()[0];
+  check('「最近用过」里那条自己挂着服务商名（那一段没有分组标题压着，同名不同家要分得清）',
+    /阿里云百炼/.test(recentBtn.innerHTML), recentBtn.innerHTML);
+  check('同一只模型排两次：置顶区一次 + 它自己那一组里一次（选中态两边都亮，不是二选一）',
+    namesOf().filter((x) => x === 'qwen3-max').length === 2 &&
+    itemsOf().filter((b) => b.classList.contains('selected')).length === 2, namesOf());
+
+  // 记录里的那只被删了/换了服务商 → 静默不列（不留悬空项，连标题也不留）
+  setBailian({ top: { recentModels: [{ pid: 'p-gone', id: 'gone-model' }, { pid: 'pbl', id: 'no-such-model' }] } });
+  check('最近用过的条目在服务商/清单里找不到了 → 静默不列（连「最近用过」那一节标题都不留）',
+    headsOf().indexOf('最近用过') < 0, headsOf());
+  // 封顶 5 条、最近的在最前
+  inCtx(ctx, 'for (let i = 0; i < 8; i++) noteRecentModel("pbl", "m" + i)');
+  const rec = inCtx(ctx, 'state.settings.recentModels');
+  check('最近用过封顶 5 条，最近的在最前',
+    rec.length === 5 && rec[0].id === 'm7' && rec[4].id === 'm3', rec.map((r) => r.id));
 
   /* ---- 删接口：绑着它的会话要报数（回落方向安全，但「发给谁」被改了不能静默） ----
      这里两半都要钉：一半是「有绑定 → 必须说话」（否则用户只会发现回复换了家/换了模型）；

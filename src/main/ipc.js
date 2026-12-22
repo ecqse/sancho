@@ -269,6 +269,22 @@ function register(getWin) {
       }
       s.denyPaths = out;
     }
+    /* 模型下拉「最近用过」（2026-12 降噪：用户报障「千问的模型太多了，要翻一大半才能找到我要的模型」）。
+       同样**只在字段真的存在时**才归一（部分保存不许顺手把用户的记录清空）；只挡形状，不动语义：
+       形状 = [{ pid, id }]，去空/去首尾空白/同一条不重复，封顶 5 条（与渲染层 app.js 的
+       RECENT_MODEL_MAX 同一个数 —— 渲染层那份是行为真源，这里只是「渲染层不算可信」的那道门）。 */
+    if (Object.prototype.hasOwnProperty.call(s, 'recentModels')) {
+      const seen = new Set(); const out = [];
+      for (const r of (Array.isArray(s.recentModels) ? s.recentModels : [])) {
+        const pid = String((r && r.pid != null) ? r.pid : '').trim();
+        const id = String((r && r.id != null) ? r.id : '').trim();
+        if (!pid || !id) continue;
+        const k = pid + '\u0000' + id;
+        if (seen.has(k)) continue;
+        seen.add(k); out.push({ pid, id });
+      }
+      s.recentModels = out.slice(0, 5);
+    }
     const guard = store.checkSecretsStorable(s);
     if (!guard.ok) return { ok: false, error: guard.error };
     // 会话历史加密（隐私批次 6）的闸门：系统加密不可用时**拒绝开启** ——
