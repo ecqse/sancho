@@ -2082,12 +2082,15 @@
   await wait(() => !document.querySelector('#settings-dialog').open);
   report.providerSwitchPersists = document.querySelector('#composer-model').textContent.includes('mock model');
 
-  /* ===== 会话级接口绑定（2026-12 A 方案）=====
-     两家接口此刻同时在册（Mock / DeepSeek）：钉住「这一条会话发给哪一家」。
-     三处要一起成立才不是假绿：① 界面上凭据看得见（模型签上的 @接口名）；② 菜单照实打勾
-     （没绑时勾在「跟随全局（此刻落到谁头上）」，绑了挪到那一家）；③ **真出网的模型**属于这一家
-     —— 拿 A 的模型名去发 B = 400，或静默换成一个同名的便宜模型（这条只能靠服务器盖章验，
-     mock 回 stamp-<请求模型>）。再收回绑定，验回落全局，且上一家的历史原样留在会话里。 */
+  /* ===== 模型下拉按服务商分组 + 会话级服务商绑定（2026-12）=====
+     模型 id 只在**一家之内**唯一：两家的 deepseek-v3 价格、限流、数据条款都不一样，光看模型名分不清
+     发给谁 / 花的谁的钱。这一组钉四件事：
+     ① 下拉把**全部服务商**摆出来按服务商分节（组标题 = 服务商全称），每项带 pid；
+     ② 同名模型分属两家时是两条、各带各的 pid（不许互相顶掉），选中只勾当前那一家；
+     ③ 选一只模型 = 同时选定这一家（会话绑定写回），钮上**常驻**「· 服务商名」——不点开也看得出；
+     ④ 真出网的那家要对：拿 A 的模型名去发 B = 400 或静默换便宜模型（只能靠服务器盖章验，
+        mock 回 stamp-<请求模型>）。选回全局激活那家 → 绑定收回、回落默认，历史原样留在会话里。
+     （会话菜单里那组「接口 / 跟随全局（某家）」已整组撤掉：同一个决定只留一个入口。） */
   document.querySelector('#new-chat').click();
   await wait(() => !!document.querySelector('.empty-state'));
   const bindSessId = state.draft.id;
@@ -2095,18 +2098,11 @@
   const provMock = provByName('Mock');
   const provDs = provByName('DeepSeek');
   const provDsId = provDs ? provDs.id : '(missing)';
+  const provMockId = provMock ? provMock.id : '(missing)';
   report.sessionBindPreconditions = 'providers=' + (state.settings.providers || []).length
-    + ' active=' + (state.settings.activeProviderId || '') + ' mock=' + (provMock ? provMock.id : '(missing)')
+    + ' active=' + (state.settings.activeProviderId || '') + ' mock=' + provMockId
     + ' ds=' + provDsId;
   const aiLabels2 = () => [...document.querySelectorAll('.msg-ai .meta-model')].map((e) => e.textContent);
-  const openSessMenu2 = async () => {
-    const btn = document.querySelector('.session-item[data-sid="' + bindSessId + '"] .menu-btn');
-    if (!btn) throw new Error('会话菜单按钮找不到（sid=' + bindSessId + '）');
-    btn.click();
-    await wait(() => !!document.querySelector('.session-menu:not(.closing)'));
-    return [...document.querySelectorAll('.session-menu:not(.closing) button')];
-  };
-  const bindBtn2 = (btns, re) => btns.find((b) => re.test(b.textContent.replace(/^✓\s*/, '')));
   const sendSettle2 = async (text) => {
     const inp = document.querySelector('#input');
     const before = document.querySelectorAll('.msg-ai').length;
@@ -2118,22 +2114,51 @@
   };
   const lastAi2 = () => (activeSession().messages || []).filter((m) => m.role === 'assistant').slice(-1)[0] || {};
 
-  let bindBtns = await openSessMenu2();
-  report.sessionBindSectionShown = !!document.querySelector('.session-menu:not(.closing) .menu-label')
-    && !!bindBtn2(bindBtns, /^Mock$/) && !!bindBtn2(bindBtns, /^DeepSeek$/);
-  // 没绑的会话：勾在「跟随全局」上，且那一项写着它此刻落到谁头上（全局会变，勾不能骗人）
-  report.sessionBindDefaultChecked = bindBtns.some((b) => /^✓ 跟随全局（Mock）/.test(b.textContent));
-  bindBtn2(bindBtns, /^DeepSeek$/).click();
+  // 开模型下拉：各家清单是**异步**拉的（这一家没缓存就现拉），所以等到两节都有条目再读
+  const openModelMenu2 = async () => {
+    document.querySelector('#composer-model').click();
+    await wait(() => !document.querySelector('#model-menu').hidden);
+    await wait(() => document.querySelectorAll('#model-menu-list button[data-pid="' + provDsId + '"]').length > 0, 8000);
+    return [...document.querySelectorAll('#model-menu-list button')];
+  };
+  let menuBtns = await openModelMenu2();
+  report.modelMenuGroups = [...document.querySelectorAll('#model-menu-list .pick-group')].map((n) => n.textContent);
+  report.modelMenuGroupsAllProviders = report.modelMenuGroups.length === 2
+    && report.modelMenuGroups.indexOf('Mock') >= 0 && report.modelMenuGroups.indexOf('DeepSeek') >= 0;
+  /* ⚠ 快照时序：**另一个**服务商的清单是这一轮打开菜单才现拉的（设置里只缓存了在编辑的那家），
+     菜单先摆「这一家记着的那只」（DeepSeek 那节的 deepseek-chat），/models 回来再整节重画 ——
+     所以这里必须等它落定，并且**重取**按钮（重画换掉了节点）。不等就读，「同名模型分属两家」
+     会被读成 0 条（量具的时序，不是产品的毛病；首跑就栽在这里）。 */
+  try {
+    await wait(() => document.querySelectorAll('#model-menu-list button[data-pid="' + provDsId + '"]').length > 1, 8000);
+  } catch { /* 拉不到清单也继续，下面的断言会照实红 */ }
+  menuBtns = [...document.querySelectorAll('#model-menu-list button')]; // 重画过 → 旧节点作废
+  report.modelMenuItemPids = menuBtns.map((b) => b.dataset.pid + '/' + b.dataset.id).join(',');
+  // 同名模型分属两家（mock 服务器对 /models 只回这两个 id ⇒ 两家各回同一批）：两条、各带各的 pid
+  const sameName2 = menuBtns.filter((b) => b.dataset.id === 'mock-model');
+  report.modelMenuSameNameTwoProviders = sameName2.length === 2
+    && sameName2[0].dataset.pid !== sameName2[1].dataset.pid
+    && !!sameName2.find((b) => b.dataset.pid === provMockId)
+    && !!sameName2.find((b) => b.dataset.pid === provDsId);
+  // 选中只勾当前那一家（新会话跟随全局 → Mock），两家都勾 = 告诉用户「两家都行」
+  const selBtns2 = menuBtns.filter((b) => b.classList.contains('selected'));
+  const curPid2 = (sessionProvider(activeSession()) || {}).id || '';
+  report.modelMenuSelectedOnlyOne = selBtns2.length === 1 && String(selBtns2[0].dataset.pid) === String(curPid2);
+  report.modelMenuSelectedInfo = 'sel=' + selBtns2.map((b) => b.dataset.pid + '/' + b.dataset.id).join(',')
+    + ' curPid=' + curPid2;
+  // 底栏副信息：服务商 + 完整 id（真正区分同名同货的是「这次花的谁的钱、窗口多大」）
+  report.modelMenuFoot = document.querySelector('#model-menu-foot').textContent;
+  report.modelMenuFootShown = /Mock/.test(report.modelMenuFoot) && /mock-model/.test(report.modelMenuFoot);
+
+  // 选 DeepSeek 那一节的 deepseek-chat → 绑定钉死这一家
+  const dsBtn2 = menuBtns.find((b) => b.dataset.pid === provDsId && b.dataset.id === 'deepseek-chat');
+  if (!dsBtn2) throw new Error('DeepSeek 那一节里找不到 deepseek-chat');
+  dsBtn2.click();
+  await wait(() => document.querySelector('#model-menu').hidden);
   await sleep(250);
   report.sessionBindFieldSet = (activeSession() || {}).providerId === provDsId;
-  report.sessionBindPillAt = document.querySelector('#composer-model').textContent.includes('@DeepSeek');
+  report.sessionBindPillAt = /·\s*DeepSeek/.test(document.querySelector('#composer-model').textContent);
   report.sessionBindModelFollows = document.querySelector('#composer-model').textContent.includes('deepseek chat');
-  // 再开一次菜单：勾必须挪到绑定的那一家（照实说，不许还停在「跟随全局」）
-  bindBtns = await openSessMenu2();
-  report.sessionBindMenuChecked = bindBtns.some((b) => b.textContent === '✓ DeepSeek')
-    && !bindBtns.some((b) => /^✓ 跟随全局/.test(b.textContent));
-  document.body.click(); // 点外面收起菜单（app.js 的 document click 处理），别让它挡着发送
-  await sleep(250);
 
   await sendSettle2('绑定甲');
   report.sessionBindStampFromBound = /stamp deepseek chat/.test(aiLabels2().slice(-1)[0] || '');
@@ -2151,16 +2176,19 @@
   report.sessionBindPersisted = bindPersisted === provDsId;
   report.sessionBindPersistedInfo = 'got=' + bindPersisted + ' want=' + provDsId;
 
-  // 收回绑定 → 回落全局激活项（Mock）；上一家那轮的回复必须原样留在会话里（跨接口续聊）
-  bindBtns = await openSessMenu2();
-  bindBtn2(bindBtns, /^跟随全局/).click();
+  // 选回全局激活那一家（Mock 那节的 mock-model）→ 收回绑定、回落默认；上一家那轮的回复原样留着
+  menuBtns = await openModelMenu2();
+  const mockBtn2 = menuBtns.find((b) => b.dataset.pid === provMockId && b.dataset.id === 'mock-model');
+  if (!mockBtn2) throw new Error('Mock 那一节里找不到 mock-model');
+  mockBtn2.click();
+  await wait(() => document.querySelector('#model-menu').hidden);
   await sleep(250);
   report.sessionBindCleared = !(activeSession() || {}).providerId;
-  report.sessionBindPillAtGone = !document.querySelector('#composer-model').textContent.includes('@');
+  report.sessionBindPillBackToGlobal = /·\s*Mock/.test(document.querySelector('#composer-model').textContent);
   report.sessionBindModelBackToGlobal = document.querySelector('#composer-model').textContent.includes('mock model');
   await sendSettle2('绑定乙');
   report.sessionBindFallbackStamp = /stamp mock model/.test(aiLabels2().slice(-1)[0] || '');
-  report.sessionBindFallbackProvId = lastAi2().providerId === (provMock ? provMock.id : '(missing)');
+  report.sessionBindFallbackProvId = lastAi2().providerId === provMockId;
   report.sessionBindHistoryKept = aiLabels2().length >= 2 && /stamp deepseek chat/.test(aiLabels2().slice(-2)[0] || '');
 
   // ===== DeepSeek 余额查询：baseUrl 含 deepseek 时用 API Key 查余额、AccessKey 字段隐藏 =====
@@ -2212,7 +2240,13 @@
   const pickModelInPill = async (wantId) => {
     document.querySelector('#composer-model').click();
     await wait(() => !document.querySelector('#model-menu').hidden);
-    const btn = [...document.querySelectorAll('#model-menu-list button')].find((b) => b.dataset.id === wantId);
+    // 2026-12 起下拉按服务商分组，**同名模型会在两节里各出现一次**（mock 服务器对两家回同一批 id）
+    // → 优先选当前会话这一家的那一只，找不着才退回任意同名项；否则这条辅助函数会随 DOM 顺序漂。
+    const curP = sessionProvider(activeSession());
+    const curPid = curP ? String(curP.id) : '';
+    const allBtns = [...document.querySelectorAll('#model-menu-list button')];
+    const btn = allBtns.find((b) => b.dataset.id === wantId && b.dataset.pid === curPid)
+      || allBtns.find((b) => b.dataset.id === wantId);
     if (!btn) throw new Error('pill menu missing model: ' + wantId);
     btn.click();
     await wait(() => document.querySelector('#model-menu').hidden);

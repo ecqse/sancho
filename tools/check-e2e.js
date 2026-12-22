@@ -99,7 +99,16 @@ const ERR_RE = /^ERR\b/;
 //   2026-12 会话级接口绑定（A 方案）：+17 键（sessionBind* ：菜单小节/照实打勾/绑定落盘/真出网模型
 //     由服务器盖章验/收回绑定回落全局/跨接口续聊历史不丢）⇒ 571 + 17 = 588，**已真跑实测**
 //     （E2E-VERDICT GREEN, exit 0, 17 键全 true）。
-const KEYS_BASELINE = 588; // 2026-12 设置钮八修：竖三轨滑杆→**拨动开关**（用户「这个图标我实在喜欢不起来」：9 条线 17px 读成栅栏）。键 settingsSlidersSimple 改名 settingsToggleSimple（1 rect + 1 circle、无 path/line/polyline/mask + fill=none/stroke1.8），**键数不变仍 571**（已真跑 e2e 校准：keys=571 基线 571，GREEN）。七修 = 镂空齿轮→全直线滑杆（「这个看着好复杂」：Feather 齿轮 8 瓣弧 17px 糊成一团花），改名不改数；此前 571 首立 = 五修扳手→实心齿轮（+1 键；齿数只数 g[mask] 内 —— mask 自带白底 rect，全 svg 数会得 9 假红，红过一次）；六修实心→镂空齿轮为改名不改数；570 = 模式图标 emoji→单色 SVG（+sessionModeIconsSvg）；569 = 下拉菜单（+7 键钉菜单本身）；562 = ⚡ 退役实测
+//   2026-12 模型下拉按服务商分组（撤掉会话菜单里那组「接口 / 跟随全局（某家）」）：那 17 键重写为
+//     20 键 —— 去掉会话菜单三键（sessionBindSectionShown / sessionBindDefaultChecked / 打勾那键），
+//     补上分组五键（modelMenuGroups / modelMenuGroupsAllProviders / modelMenuSameNameTwoProviders /
+//     modelMenuSelectedOnlyOne / modelMenuFoot(+Shown)）与常驻服务商名的两键（PillAt / PillBackToGlobal）；
+//     再补两条诊断（modelMenuItemPids / modelMenuSelectedInfo —— 分组后「同名两条在不在」只能靠它一眼看出）
+//     ⇒ 588 + 5 = 593，**已真跑实测**（E2E-VERDICT GREEN exit 0，keys=593 全 true）。
+//     ⚠ 首跑真红过一次（modelMenuSameNameTwoProviders / modelMenuSelectedOnlyOne false）：不是产品问题，
+//     是量具时序 —— 另一家的模型清单这轮才现拉，菜单先摆「记着的那只」，拉回再整节重画；快照取早了
+//     就只剩 1 条。等它落定并**重取按钮**（重画换掉了节点）后才绿。
+const KEYS_BASELINE = 593; // 2026-12 设置钮八修：竖三轨滑杆→**拨动开关**（用户「这个图标我实在喜欢不起来」：9 条线 17px 读成栅栏）。键 settingsSlidersSimple 改名 settingsToggleSimple（1 rect + 1 circle、无 path/line/polyline/mask + fill=none/stroke1.8），**键数不变仍 571**（已真跑 e2e 校准：keys=571 基线 571，GREEN）。七修 = 镂空齿轮→全直线滑杆（「这个看着好复杂」：Feather 齿轮 8 瓣弧 17px 糊成一团花），改名不改数；此前 571 首立 = 五修扳手→实心齿轮（+1 键；齿数只数 g[mask] 内 —— mask 自带白底 rect，全 svg 数会得 9 假红，红过一次）；六修实心→镂空齿轮为改名不改数；570 = 模式图标 emoji→单色 SVG（+sessionModeIconsSvg）；569 = 下拉菜单（+7 键钉菜单本身）；562 = ⚡ 退役实测
 
 const KEYS_SLACK = 20;
 // 除焦点/确认条那一组，还把诊断字符串（*Info：现场快照/帧率/环境自证）一起打出来——

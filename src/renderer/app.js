@@ -2916,10 +2916,6 @@ Sidebar.configure({
   localSearch: (typeof SessionSearch !== 'undefined' && SessionSearch) || null,
   stillUndecided: (tc) => stillUndecided(tc),
   summarizeTitle: (id) => window.api.summarizeTitle(id),
-  // 会话级接口绑定（2026-12 A 方案）：菜单只摆选项，改 state / 落盘 / 说话都在这边
-  providersGet: () => (state.settings && state.settings.providers) || [],
-  activeProviderIdGet: () => (state.settings && state.settings.activeProviderId) || '',
-  onBindProvider: (sess, pid) => bindSessionProvider(sess, pid),
 });
 
 // 菜单外点击关闭（openMenu 经 getter 读，状态唯一一份在 sidebar.js）
@@ -3270,22 +3266,9 @@ function activeModel() {
   return sessionModel(activeSession());
 }
 
-/* 改绑会话接口（会话菜单「接口」那一组；pid === '' = 收回绑定、跟随全局）。
-   下一条消息才生效：在途的流用发起时锁定的 reqProviderId 收尾，账与价目键仍记它发起时那一家。
-   允许绑到「配了一半」的接口（用户可能正要去设置里填），但当场把话说清 —— 不静默等发送时才发现。 */
-function bindSessionProvider(sess, pid) {
-  if (!sess) return;
-  const p = (state.settings.providers || []).find((x) => x.id === pid) || null;
-  if (p) sess.providerId = p.id; else delete sess.providerId;
-  updateComposerModel();
-  scheduleSave(sess); // 只动这一条会话：save-one，不整库
-  const prov = sessionProvider(sess);
-  if (prov && (!prov.baseUrl || !providerHasKey(prov))) {
-    showComposerWarn(`⚠ 「${prov.name || prov.id}」还没配全（缺 Base URL 或 API Key）—— 先在设置里补上，不然这条会话发不出去。`);
-  } else {
-    clearComposerWarn();
-  }
-}
+/* 会话绑定的**写**只有一处：pickModel（模型下拉里选中某家的某只模型 = 同时选定这一家）。
+   没有第二个「接口」设置入口 —— 之前会话菜单里那一组已经撤掉（2026-12 用户拍板：
+   「用哪个模型」和「发给哪家」本来就该一次点完、一眼看清）。 */
 
 /* ---------- 价目表查键（pk：providerId::model） ----------
    模型 id 只在**一个 Provider 内**唯一：阿里线与 DeepSeek 线都叫 deepseek-chat，单价却不同。
@@ -3444,14 +3427,20 @@ function updateComposerModel() {
   const m = activeModel();
   const el = $('#composer-model');
   const label = prettyModel(m) || '选择模型';
-  /* 绑定了接口的会话在模型名后挂一个安静的 @接口名：不绑（跟随全局）就一个字都不加 ——
-     这是「这条消息会发给谁」唯一常驻可见的凭据，没了它，绑定就成了藏在菜单里的暗箱。 */
-  const bp = boundProvider(activeSession());
+  /* 服务商作为模型名的限定词**常驻**（2026-12 用户拍板）：模型 id 只在一家之内唯一 ——
+     deepseek-v3 在 DeepSeek 官方与阿里云百炼上都有，价格、限流、数据条款都不一样。
+     光看模型名分不清「这条发给谁 / 花的谁的钱」，所以「哪一家」必须印在钮上，不靠 hover。
+     只有一个服务商时不摆（没得选的东西不加噪音）。 */
+  const provs = (state.settings && state.settings.providers) || [];
+  const prov = sessionProvider(activeSession());
+  const provName = prov ? String(prov.name || prov.id) : '';
+  const showProv = provs.length > 1 && !!provName;
   el.innerHTML = `<span class="model-label">${escapeHtml(label)}</span>` +
-    (bp ? `<span class="model-bound">@${escapeHtml(bp.name || bp.id)}</span>` : '') +
+    (showProv ? `<span class="model-provider">· ${escapeHtml(provName)}</span>` : '') +
     `<span class="model-caret">${ICON_CARET}</span>`;
-  el.setAttribute('aria-label', m || '点击选择模型');
-  if (bp) el.title = `本会话固定用「${bp.name || bp.id}」· 点开可换模型`; else el.removeAttribute('title');
+  el.setAttribute('aria-label', m ? (showProv ? `${label} · ${provName}` : label) : '点击选择模型');
+  // 悬停给全称（组里那行可能被 max-width 截断）与完整 id —— 同名模型靠这里分得清
+  el.title = m ? (provName ? `${provName} · ${m}` : m) : '点击选择模型';
   updateModeButton(); // 模式钮跟着会话走：切会话/新建/发送都经这里刷新
 }
 
@@ -3508,9 +3497,17 @@ function updateBalanceUI() {
   out.textContent = '';
 }
 
-/* ---------- 输入框内模型 pill 下拉（方向键可选） ---------- */
+/* ---------- 输入框内模型 pill 下拉（方向键可选） ----------
+   2026-12 用户拍板「按服务商分组」：模型 id 只在**一家之内**唯一 —— deepseek-v3 在 DeepSeek 官方
+   与阿里云百炼上都有，单价/限流/数据条款都不一样，光列模型名分不清发给谁。所以这一处下拉摆的是
+   **全部服务商的模型**、按服务商分节，选一只模型 = 同时选定这一家（会话绑定随之写回）。
+   「发给哪一家」不再有藏在会话菜单里的第二处设置：同一个动作、同一个地方、一眼看清。
+   —— 原先那组「接口 / 跟随全局（某家）/ …」已整组撤掉（用户原话「这个功能放在这里不是好方法」
+   「太乱了，开始我都找不到这个切换模型的功能在哪里」）。 */
 let modelMenuItems = [];
 let modelMenuActive = -1;
+let modelMenuFetching = {}; // { pid: true }：这一家的模型清单正在拉
+let modelMenuErrors = {}; // { pid: 文案 }：这一家拉清单失败的原因（只影响那一节，不静默吞掉）
 
 function closeModelMenu() {
   $('#model-menu').hidden = true;
@@ -3519,30 +3516,19 @@ function closeModelMenu() {
   updateModelCaret(false);
 }
 
-async function openModelMenu() {
+function openModelMenu() {
   const menu = $('#model-menu');
+  if (!menu) return;
   if (!menu.hidden) {
     closeModelMenu();
     return;
   }
   closeModeMenu(); // 两个下拉互斥（模式下拉在左、模型下拉在右，同时开着会叠在一起）
-  // 模型清单跟着**会话绑定的接口**走（绑定为空 = 全局激活项，同 sessionProvider 口径）：
-  // 菜单里列的是这一家能用的模型，选了写回这一家的 model —— 不这样，绑定的会话会拿着 A 的
-  // 模型清单去配 B 的接口。
-  const provider = sessionProvider(activeSession());
-  const pid = provider ? provider.id : '';
-  if (!provider) {
+  const provs = (state.settings && state.settings.providers) || [];
+  if (!provs.length) {
     // 同 send() 的口径（2026-12）：不弹设置大窗，就地说话（模型 pill 点击与发送共用这条路）
-    showComposerWarn('⚠ 还没有可用的接口 —— 点侧栏齿轮（API 设置）打开设置添加后再选模型。');
+    showComposerWarn('⚠ 还没有可用的模型服务 —— 点侧栏齿轮（API 设置）添加一家后再选模型。');
     return;
-  }
-  if (!state.providerModels[pid]) {
-    const r = await window.api.fetchModels({ providerId: pid });
-    if (!r.ok) {
-      showComposerWarn('⚠ 获取模型列表失败：' + r.error + ' —— 可到设置里检查接口配置，或手动填模型名。');
-      return;
-    }
-    state.providerModels[pid] = r.models;
   }
   $('#model-menu-filter').value = '';
   renderModelMenuList();
@@ -3554,58 +3540,156 @@ async function openModelMenu() {
   menu.hidden = false;
   updateModelCaret(true);
   $('#model-menu-filter').focus(); // 打开即可输入过滤
+  /* 缺清单的那几家就地拉：菜单本身不等网络 —— 先摆缓存/已知模型，回来再重画。
+     配不全（缺 Base URL 或 Key）的那家不去撞 401，那一节照实写「还没配全」。 */
+  const todo = provs.filter((p) => p && !modelMenuFetching[p.id]
+    && !Array.isArray(state.providerModels[p.id]) && p.baseUrl && providerHasKey(p));
+  if (todo.length) {
+    todo.forEach((p) => { modelMenuFetching[p.id] = true; delete modelMenuErrors[p.id]; });
+    renderModelMenuList(); // 立刻显示「获取模型列表…」
+    todo.forEach((p) => {
+      window.api.fetchModels({ providerId: p.id }).then((r) => {
+        modelMenuFetching[p.id] = false;
+        if (r && r.ok) state.providerModels[p.id] = r.models || [];
+        else modelMenuErrors[p.id] = (r && r.error) || '未知原因';
+        if (!$('#model-menu').hidden) renderModelMenuList();
+      }).catch((e) => {
+        modelMenuFetching[p.id] = false;
+        modelMenuErrors[p.id] = (e && e.message) || '请求失败';
+        if (!$('#model-menu').hidden) renderModelMenuList();
+      });
+    });
+  }
 }
 
-// 下拉列表：显示所有模型；输入文字过滤
+/* 菜单底栏那一行副信息：服务商全称 · 上下文 · 单价（元/百万 tokens）。
+   真能区分同名模型（两家的 deepseek-v3）的不是名字而是「这次花的谁的钱、窗口多大」——
+   只放在悬停提示里等于藏起来（触屏摸不到、也不常驻）。 */
+function modelMenuFoot(p, id) {
+  const foot = $('#model-menu-foot');
+  if (!foot) return;
+  if (!id) { foot.textContent = ''; return; }
+  const bits = [p ? String(p.name || p.id) + ' · ' + id : String(id)];
+  const ctx = (typeof ContextGuard !== 'undefined' && ContextGuard && ContextGuard.contextWindowFor)
+    ? ContextGuard.contextWindowFor(id) : 0;
+  if (ctx) bits.push('上下文 ' + (ctx >= 1000 ? Math.round(ctx / 1000) + 'K' : String(ctx)));
+  const hit = priceHit(id, p ? String(p.id) : undefined);
+  const pr = hit && hit.price;
+  if (pr) {
+    const cur = (!pr.currency || pr.currency === 'CNY') ? '¥' : String(pr.currency) + ' ';
+    bits.push(cur + (pr.input == null ? '-' : pr.input) + ' / ' + cur + (pr.output == null ? '-' : pr.output)
+      + ' 每百万 tokens（入/出）');
+  } else {
+    bits.push('价目表里没有它 —— 用量照记，费用算不出');
+  }
+  foot.textContent = bits.join(' · ');
+}
+
+// 下拉列表：按服务商分组的全量模型；输入文字过滤（命中模型 id 或服务商名都算）
 function renderModelMenuList() {
   const list = $('#model-menu-list');
   list.innerHTML = '';
   modelMenuItems = [];
-  modelMenuActive = -1;
   const cur = activeModel();
   const prov = sessionProvider(activeSession());
-  const all = state.providerModels[prov ? prov.id : ''] || [];
+  const curPid = prov ? String(prov.id) : '';
   const filter = ($('#model-menu-filter').value || '').trim().toLowerCase();
-  const shown = filter
-    ? all.filter((id) => id.toLowerCase().includes(filter))
-    : all;
-  shown.forEach((id, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'mini-item';
-    const note = modelNote(id);
-    b.innerHTML = `<span class="pick-name">${escapeHtml(prettyModel(id))}</span>` +
-      (note ? `<span class="pick-note">${escapeHtml(note)}</span>` : '');
-    b.dataset.id = id;
-    b.setAttribute('aria-label', id); // 同名不同快照版本的模型靠 aria-label 里的完整 id 区分
-    if (id === cur) {
-      b.classList.add('selected');
-      modelMenuActive = i;
+  const provs = (state.settings && state.settings.providers) || [];
+  let hitAny = false;
+  let selectedBtn = null;
+  provs.forEach((p) => {
+    if (!p) return;
+    const pname = String(p.name || p.id);
+    // 这一节的清单 = 拉回来的全量 + 这一家当前记着的那只（可能是手填的、/models 不返回的别名）
+    const ids = Array.isArray(state.providerModels[p.id]) ? state.providerModels[p.id].slice() : [];
+    if (p.model && ids.indexOf(p.model) < 0) ids.unshift(p.model);
+    const provHit = !!filter && pname.toLowerCase().includes(filter);
+    const shown = (filter && !provHit) ? ids.filter((id) => String(id).toLowerCase().includes(filter)) : ids;
+    if (filter && !provHit && !shown.length) return; // 这一节整节被过滤掉（不留空标题）
+    hitAny = true;
+    const head = document.createElement('div'); // 分组标题 = 服务商全称，不可点（选项里就不重复写，列表干净）
+    head.className = 'pick-group';
+    head.textContent = pname;
+    list.appendChild(head);
+    if (!shown.length) {
+      const note = document.createElement('div');
+      note.className = 'pick-empty';
+      note.textContent = modelMenuFetching[p.id] ? '获取模型列表…'
+        : modelMenuErrors[p.id] ? '获取失败：' + modelMenuErrors[p.id] + '（可到设置里检查配置，或手动填模型名）'
+        : (!p.baseUrl || !providerHasKey(p)) ? '还没配全（缺 Base URL 或 API Key）—— 到设置里补上'
+        : '还没有模型 —— 到设置里点「获取列表」';
+      list.appendChild(note);
+      return;
     }
-    b.addEventListener('click', () => pickModel(id));
-    list.appendChild(b);
-    modelMenuItems.push(b);
+    shown.forEach((id) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mini-item';
+      const note = modelNote(id, p.id);
+      b.innerHTML = `<span class="pick-name">${escapeHtml(prettyModel(id))}</span>` +
+        (note ? `<span class="pick-note">${escapeHtml(note)}</span>` : '');
+      b.dataset.id = id;
+      b.dataset.pid = String(p.id);
+      // 同名模型（两家的 deepseek-v3）靠 aria-label 里的服务商名 + 完整 id 区分
+      b.setAttribute('aria-label', pname + ' · ' + id);
+      if (String(p.id) === curPid && id === cur) { b.classList.add('selected'); selectedBtn = b; }
+      b.addEventListener('click', () => pickModel(id, p.id));
+      b.addEventListener('mouseenter', () => modelMenuFoot(p, id));
+      b.addEventListener('focus', () => modelMenuFoot(p, id));
+      list.appendChild(b);
+      modelMenuItems.push(b);
+    });
   });
-  if (!shown.length) {
-    list.innerHTML = '<div class="pick-empty">无匹配模型</div>';
-  }
-  if (modelMenuActive < 0) modelMenuActive = 0;
-  paintModelMenuActive();
+  if (!hitAny) list.innerHTML = '<div class="pick-empty">无匹配模型</div>';
+  const selIdx = selectedBtn ? modelMenuItems.indexOf(selectedBtn) : -1; // 键盘起始位 = 当前选中那只
+  modelMenuActive = selIdx >= 0 ? selIdx : 0;
+  paintModelMenuActive(); // 底栏那一行也由它同步（打开就说当前选中那只，无项时清空）
 }
 
 function paintModelMenuActive() {
   modelMenuItems.forEach((b, i) => b.classList.toggle('active', i === modelMenuActive));
-  if (modelMenuItems[modelMenuActive]) modelMenuItems[modelMenuActive].scrollIntoView({ block: 'nearest' });
+  const b = modelMenuItems[modelMenuActive];
+  if (b) b.scrollIntoView({ block: 'nearest' });
+  const provs = (state.settings && state.settings.providers) || [];
+  modelMenuFoot(b ? provs.find((x) => x && String(x.id) === b.dataset.pid) : null, b ? b.dataset.id : '');
 }
 
-async function pickModel(id) {
+/* 选中一只模型 = 同时选定它属于哪一家服务商（「接口」不再有第二处设置）。
+   · 模型记在这一家自己头上（p.model）—— 切走再回来各自记得；不这样，绑定的会话会拿着 A 的
+     模型名去发 B（轻则 400，重则静默换个同名的便宜模型 = 串号）；
+   · 选的就是全局激活那一家 → 不写会话绑定（等同跟随全局，老会话零迁移，行为逐字节同旧）；
+   · 选的是另一家 → sess.providerId 钉死这一条会话。下一条消息才生效：在途的流用发起时锁定的
+     那一家收尾，账与价目键仍记它发起时那一家（见 send() 的 reqProviderId）；
+   · 允许选到「配了一半」的那一家（用户可能正要去设置里填），但当场把话说清 —— 不静默等发送时才发现。 */
+async function pickModel(id, pid) {
   const sess = activeSession();
-  const p = sessionProvider(sess);
-  if (!boundProvider(sess)) state.settings.model = id; // 全局那份只在「跟随全局」时同步
-  if (p) p.model = id; // 模型归属它自己的接口，切换接口后各自记住
+  const provs = (state.settings && state.settings.providers) || [];
+  const p = provs.find((x) => x && String(x.id) === String(pid)) || sessionProvider(sess);
+  if (!p) return;
+  p.model = id;
+  const activeId = String((state.settings && state.settings.activeProviderId) || '');
+  const isGlobal = String(p.id) === activeId;
+  if (isGlobal) state.settings.model = id; // 全局那份只在选的就是全局激活那家时同步（老行为）
+  /* 会话绑定**先**落地、再刷钮（顺序有讲究）：钮上的服务商名读的就是 sessionProvider(sess)，
+     先刷后绑会印出上一家的名字（正是「点了 B 家、钮上还写着 A 家」那种残影）——单测里
+     这条顺序是被「点完立刻读 model-provider」的断言钉住的。 */
+  if (sess) {
+    if (isGlobal) {
+      if (sess.providerId !== undefined) { delete sess.providerId; scheduleSave(sess); } // 收回绑定：不留空串
+    } else if (sess.providerId !== p.id) {
+      sess.providerId = p.id;
+      scheduleSave(sess); // 只动这一条会话：save-one，不整库
+    }
+  }
   await window.api.saveSettings(state.settings);
   updateComposerModel();
   closeModelMenu();
+  const cur = sessionProvider(sess);
+  if (cur && (!cur.baseUrl || !providerHasKey(cur))) {
+    showComposerWarn(`⚠ 「${cur.name || cur.id}」还没配全（缺 Base URL 或 API Key）—— 先在设置里补上，不然这条会话发不出去。`);
+  } else {
+    clearComposerWarn();
+  }
   $('#composer-model').focus();
 }
 
@@ -3632,17 +3716,17 @@ async function send() {
     showComposerWarn('⚠ 权限清单里「联网请求」已关闭 —— 这一条没有发出去。要发就先到设置的「权限」里打开它。');
     return;
   }
-  // 「这一条发给谁」= 会话绑定的接口（绑定为空回落全局激活项，见 sessionProvider）。
+  // 「这一条发给谁」= 会话绑定的服务商（绑定为空回落全局激活项，见 sessionProvider）。
   // 判据与请求走同一处取值 —— 前置闸门说 A 家的 Key 齐了、请求却发给 B 家，是最难查的一类串线。
   const provider = sessionProvider(activeSession());
   if (!provider || !provider.baseUrl || !providerHasKey(provider)) {
     // 「点发送弹设置」修复（2026-12 用户报）：配置**不完整**不再把人拽进设置大窗 ——
     // 就地黄条说清缺哪一样（与联网关闭/单轮超窗同一套说话方式），设置窗只从齿轮钮进。
-    // 真没配过任何接口的新用户：黄条同样指路，不再未经点击就弹一整面设置。
-    const why = !provider ? '还没有可用的接口'
-      : !provider.baseUrl ? '当前接口没填 Base URL'
-      : '当前接口没保存 API Key';
-    showComposerWarn(`⚠ ${why} —— 这一条没有发出去。点侧栏齿轮（API 设置）打开设置补全后再发。`);
+    // 真没配过任何服务商的新用户：黄条同样指路，不再未经点击就弹一整面设置。
+    const why = !provider ? '还没有可用的模型服务'
+      : !provider.baseUrl ? '当前模型服务没填 Base URL'
+      : '当前模型服务没保存 API Key';
+    showComposerWarn(`⚠ ${why} —— 这一条没有发出去。点侧栏齿轮（API 设置）补全后再发。`);
     return;
   }
   if (!activeModel()) {
@@ -5815,14 +5899,14 @@ function bind() {
     const goneId = state.settings.providers[idx].id; // 删前记下：后面要靠它数「哪些会话绑着它」
     const goneName = state.settings.providers[idx].name || goneId;
     state.settings.providers.splice(idx, 1);
-    /* 会话级接口绑定（2026-12 A 方案）：被删掉的接口上可能还挂着会话的绑定。
-       回落方向是安全的（boundProvider 认不出 id → 当没绑 → 跟随全局激活项，不会发给一家
-       已不存在的接口），但「这条会话发给谁」被悄悄改了 —— 所以要报一声，不能静默。
+    /* 会话级服务商绑定：被删掉的服务商上可能还挂着会话的绑定。
+       回落方向是安全的（boundProvider 认不出 id → 当没绑 → 回落全局激活项，不会发给一家
+       已不存在的服务商），但「这条会话发给谁」被悄悄改了 —— 所以要报一声，不能静默。
        **不改写那些会话**：save-one 要求带正文，清一条未加载会话的绑定就得把它的正文读回来，
-       代价远大于留一个惰性字段（它已经不起作用，菜单里照实显示「跟随全局」）。 */
+       代价远大于留一个惰性字段（它已经不起作用，模型签上照实显示回落后的那一家）。 */
     const orphanCount = (state.sessions || []).filter((s) => s && s.providerId === goneId).length;
     if (orphanCount) {
-      showToast(`「${goneName}」已删除：${orphanCount} 个会话的接口绑定已回落「跟随全局」`);
+      showToast(`「${goneName}」已删除：${orphanCount} 个会话的服务商绑定已回落默认`);
     }
     state.settings.activeProviderId = state.settings.providers[0].id;
     SettingsCore.setFetchedModels([]);
@@ -5865,12 +5949,15 @@ function bind() {
     if ($('#model-menu').hidden) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
+      // 空列表保护（2026-12 分组重做后可有 0 项：全空/全被过滤掉/各家都还没拉到清单）：
+      // `% 0` 得 NaN → modelMenuActive 变 NaN → 之后 Enter 再也选不中（静默坏掉）。
+      if (!modelMenuItems.length) return;
       modelMenuActive = (modelMenuActive + (e.key === 'ArrowDown' ? 1 : -1) + modelMenuItems.length) % modelMenuItems.length;
-      paintModelMenuActive();
+      paintModelMenuActive(); // 底栏的副信息也在里面同步（键盘走到哪只，底栏就说哪只）
     } else if (e.key === 'Enter') {
       if (e.isComposing || e.keyCode === 229) return; // 输入法回车确认候选词，不触发选中
       e.preventDefault();
-      if (modelMenuItems[modelMenuActive]) pickModel(modelMenuItems[modelMenuActive].dataset.id);
+      if (modelMenuItems[modelMenuActive]) pickModel(modelMenuItems[modelMenuActive].dataset.id, modelMenuItems[modelMenuActive].dataset.pid);
     } else if (e.key === 'Escape') {
       closeModelMenu();
       $('#composer-model').focus();

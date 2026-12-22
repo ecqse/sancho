@@ -114,7 +114,14 @@
       <div id="composer-row" hidden>
           <div id="model-menu" hidden>
             <input id="model-menu-filter" type="text" placeholder="过滤模型…" autocomplete="off" spellcheck="false" />
+            <!-- 列表按服务商分节（组标题 = 服务商全称，由 app.js 的 renderModelMenuList 生成）：
+                 模型 id 只在一家之内唯一 —— 两家的 deepseek-v3 光看名字分不清，所以「哪一家」必须
+                 在列表里可见（组标题），选中后拼到钮上。 -->
             <div id="model-menu-list"></div>
+            <!-- 底栏副信息（app.js modelMenuFoot）：服务商 · 完整 id · 上下文 · 单价。
+                 悬停/聚焦哪只就说哪只 —— 真正区分同名同货的是「这次花的谁的钱、窗口多大」，
+                 只塞进 title 等于藏起来（触屏摸不到）。空着时 CSS :empty 整条不显示。 -->
+            <div id="model-menu-foot" class="pick-foot"></div>
           </div>
           <button id="attach-btn" aria-label="添加附件（图片或文件）">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>

@@ -127,6 +127,9 @@ function makeDom() {
       showModal() { node.open = true; },
       close() { node.open = false; },
       scrollTo() {}, scrollBy() {},
+      // 真 DOM 上每个元素都有它；模型下拉的键盘高亮靠它把当前项滚进视野（组 6 读的就是这条路径）。
+      // 桩缺它 → paintModelMenuActive 在桩上抛，那是量具自己造出来的失败（陷阱 75）。
+      scrollIntoView() {},
       getBoundingClientRect() { return { left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }; },
       contains: () => false,
       closest(sel) { let p = node; while (p) { if (matchesSel(p, sel)) return p; p = p.parentNode; } return null; },
@@ -772,12 +775,13 @@ console.log('\n[组 5] 表格：坏表要救回来，救不回来的部分必须
     !e4.querySelector('.md-warn') && e4.dataset.tableWarn === undefined, e4.dataset.tableWarn);
 }
 
-/* ======================= 组 6：会话级接口绑定（2026-12 A 方案） =======================
+/* ======================= 组 6：会话级服务商绑定 + 模型下拉按服务商分组 =======================
    这一组的坏法同样是**静默**的：绑定存不住 / 存住了但发送时还读全局 / 读到了 B 家却拿 A 家的
-   模型名去发 —— 三种都表现为「界面看着绑了，包发去了别处」。所以断言落在「取值链」与「菜单照实打勾」
-   两处：取值链是发送那一刻真正读的东西（send() → sessionProvider / sessionModel），
-   菜单是用户唯一能核对的凭据。 */
-console.log('\n[组 6] 会话级接口绑定：绑定优先 / 不绑回落全局 / 指向已删也回落 / 模型不串号 / 菜单照实打勾');
+   模型名去发 —— 三种都表现为「界面看着绑了，包发去了别处」。所以断言落在三处：
+   ① 取值链（send() 那一刻真正读的东西：sessionProvider / sessionModel）；
+   ② 模型下拉的分组与「选一只模型 = 选定这一家」这个唯一写入口（同名模型分属两家也不许混）；
+   ③ 常驻可见的凭据（模型钮上的服务商名 + 菜单底栏副信息）—— 只有 hover 才能看见 = 又回到分不清。 */
+console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全局 / 指向已删也回落 / 模型不串号 / 下拉按服务商分组 / 钮上常驻服务商名');
 {
   // saveSettings 是给「删接口」那半组的：persistProviderChanges 会 api.saveSettings(...).then(...)，
   // 桩缺它就是一个 undefined.then 的 TypeError（桩自己造出来的失败，不是产品的问题）
@@ -801,7 +805,7 @@ console.log('\n[组 6] 会话级接口绑定：绑定优先 / 不绑回落全局
   const sessOf = (sid) => inCtx(ctx, 'state.sessions.find((s) => s.id === ' + JSON.stringify(sid) + ')');
 
   // ---- 取值链：发送那一刻读的就是这三只手 ----
-  check('没绑 → boundProvider 为 null（界面据此不挂 @接口名，跟随全局不加噪音）',
+  check('没绑 → boundProvider 为 null（模型钮上写的是全局激活那一家，不另挂一段绑定文案）',
     inCtx(ctx, 'boundProvider(state.sessions[0])') === null);
   check('没绑 → 落回全局激活项', inCtx(ctx, 'sessionProvider(state.sessions[0]).id') === 'pa');
   check('没绑 → 模型就是全局那份', inCtx(ctx, 'sessionModel(state.sessions[0])') === 'a-model');
@@ -818,42 +822,94 @@ console.log('\n[组 6] 会话级接口绑定：绑定优先 / 不绑回落全局
     inCtx(ctx, 'sessionModel(state.sessions[1])') === 'a-model', inCtx(ctx, 'sessionModel(state.sessions[1])'));
   setState(ctx, 'sessions[1].providerId = "pb"');
 
-  // ---- 会话菜单：几项、勾在哪、点了改谁 ----
+  // ---- 会话菜单里**不再**有「接口」那一组（2026-12 用户拍板撤掉：选模型即选定服务商，入口只留一个）----
   const menuOf = (sid) => {
     ctx.showSessionMenu(dom.makeNode('button'), sessOf(sid));
     const menu = dom.document.body.children[dom.document.body.children.length - 1]; // 新菜单总是最后 append 的那个
     return { menu, texts: menu.children.map((c) => c.textContent) };
   };
   const m1 = menuOf('s1');
-  check('菜单摆出「接口」小节（两个接口才摆；一个接口时没得选，不占一行）',
-    m1.texts.indexOf('接口') >= 0, m1.texts);
-  check('「跟随全局」后面写着它此刻落到谁头上（全局会变，勾不能骗人）',
-    m1.texts.some((t) => /跟随全局（A家）/.test(t)), m1.texts);
-  check('两个接口都在菜单里', m1.texts.indexOf('A家') >= 0 && m1.texts.indexOf('B家') >= 0, m1.texts);
-  check('没绑的会话：勾在「跟随全局」上（只有一项带 ✓）',
-    m1.texts.filter((t) => t.startsWith('✓')).length === 1 && m1.texts.some((t) => t.startsWith('✓') && /跟随全局/.test(t)),
-    m1.texts.filter((t) => t.startsWith('✓')));
-  const m2 = menuOf('s2');
-  check('绑了 B 家的会话：勾在 B 家那一项上',
-    m2.texts.some((t) => t === '✓ B家') && !m2.texts.some((t) => /✓ 跟随全局/.test(t)), m2.texts);
+  check('会话菜单里没有「接口」小节，也没有「跟随全局（某家）」这一项（那一组整组撤掉了）',
+    m1.texts.indexOf('接口') < 0 && !m1.texts.some((t) => /跟随全局/.test(t)), m1.texts);
+  check('会话菜单里也不再拿服务商名当菜单项（「发给哪一家」只剩模型下拉一个入口）',
+    m1.texts.indexOf('A家') < 0 && m1.texts.indexOf('B家') < 0, m1.texts);
 
-  // ---- 点一下：绑定落在会话对象上（这是落盘与发送取值读的那一处） ----
-  dom.fire(m1.menu.children.find((c) => c.textContent === 'B家'), 'click');
-  check('点「B家」→ providerId 落在会话对象上', sessOf('s1').providerId === 'pb', sessOf('s1').providerId);
+  /* ---- 模型下拉：按服务商分组（组标题 = 服务商全称），选一只模型 = 同时选定它属于哪一家 ----
+     这是「同名不同货」的正解：deepseek-v3 在两家都有，光列模型名分不清发给谁 / 花的谁的钱。 */
+  setState(ctx, 'providerModels = ' + JSON.stringify({ pa: ['a-model'], pb: ['b-model'] }));
+  const menuNodes = () => {
+    inCtx(ctx, 'renderModelMenuList()');
+    return dom.nodeById('model-menu-list').children;
+  };
+  const heads = menuNodes().filter((n) => n.className === 'pick-group');
+  check('两家服务商 → 两个分组标题，各写自家全称',
+    heads.map((n) => n.textContent).join('|') === 'A家|B家', heads.map((n) => n.textContent));
+  check('分组标题是不可点的小字（div 不是 button —— 它只是限定词，不是菜单项）',
+    heads.every((n) => n.tagName === 'DIV'), heads.map((n) => n.tagName));
+  const itemsOf = () => menuNodes().filter((n) => n.tagName === 'BUTTON');
+  const items = itemsOf();
+  check('每只模型都带着自己那一家的 pid（选了才知道往哪一家落）',
+    items.length === 2 && items[0].dataset.pid === 'pa' && items[1].dataset.pid === 'pb',
+    items.map((b) => b.dataset.pid));
+  check('当前该用的那一只打勾：会话 s1 跟随全局 → A家 的 a-model',
+    items[0].classList.contains('selected') && !items[1].classList.contains('selected'),
+    items.map((b) => b.dataset.id + ':' + b.classList.contains('selected')));
+
+  // 同名模型分属两家：两条选项、各带各的 pid、选中只勾当前的这一家（不能两家都勾）
+  setSettings(ctx, Object.assign({}, BASE_SETTINGS, {
+    providers: [
+      Object.assign({}, PROVS[0], { model: 'deepseek-v3' }),
+      Object.assign({}, PROVS[1], { model: 'deepseek-v3' }),
+    ],
+    activeProviderId: 'pa', model: 'deepseek-v3',
+  }));
+  setState(ctx, 'providerModels = ' + JSON.stringify({ pa: ['deepseek-v3'], pb: ['deepseek-v3'] }));
+  const same = itemsOf();
+  check('两家的同名模型各占一条（pid 不同 → 不会互相顶掉）',
+    same.length === 2 && same[0].dataset.id === same[1].dataset.id && same[0].dataset.pid !== same[1].dataset.pid,
+    same.map((b) => b.dataset.pid + '/' + b.dataset.id));
+  check('aria-label 里带着服务商名 + 完整 id（读屏与悬停都分得清是哪一家）',
+    /A家 · deepseek-v3/.test(same[0].getAttribute('aria-label')) &&
+    /B家 · deepseek-v3/.test(same[1].getAttribute('aria-label')),
+    same.map((b) => b.getAttribute('aria-label')));
+  check('同名两只里只有当前那一家打勾（两家都勾 = 告诉用户「两家都行」）',
+    same[0].classList.contains('selected') && !same[1].classList.contains('selected'),
+    same.map((b) => b.classList.contains('selected')));
+  // 底栏副信息：真正区分同名模型的是「谁家 + 哪个 id」（单价/上下文另说，无价目表时不编造）
+  inCtx(ctx, 'modelMenuFoot(state.settings.providers[1], "deepseek-v3")');
+  const foot = dom.nodeById('model-menu-foot').textContent;
+  check('底栏副信息写明「服务商 · 完整 id」', /B家 · deepseek-v3/.test(foot), foot);
+  check('价目表里没有它 → 照实说，不凭空编一个价（估高估低都是错账）',
+    /价目表里没有/.test(foot), foot);
+
+  // ---- 点一下某只模型：模型记在这一家头上，会话绑定随之写回（唯一写入口）----
+  setSettings(ctx, Object.assign({}, BASE_SETTINGS, { providers: PROVS, activeProviderId: 'pa', model: 'a-model' }));
+  setState(ctx, 'providerModels = ' + JSON.stringify({ pa: ['a-model'], pb: ['b-model'] }));
+  await dom.fire(itemsOf()[1], 'click');
+  check('点 B家的模型 → 模型记在 B家 自己头上（各自记住，切走再回来不串号）',
+    inCtx(ctx, 'state.settings.providers[1].model') === 'b-model', inCtx(ctx, 'state.settings.providers[1].model'));
+  check('点 B家的模型 → 这条会话钉死 B家（providerId 落在会话对象上，发送就读它）',
+    sessOf('s1').providerId === 'pb', sessOf('s1').providerId);
+  check('选的不是全局激活那一家 → **不动**全局 settings.model（全局是 A家 的账）',
+    inCtx(ctx, 'state.settings.model') === 'a-model', inCtx(ctx, 'state.settings.model'));
   const pill = dom.nodeById('composer-model');
-  check('模型签旁挂了 @接口名（「这条发给谁」唯一常驻可见的凭据）',
-    /model-bound/.test(pill.innerHTML) && /B家/.test(pill.innerHTML), pill.innerHTML);
-  const m3 = menuOf('s1');
-  dom.fire(m3.menu.children.find((c) => /跟随全局/.test(c.textContent)), 'click');
-  check('点「跟随全局」→ 字段整个删掉（不在库里留空串，与「清除提示词」同一纪律）',
+  check('模型钮上常驻服务商名（不点开也看得出「这条发给谁」）',
+    /model-provider/.test(pill.innerHTML) && /B家/.test(pill.innerHTML), pill.innerHTML);
+  // 选回全局激活那一家：等同收回绑定（老会话零迁移、行为与旧版一致），全局 model 跟着变
+  await inCtx(ctx, 'pickModel("a-model", "pa")');
+  check('选回全局激活那一家 → 会话绑定整个删掉（不在库里留空串，与「清除提示词」同一纪律）',
     sessOf('s1').providerId === undefined && !('providerId' in sessOf('s1')), sessOf('s1').providerId);
-  check('收回绑定后模型签上的 @接口名也消失（不留上一帧的残影）',
-    !/model-bound/.test(dom.nodeById('composer-model').innerHTML), dom.nodeById('composer-model').innerHTML);
+  check('选回全局激活那一家 → 全局 settings.model 跟着同步', inCtx(ctx, 'state.settings.model') === 'a-model');
+  check('模型钮上的服务商名换成回落后的那一家（不留上一帧的残影）',
+    /model-provider/.test(dom.nodeById('composer-model').innerHTML) &&
+    /A家/.test(dom.nodeById('composer-model').innerHTML), dom.nodeById('composer-model').innerHTML);
 
-  // 只有一个接口：整节不摆（没得选的东西不该占一行）
+  // 只有一个服务商：钮上不摆服务商名（没得选的东西不加噪音），下拉也只剩一节
   setSettings(ctx, Object.assign({}, BASE_SETTINGS, { providers: [PROVS[0]], activeProviderId: 'pa', model: 'a-model' }));
-  check('只有一个接口 → 菜单里没有「接口」那节', menuOf('s1').texts.indexOf('接口') < 0, menuOf('s1').texts);
-  check('只有一个接口（且没绑）→ 会话照旧用那唯一一家', inCtx(ctx, 'sessionProvider(state.sessions[0]).id') === 'pa');
+  inCtx(ctx, 'updateComposerModel()');
+  check('只有一个服务商 → 模型钮上不写服务商名（没得选就没歧义）',
+    !/model-provider/.test(dom.nodeById('composer-model').innerHTML), dom.nodeById('composer-model').innerHTML);
+  check('只有一个服务商（且没绑）→ 会话照旧用那唯一一家', inCtx(ctx, 'sessionProvider(state.sessions[0]).id') === 'pa');
 
   /* ---- 删接口：绑着它的会话要报数（回落方向安全，但「发给谁」被改了不能静默） ----
      这里两半都要钉：一半是「有绑定 → 必须说话」（否则用户只会发现回复换了家/换了模型）；
