@@ -25,6 +25,7 @@ const NODE_TESTS = [
   'test-tool-bytes.js', // 工具字节账本（2026-12 token 降本批次）：TOOLBYTES 行累计/forget/只记数不记内容/日志炸了不带走执行 + executeTool 真调接线（read_file 也记账）+ ipc requestId/forget 静态护栏
   'test-protocol.js', // 多协议翻译纯函数（2026-12）：openai 恒等自证 + anthropic/gemini 请求/流事件/响应/模型列表 + 脏数据 dropped 计数 + 往返配平（改 shared/protocol.js 必跑）
   'test-gen-protocol.js', // 生成通道（2026-12 批次 A）：router.genKindOf 分类表 + 老筛子行为不变的回归 + buildBody 不发 response_format + promptOf 取最后一条 user + translateResult 两形态与 dropped（改 shared/gen-protocol.js 必跑）
+  'test-gen-service.js', // 生成通道主进程半边跑真链路（本地 http 当服务端）：b64/url 两形态落 blobs + 事件里不许含 base64 + 部分失败报 partial + 400 原文 + 带图与空提示词当场停（零请求）+ stopGen/abortAll 收尾（改 main/gen-service.js 必跑）
   'test-wire.js', // toWireMessages 配平 + 图片 hydrate/降级 + 标题取材
   'test-model.js', // SSE model 采集 → chat:done 上报
   'test-context-guard.js', // 上下文护栏 + 单轮超窗闸门（vm + DOM 桩加载 app.js）
