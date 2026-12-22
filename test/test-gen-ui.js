@@ -194,12 +194,14 @@ function makeDom() {
 /* ---------------- 沙箱（api 里 genStart/genStop 记录调用） ---------------- */
 const genStarts = [];
 const genStops = [];
+const savedSettings = []; // 记 saveSettings 的入参：批次 B 的「选一次就落盘」得有证据
 function makeSandbox() {
   const dom = makeDom();
   const never = new Promise(() => {});
   const api = new Proxy({
     genStart: (p) => { genStarts.push(p); return Promise.resolve({ ok: true }); },
     genStop: (id) => { genStops.push(id); },
+    saveSettings: (s) => { savedSettings.push(JSON.parse(JSON.stringify(s || {}))); return Promise.resolve({ ok: true }); },
   }, { get: (t, prop) => (prop === 'getState' ? () => never : (prop in t ? t[prop] : () => undefined)) });
   const sandbox = {
     window: {
@@ -274,7 +276,7 @@ function drainStreams() {
 }
 function resetMsg(id) {
   run('(function () { const m = state.sessions[0].messages.find(function (x) { return x.id === "' + id + '"; });'
-    + ' delete m.images; delete m.error; delete m.stopped; delete m.genNote; delete m.model;'
+    + ' delete m.images; delete m.error; delete m.stopped; delete m.genNote; delete m.model; delete m.genReq;'
     + ' delete m.usage; delete m.modelInferred; m.content = ""; })()');
 }
 
@@ -562,6 +564,121 @@ function mountBubble(mid) {
   call('advanceStream', stB, 1000, false);
   call('advanceStream', stB, 20000, false);
   check('后台那条不画指示器（切回去才补）', !wrap.querySelector('.gen-ind'));
+  drainStreams();
+  resetMsg('a2');
+}
+
+/* ============ [8] 生成选项（尺寸 / 张数）+ 不确定进度条（批次 B） ============ */
+// 为什么要钉：批次 A 起 gen-protocol.buildBody 就支持 n / size，但**渲染层从来没递过** ——
+// 用户想要一张竖图、或者一次出 2 张，产品里没有地方可选（只能改请求）。这一组钉三件会静默出错的事：
+//   ① 档位只有「默认 + 三个常用档」；settings 里被手改脏的值一律回落默认
+//      （宁可用默认档，也不把一个谁都认不得的尺寸发给服务端）；
+//   ② 选一次**就落盘**，且下一轮请求真带上 size / n，消息上留 genReq 事后可对照
+//      （选了 2 张只回来 1 张时，屏上得有东西能比）；
+//   ③ 进度条是**不确定**的那一条：服务端中途一个字都不回，所以不许出现百分比。
+console.log('\n[组 8] 生成选项（尺寸 / 张数）与不确定进度条');
+drainStreams();
+resetMsg('a2');
+{
+  // ① 读回 + 脏值回落
+  run('state.settings.genOpts = undefined;');
+  const d0 = call('genOpts');
+  check('没有设置 → 默认档（不传尺寸 / 1 张）', d0.size === '' && d0.n === 1, d0);
+  run('state.settings.genOpts = { size: "999x999", n: 9 };');
+  const dirty = call('genOpts');
+  check('脏值回落默认（999x999 / 9 张都不发出去）', dirty.size === '' && dirty.n === 1, dirty);
+  run('state.settings.genOpts = { size: "1024x1536", n: 2 };');
+  const good = call('genOpts');
+  check('合法档位照读', good.size === '1024x1536' && good.n === 2, good);
+  check('钮上写人话：1024×1536 · 2 张', call('genOptsLabel') === '1024×1536 · 2 张', call('genOptsLabel'));
+  run('state.settings.genOpts = undefined;');
+  check('默认档的人话：默认尺寸 · 1 张', call('genOptsLabel') === '默认尺寸 · 1 张', call('genOptsLabel'));
+
+  // ② 入口只在**图片模型**下出现（对话/视频下摆它没有意义 —— 视频那一档本来也还不支持）
+  const pill = dom.nodeById('composer-gen');
+  call('updateGenPill');
+  check('图片模型 → 入口摆出来', pill.hidden === false, pill.hidden);
+  check('钮上带当前档位的文字', /默认尺寸 · 1 张/.test(pill.textContent), pill.textContent);
+  const keepModel = run('state.settings.providers[0].model');
+  run('state.settings.providers[0].model = "gpt-4o";');
+  call('updateComposerModel'); // 随模型切换刷新（不是只在显隐函数里自说自话）
+  check('对话模型 → 入口收起来', pill.hidden === true, pill.hidden);
+  run('state.settings.providers[0].model = "sora-2";');
+  call('updateComposerModel');
+  check('视频模型 → 也收起来', pill.hidden === true, pill.hidden);
+  run('state.settings.providers[0].model = ' + JSON.stringify(keepModel) + ';');
+  call('updateComposerModel');
+  check('切回图片模型 → 又摆出来', pill.hidden === false, pill.hidden);
+
+  // ③ 菜单：4 个尺寸档 + 3 个张数档，当前档选中；点一下 → 落盘 + 钮上的字跟着变 + 菜单收起
+  const menu = dom.nodeById('gen-menu');
+  menu.hidden = true; // index.html 里这个节点带 hidden（桩默认 false）：先把初始态摆对
+  call('openGenMenu');
+  check('菜单打开', menu.hidden === false, menu.hidden);
+  check('aria-expanded 同步', pill.getAttribute('aria-expanded') === 'true', pill.getAttribute('aria-expanded'));
+  const items = menu.querySelectorAll('.gen-item');
+  check('尺寸 4 档 + 张数 3 档 = 7 个选项', items.length === 7, items.length);
+  const sel = items.filter((b) => b.classList.contains('selected'));
+  check('当前档位各标一个 selected（默认尺寸 / 1 张）', sel.length === 2, sel.map((b) => b.textContent));
+  check('菜单里如实写了「档位由服务端说了算」', /服务端说了算/.test(menu.textContent), menu.textContent.slice(0, 200));
+  savedSettings.length = 0;
+  items.find((b) => /1024×1536/.test(b.textContent)).click();
+  check('点了就落盘（saveSettings 收到新档）', savedSettings.length === 1
+    && savedSettings[0].genOpts && savedSettings[0].genOpts.size === '1024x1536', savedSettings[0] && savedSettings[0].genOpts);
+  check('菜单当场收起', menu.hidden === true, menu.hidden);
+  check('钮上的字跟着变（1024×1536 · 1 张）', /1024×1536 · 1 张/.test(pill.textContent), pill.textContent);
+
+  // ④ 请求真带上 size / n；消息上记 genReq
+  genStarts.length = 0;
+  call('beginGen', sess(), 'a2', 'dall-e-3', 'image');
+  const req = genStarts[0] || {};
+  check('gen:start 载荷带 size', req.size === '1024x1536', req.size);
+  check('gen:start 载荷带 n', req.n === 1, req.n);
+  check('消息上记了 genReq（事后看得见这轮要的多大、几张）',
+    !!msg('a2').genReq && msg('a2').genReq.size === '1024x1536' && msg('a2').genReq.n === 1, msg('a2').genReq);
+  drainStreams();
+
+  // 默认档：空串 = 不传（交给服务端默认），不是把空串发过去
+  resetMsg('a2');
+  run('state.settings.genOpts = { size: "", n: 1 };');
+  genStarts.length = 0;
+  call('beginGen', sess(), 'a2', 'dall-e-3', 'image');
+  check('默认档：size 是空串、n 是 1（buildBody 只发有值的字段）',
+    genStarts[0].size === '' && genStarts[0].n === 1, genStarts[0]);
+  drainStreams();
+  resetMsg('a2');
+
+  // ⑤ 气泡上的规格行：选了 2 张却只回来 1 张时，屏上要有东西能对照
+  const withGen = call('buildMessageNode', {
+    id: 'x1', role: 'assistant', content: '', createdAt: 1700000000100,
+    genReq: { size: '1024x1536', n: 2 },
+    images: [{ type: 'image_url', blobRef: { hash: HASH_A, ext: 'png', mime: 'image/png', bytes: 1, w: 1024, h: 1536 } }],
+  }, 's1');
+  const metaGen = withGen.querySelector('.meta-gen');
+  check('规格行画出来了：生成 2 张 · 1024×1536', !!metaGen && /生成 2 张 · 1024×1536/.test(metaGen.textContent),
+    metaGen && metaGen.textContent);
+  const noGen = call('buildMessageNode', { id: 'x2', role: 'assistant', content: 'hi', createdAt: 1700000000200 }, 's1');
+  check('没有 genReq 的普通消息不画规格行', !noGen.querySelector('.meta-gen'));
+}
+{
+  // ⑥ 进度条：**不确定**的那一条 —— 有 role=progressbar，但绝不画百分比
+  resetMsg('a2');
+  genStarts.length = 0;
+  const wrap2 = mountBubble('a2');
+  call('beginGen', sess(), 'a2', 'dall-e-3', 'image');
+  const ridP = genStarts[0].requestId;
+  const stP = run('state.streamsById.get("' + ridP + '")');
+  call('advanceStream', stP, 6000, true);
+  const ind = wrap2.querySelector('.gen-ind');
+  const bar = ind && ind.querySelector('.gen-bar');
+  check('进度条挂在生成指示器里', !!bar);
+  check('role=progressbar', !!bar && bar.getAttribute('role') === 'progressbar', bar && bar.getAttribute('role'));
+  check('如实写「服务端不回报进度」', !!bar && /不回报进度/.test(bar.getAttribute('aria-valuetext') || ''),
+    bar && bar.getAttribute('aria-valuetext'));
+  const labelTxt = ind && ind.querySelector('.thinking-label').textContent;
+  check('判词里没有百分比（"80%" 挂一小时就是撒谎）', !/%/.test(labelTxt || ''), labelTxt);
+  check('进度条只有一条（同一秒不重画也不叠）', !!ind && ind.querySelectorAll('.gen-bar').length === 1,
+    ind && ind.querySelectorAll('.gen-bar').length);
   drainStreams();
   resetMsg('a2');
 }

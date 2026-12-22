@@ -173,6 +173,7 @@ html[data-theme='dark'] body::before { opacity: 0.35; }
 #attach-btn:active,
 #composer-model:active,
 #composer-mode:active,
+#composer-gen:active,
 .chip:active,
 .copy-btn:active,
 .msg-tools button:active,
@@ -198,7 +199,7 @@ dialog button:active,
   transform: translateY(1px);
   opacity: 0.7;
 }
-.rail-btn, #send-btn, #attach-btn, #composer-model, #composer-mode, .chip, .copy-btn,
+.rail-btn, #send-btn, #attach-btn, #composer-model, #composer-mode, #composer-gen, .chip, .copy-btn,
 .msg-tools button, .rail-btn-small,
 #model-menu-list button, #model-picker-list button,
 dialog button, .session-menu button,
@@ -940,6 +941,35 @@ body.no-msgs #nav-bar { display: none; }
 .thinking-ind .dot:nth-child(2) { animation-delay: 0.15s; }
 .thinking-ind .dot:nth-child(3) { animation-delay: 0.3s; }
 .thinking-ind .thinking-label { margin-left: 4px; }
+/* 生成中的**不确定**进度条（2026-12 批次 B）：/images/generations 是同步请求，中途没有任何回报，
+   所以不画百分比 —— 一条来回滑动的光带只回答「还活着」。占满整行（flex-wrap 换行）贴在那句判词下面，
+   gen:done 一到整个 .gen-ind 随节点重建一起消失（不用手动收尾）。 */
+.gen-ind { flex-wrap: wrap; }
+.gen-ind .gen-bar {
+  flex: 1 0 100%;
+  position: relative;
+  height: 2px;
+  margin: 2px 0 0;
+  border-radius: 2px;
+  background: var(--hover);
+  overflow: hidden;
+}
+.gen-ind .gen-bar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -40%;
+  width: 40%;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: .8;
+  animation: gen-slide 1.6s infinite ease-in-out;
+}
+@keyframes gen-slide {
+  from { left: -40%; }
+  to { left: 100%; }
+}
 @keyframes pop-in {
   from { opacity: 0; transform: scale(0.96); }
   to { opacity: 1; transform: scale(1); }
@@ -1848,6 +1878,72 @@ body.is-ephemeral #composer.drop-on #composer-line {
 #mode-menu button.selected .mode-item-name { color: var(--accent); font-weight: 600; }
 #mode-menu .mode-item-tip { font-size: 11.5px; color: var(--dim); line-height: 1.4; }
 
+/* 生成选项钮（2026-12 批次 B）：与模型/模式 pill 同族的幽灵钮，只在图片模型下出现（hidden 由 JS 管）。
+   ⚠ 不设 display（[hidden] 要能真的收起它）—— 同 #composer-mode 的 pointer-events:auto 纪律（陷阱 2）。 */
+#composer-gen {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  color: var(--accent);
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-2);
+  padding: 5px 8px;
+  cursor: pointer;
+  margin-bottom: 2px;
+  pointer-events: auto;
+}
+/* [hidden] 必须真的藏起来：display:inline-flex 会把全局 [hidden] 的 display:none 盖掉 */
+#composer-gen[hidden] { display: none; }
+#composer-gen .gen-caret { flex: none; display: inline-flex; opacity: .75; transition: transform 150ms ease-out; }
+#composer-gen .gen-caret.open { transform: rotate(180deg); }
+#composer-gen:hover,
+#composer-gen[aria-expanded="true"] { color: var(--accent-hi); background: var(--hover); }
+/* 生成选项下拉：与模型/模式下拉同族（向上弹出、缩放淡入） */
+#gen-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: 250px;
+  z-index: 40;
+  pointer-events: auto;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-3);
+  box-shadow: var(--shadow-sm);
+  padding: 5px;
+  transform-origin: bottom right;
+  transition: opacity 150ms ease-out, transform 150ms ease-out, visibility 0s;
+}
+#gen-menu[hidden] {
+  display: block !important;
+  opacity: 0;
+  transform: scale(0.96);
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease-in, transform 120ms ease-in, visibility 0s linear 120ms;
+}
+#gen-menu .gen-head { font-size: 11.5px; color: var(--dim); padding: 6px 12px 2px; }
+#gen-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  padding: 7px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  border-radius: var(--radius-2);
+}
+#gen-menu button:hover { background: var(--hover); }
+#gen-menu button.selected { color: var(--accent); font-weight: 600; }
+#gen-menu .gen-tip { font-size: 11.5px; color: var(--dim); line-height: 1.4; padding: 6px 12px 4px; }
+
 /* 模型下拉：悬浮于输入条上方，方向键可选 */
 /* 下拉以锚点为原点缩放淡入 150ms / 收起 120ms；用 visibility 延迟切换绕开全局 [hidden] 的 display:none */
 /* 模型下拉锚定输入条（880 居中栏）右端上方：随输入条走，空态居中时也贴着输入条 */
@@ -2009,6 +2105,8 @@ body.is-ephemeral #composer.drop-on #composer-line {
 #open-msg-search:focus-visible,
 #composer-model:focus-visible,
 #composer-mode:focus-visible,
+#composer-gen:focus-visible,
+#gen-menu button:focus-visible,
 #send-btn:focus-visible,
 .rail-btn:focus-visible,
 .chip:focus-visible,

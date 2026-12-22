@@ -1078,6 +1078,17 @@ function buildMessageNode(msg, sid) {
     tok.textContent = ` · tokens 入 ${msg.usage.prompt_tokens ?? '?'} / 出 ${msg.usage.completion_tokens ?? '?'}`;
     meta.appendChild(tok);
   }
+  /* 生成这一轮请求的规格（批次 B）：事后看得见「要了几张、多大」—— 不写这一行，
+     用户选了 2 张却只回来 1 张时，屏上没有任何东西能对照。 */
+  if (msg.role === 'assistant' && msg.genReq) {
+    const g = document.createElement('span');
+    g.className = 'meta-gen';
+    const n = Number(msg.genReq.n) > 0 ? Number(msg.genReq.n) : 1;
+    const sz = msg.genReq.size ? ' · ' + String(msg.genReq.size).replace('x', '×') : '';
+    g.textContent = ` · 生成 ${n} 张${sz}`;
+    g.setAttribute('title', '这一轮请求的尺寸与张数（档位由服务端说了算）');
+    meta.appendChild(g);
+  }
   wrap.appendChild(meta);
   return wrap;
 }
@@ -3444,6 +3455,7 @@ function updateComposerModel() {
   // 悬停给全称（组里那行可能被 max-width 截断）与完整 id —— 同名模型靠这里分得清
   el.title = m ? (provName ? `${provName} · ${m}` : m) : '点击选择模型';
   updateModeButton(); // 模式钮跟着会话走：切会话/新建/发送都经这里刷新
+  updateGenPill();    // 生成选项钮只在图片模型下摆（随模型切换显隐）
 }
 
 // 下拉箭头随菜单开合翻转：菜单在输入条上方弹出，闭合时箭头朝上（指向菜单将出现的方向），
@@ -3644,6 +3656,103 @@ function genKindOf(id) {
   return R.genKindOf(id) || '';
 }
 
+/* ---------- 生成选项：尺寸 / 张数（2026-12 批次 B） ----------
+   为什么摆这个入口：gen-protocol.buildBody 从批次 A 起就支持 n / size，但渲染层从来没递过 ——
+   用户想要 1024×1536 的竖图、或者一次出 2 张，产品里没地方选（只能改请求）。
+   ⚠ 边界（如实写，不假装兼容）：尺寸/张数**由服务端说了算**，各家档位互不相同
+   （dall-e-3 不收 n>1、gpt-image-1 的尺寸档与 dall-e 不同、阿里万相是 1024*1024 带星号那套）。
+   所以这里只给「默认（不传，交给服务端）+ 三个常用档」，选到模型不支持的档位会直接 400，
+   **服务端原文照显示在气泡里** —— 不猜、不静默改写用户的选择、也不假装全都支持。
+   取值落 settings.genOpts（全局一份，不按会话/模型分：用户挑的是「我要多大的图」）。 */
+const GEN_SIZES = [
+  { v: '', label: '默认尺寸（不传，由模型决定）' },
+  { v: '1024x1024', label: '1024×1024 · 方形' },
+  { v: '1024x1536', label: '1024×1536 · 竖图' },
+  { v: '1536x1024', label: '1536×1024 · 横图' },
+];
+const GEN_COUNTS = [1, 2, 4];
+/* 读回时**逐个验档**：settings 是用户能手改的，脏值（size:'999x999' / n:9）一律回落默认 ——
+   宁可用默认档，也不把一个谁都认不得的尺寸发给服务端。 */
+function genOpts() {
+  const g = (state.settings && state.settings.genOpts) || {};
+  const size = GEN_SIZES.some((s) => s.v === String(g.size || '')) ? String(g.size || '') : '';
+  const n = GEN_COUNTS.indexOf(Number(g.n)) >= 0 ? Number(g.n) : 1;
+  return { size, n };
+}
+function genOptsLabel() {
+  const o = genOpts();
+  return (o.size ? o.size.replace('x', '×') : '默认尺寸') + ' · ' + o.n + ' 张';
+}
+/* 入口只在**图片模型**下摆（视频/对话下这个钮没有意义；视频那一档本来也还不支持） */
+function updateGenPill() {
+  const el = $('#composer-gen');
+  if (!el) return;
+  const isImg = genKindOf(activeModel()) === 'image';
+  el.hidden = !isImg;
+  if (!isImg) return;
+  const label = genOptsLabel();
+  el.innerHTML = `<span class="gen-label">${escapeHtml(label)}</span><span class="gen-caret">${ICON_CARET}</span>`;
+  const tip = '生成选项：尺寸 / 张数。不同模型支持的档位不同，选到不支持的会由服务端报错';
+  el.setAttribute('title', tip);
+  el.setAttribute('aria-label', tip + ' · 当前 ' + label);
+}
+function closeGenMenu() {
+  const menu = $('#gen-menu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  const btn = $('#composer-gen');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  const caret = document.querySelector('#composer-gen .gen-caret');
+  if (caret) caret.classList.remove('open');
+}
+function openGenMenu() {
+  const menu = $('#gen-menu');
+  if (!menu) return;
+  if (!menu.hidden) { closeGenMenu(); return; }
+  closeModelMenu(); // 三个下拉互斥（同 📎 菜单的口径）
+  closeModeMenu();
+  const cur = genOpts();
+  menu.innerHTML = '';
+  const head = (t) => {
+    const h = document.createElement('div');
+    h.className = 'gen-head';
+    h.textContent = t;
+    menu.appendChild(h);
+  };
+  const item = (label, on, pick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'gen-item' + (on ? ' selected' : '');
+    b.setAttribute('role', 'menuitemradio');
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.textContent = label;
+    b.addEventListener('click', pick);
+    menu.appendChild(b);
+  };
+  head('尺寸');
+  for (const s of GEN_SIZES) item(s.label, s.v === cur.size, () => setGenOpt({ size: s.v }));
+  head('张数');
+  for (const n of GEN_COUNTS) item(n + ' 张' + (n > 1 ? '（部分模型只支持 1 张）' : ''), n === cur.n, () => setGenOpt({ n }));
+  const tip = document.createElement('div');
+  tip.className = 'gen-tip';
+  tip.textContent = '档位由服务端说了算：选到模型不支持的直接报错，错误原文会显示在气泡里。';
+  menu.appendChild(tip);
+  menu.hidden = false;
+  $('#composer-gen').setAttribute('aria-expanded', 'true');
+  const caret = document.querySelector('#composer-gen .gen-caret');
+  if (caret) caret.classList.add('open');
+}
+function setGenOpt(patch) {
+  const next = Object.assign({}, genOpts(), patch || {});
+  state.settings.genOpts = { size: next.size, n: next.n };
+  closeGenMenu();
+  updateGenPill();
+  try {
+    const r = window.api.saveSettings(state.settings);
+    if (r && typeof r.catch === 'function') r.catch(() => { /* 存不上：这次选择仍生效，下次重启回落默认 */ });
+  } catch { /* 同左：不许因为落盘失败把入口点崩 */ }
+}
+
 /* ---------- 生成通道（2026-12 批次 A：图片生成） ----------
    为什么单独一条路：对话主干发的是 /chat/completions，生成模型在那边必然报错（见 router.js 那张
    筛子的头注）；而生成没有增量、没有 tool_calls，硬塞进流式状态机只会把它污染。于是发送口按
@@ -3712,6 +3821,8 @@ function beginGen(sess, aiMsgId, model, kind) {
     if (m && m.role === 'user') { lastUser = m; break; }
   }
   const requestId = uid();
+  const go = genOpts(); // 尺寸/张数（批次 B）：默认档 = 不传，交给服务端自己的默认
+  if (msg) msg.genReq = { size: go.size, n: go.n }; // 记在消息上：事后看得见这轮要的多大、几张
   addStream({
     requestId, sessionId: sess.id, messageId: aiMsgId, kind: 'gen', phase: 'gen',
     model, buf: '', shown: '', thinkBuf: '', thinkShown: '', dirty: false,
@@ -3733,6 +3844,9 @@ function beginGen(sess, aiMsgId, model, kind) {
     model,
     prompt: lastUser ? firstText(lastUser) : '',
     hasImage: !!(lastUser && userParts(lastUser).some((p) => p && p.type === 'image_url')),
+    // 空串 = 不传（buildBody 只发有值的字段）；n 恒为正整数（genOpts 已验过档）
+    size: go.size,
+    n: go.n,
   });
 }
 
@@ -4808,6 +4922,16 @@ function paintGenInd(st, sec) {
     ind.innerHTML =
       '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="thinking-label"></span>';
     wrap.querySelector('.msg-bubble').appendChild(ind);
+  }
+  /* 不确定进度条（2026-12 批次 B）：/images/generations 是**同步请求**，服务端中途一个字都不回 ——
+     所以这里绝不画百分比（"80%" 挂一小时就是撒谎）。一条来回滑动的光带只回答「还活着」，
+     aria-valuetext 也如实写「不回报进度」。gen:done 一到，整个 .gen-ind 随节点重建消失。 */
+  if (!ind.querySelector('.gen-bar')) {
+    const bar = document.createElement('div');
+    bar.className = 'gen-bar';
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuetext', '生成中，服务端不回报进度');
+    ind.appendChild(bar);
   }
   // 三档判词：出图比对话慢是常态，别让用户在 12 秒时就以为卡死了
   const label = sec >= 30 ? '仍在生成（有的模型要一两分钟）' : sec >= 10 ? '模型在出图，请稍等' : '正在生成图片';
@@ -6248,6 +6372,12 @@ function bind() {
   $('#import-session').addEventListener('click', importSession);
 
   $('#composer-model').addEventListener('click', openModelMenu);
+  $('#composer-gen').addEventListener('click', (e) => { if (e && e.stopPropagation) e.stopPropagation(); openGenMenu(); });
+  document.addEventListener('click', (e) => {
+    if ($('#gen-menu').hidden) return;
+    if (e.target.closest('#gen-menu') || e.target.closest('#composer-gen')) return;
+    closeGenMenu();
+  });
   $('#model-menu-filter').addEventListener('input', renderModelMenuList);
   // 点击菜单与 pill 之外的空白处关闭下拉
   document.addEventListener('click', (e) => {

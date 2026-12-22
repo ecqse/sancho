@@ -142,6 +142,11 @@
                emoji 版被用户否了（「丑陋…换成符合这个软件的图标」）。这里的纯文字只是 no-JS 兜底。 -->
           <button id="composer-mode" type="button" aria-label="会话模式" aria-haspopup="menu" aria-expanded="false">聊天</button>
           <div id="mode-menu" role="menu" hidden></div>
+          <!-- 生成选项（2026-12 批次 B）：只在图片模型下显摆（updateGenPill 管显隐）——
+               尺寸 / 张数由服务端说了算，这里只提供默认档 + 三个常用档，选到不支持的直接报错。
+               hidden 是初始态：页一打开、模型还没解析出来时不该先闪一下。 -->
+          <button id="composer-gen" type="button" aria-label="生成选项" aria-haspopup="menu" aria-expanded="false" hidden></button>
+          <div id="gen-menu" role="menu" hidden></div>
           <button id="composer-model" type="button" aria-label="切换模型"></button>
           <button id="send-btn" class="primary" aria-label="发送">↑</button>
         </div>
