@@ -98,6 +98,8 @@ const ipc = require('./ipc');
 const fresh = require('./fresh');
 const streamLog = require('./stream-log');
 const chat = () => fresh.loadHot('./chat-service', (m) => typeof m.isIdle !== 'function' || m.isIdle());
+// 生成通道（2026-12 批次 A）：同一条热更纪律 —— 有在途请求时不换实例
+const gen = () => fresh.loadHot('./gen-service', (m) => typeof m.inFlight !== 'function' || m.inFlight() === 0);
 const blobs = require('./blobs');
 const localdata = require('./localdata'); // 本地数据的根目录（调试目录/总览/清理）与保留期（隐私批次 2/3）
 const egress = require('./egress'); // 出网台账（批次 31）：一次真发出去的请求一行，与调试模式解耦
@@ -725,6 +727,7 @@ app.on('before-quit', () => {
   quitting = true; // 防误关：此后的 close 属于退出流程，放行（只拦用户点 ×，不拦 app.quit/注销）
   streamLog.log('APP_BEFORE_QUIT');
   try { chat().abortAll(); } catch (e) { streamLog.log('ABORT_ALL_FAIL', String((e && e.message) || e)); }
+  try { gen().abortAll(); } catch (e) { streamLog.log('GEN_ABORT_ALL_FAIL', String((e && e.message) || e)); }
   try { store.flush(); } catch (e) { streamLog.log('FLUSH_FAIL', String((e && e.message) || e)); } // 防抖窗口内的数据同步落盘（各自兜底，见上）
 });
 

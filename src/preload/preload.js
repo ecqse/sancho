@@ -31,6 +31,10 @@ contextBridge.exposeInMainWorld('api', {
   fetchBalance: (opts) => ipcRenderer.invoke('balance:fetch', opts),
   chatStart: (params) => ipcRenderer.invoke('chat:start', params),
   chatStop: (requestId) => ipcRenderer.invoke('chat:stop', { requestId }),
+  // 生成通道（2026-12 批次 A：图片/视频生成）：与 chatStart/chatStop 同形状 ——
+  // 只递请求描述与 providerId，密钥由主进程从设置里取（明文钥匙不下渲染层，隐私批次 8 那条）。
+  genStart: (params) => ipcRenderer.invoke('gen:start', params),
+  genStop: (requestId) => ipcRenderer.invoke('gen:stop', { requestId }),
   // 崩溃对账快照认领（2026-12「刷新丢流」最小档）：finalizeStream 收尾后摘掉主进程那份快照
   chatSnapshotDone: (requestId) => ipcRenderer.invoke('chat:snapshot-done', { requestId }),
   flashAttention: (stop) => ipcRenderer.invoke('attention:flash', { stop: !!stop }),
@@ -101,6 +105,9 @@ contextBridge.exposeInMainWorld('api', {
   onToolRun: on('chat:tool-run'),
   onToolProgress: on('chat:tool-progress'),
   onToolResults: on('chat:tool-results'),
+  // 生成的收尾两事件（批次 A）：done 带 blobRef 列表（base64 不进渲染层状态），error 带人话原因
+  onGenDone: on('gen:done'),
+  onGenError: on('gen:error'),
   onSessionTitle: on('session:title'),
   summarizeTitle: (sessionId) => ipcRenderer.invoke('session:summarize', { sessionId }),
 });

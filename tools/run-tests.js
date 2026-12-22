@@ -24,6 +24,7 @@ const NODE_TESTS = [
   'test-http-fetch.js', // 主进程出网唯一入口（2026-12 系统代理）：纯 node 回落逐字同旧 + ready 才走 net.fetch + 回落说话只说一次 + 网络错误原样上抛不重试 + 静态护栏（chat-service/balance 无裸 fetch）
   'test-tool-bytes.js', // 工具字节账本（2026-12 token 降本批次）：TOOLBYTES 行累计/forget/只记数不记内容/日志炸了不带走执行 + executeTool 真调接线（read_file 也记账）+ ipc requestId/forget 静态护栏
   'test-protocol.js', // 多协议翻译纯函数（2026-12）：openai 恒等自证 + anthropic/gemini 请求/流事件/响应/模型列表 + 脏数据 dropped 计数 + 往返配平（改 shared/protocol.js 必跑）
+  'test-gen-protocol.js', // 生成通道（2026-12 批次 A）：router.genKindOf 分类表 + 老筛子行为不变的回归 + buildBody 不发 response_format + promptOf 取最后一条 user + translateResult 两形态与 dropped（改 shared/gen-protocol.js 必跑）
   'test-wire.js', // toWireMessages 配平 + 图片 hydrate/降级 + 标题取材
   'test-model.js', // SSE model 采集 → chat:done 上报
   'test-context-guard.js', // 上下文护栏 + 单轮超窗闸门（vm + DOM 桩加载 app.js）

@@ -805,6 +805,31 @@ body.no-msgs #nav-bar { display: none; }
   max-width: 560px;
   max-height: none;
 }
+/* 生成结果（2026-12 批次 A：图片生成）：图挂在 assistant 消息的 .gen-images 里，不进正文。
+   尺寸口径与用户附件缩略图同一把尺（220×160 / 宽图 560），所以这里只补 .msg-user 之外的那半份
+   —— 上面那几条规则的选择器带 .msg-user，管不到 ai 气泡里的图。 */
+.gen-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.gen-images img.thumb {
+  max-width: 220px;
+  max-height: 160px;
+  min-height: 40px; /* 无 blobRef 尺寸的老数据兜底：至少占住框，加载后只缩不撑 */
+  border-radius: var(--radius-3);
+  cursor: zoom-in;
+  display: block;
+}
+.gen-images img.thumb.is-wide { max-width: 560px; max-height: none; }
+/* 部分失败/降级说明（几张成了几张没成）：如实写一行小字，不假装全成 */
+.gen-note {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
 /* 图片缺失占位（悬空 blobRef / 文件被删 / 协议 4xx）：虚线框 + 小字，绝不白屏、不重试 */
 .img-missing {
   display: inline-flex;

@@ -878,20 +878,8 @@ function buildMessageNode(msg, sid) {
         span.textContent = part.text;
         bubble.appendChild(span);
       } else if (part.type === 'image_url') {
-        const src = displaySrcOfPart(part);
-        // 宽图自适应（2026-12）：UI 截图这类横条图（宽高比 ≥ 2.5）压进 220px 缩略图后小字全糊。
-        const br = part.blobRef;
-        const wide = !!(br && br.w > 0 && br.h > 0 && br.w / br.h >= 2.5);
-        const size = thumbDisplaySize(br, wide); // 显示尺寸建节点时定死（首开闪动修，见 thumbDisplaySize 头注）
-        if (!src) { bubble.appendChild(makeImgMissing(part, size)); continue; } // 引用畸形：直接占位，不塞进 src
-        const img = document.createElement('img');
-        img.className = 'thumb';
-        if (wide) img.classList.add('is-wide');
-        if (size) { img.style.width = Math.round(size.w) + 'px'; img.style.height = Math.round(size.h) + 'px'; }
-        img.src = src;
-        img.alt = '图片';
-        onImgError(img, part);
-        bubble.appendChild(img);
+        // 缩略图节点的实现收敛在 makeImagePartNode（生成结果走同一个：同一套取址/宽图/尺寸/占位）
+        bubble.appendChild(makeImagePartNode(part));
       }
     }
   } else {
@@ -909,6 +897,7 @@ function buildMessageNode(msg, sid) {
     md.className = 'md';
     bubble.appendChild(md);
     renderMarkdown(md, msg.content, true);
+    appendGenImages(bubble, msg); // 生成结果（批次 A）：图挂在 msg.images 上，不混进正文
     // 记账：这条消息的正文块画的是**哪一版数据**（字数）—— 「屏上比数据短」自检唯一的尺子（paintLagSweep）。
     // 屏上那份与数据那份之间只有这一个可比量：渲染会吃掉 markdown 记号，拿 textContent 的长度比必然误报。
     md.dataset.paintedLen = String(String(msg.content || '').length);
@@ -3644,6 +3633,148 @@ function isChatModelId(id) {
   return R.isChatModel(id);
 }
 
+/* 这只模型是不是生成类（2026-12 批次 A：图片/视频生成）。
+   取模块的口径同 isChatModelId（先认裸全局、再回落 window），拿不到模块一律当「不是生成类」
+   —— 回落方向是**老行为**（走对话），绝不因为模块加载失败把请求发去另一条通道。 */
+function genKindOf(id) {
+  const R = (typeof SanchoRouter !== 'undefined' && SanchoRouter)
+    || ((typeof window !== 'undefined' && window.SanchoRouter) || null);
+  if (!R || typeof R.genKindOf !== 'function') return '';
+  return R.genKindOf(id) || '';
+}
+
+/* ---------- 生成通道（2026-12 批次 A：图片生成） ----------
+   为什么单独一条路：对话主干发的是 /chat/completions，生成模型在那边必然报错（见 router.js 那张
+   筛子的头注）；而生成没有增量、没有 tool_calls，硬塞进流式状态机只会把它污染。于是发送口按
+   router.genKindOf 分流，收尾走 genPending（requestId → 落到哪条消息），与流式那条互不干扰。
+   仍然共用、不另造：state.streams 里那条 kind:'gen' 的登记（挡住重复发送、点亮线尾风车、
+   切会话不串）、blobs 的 blobRef 取址（图不落 base64）、scheduleSave（落盘同一条路）。
+   ⚠ 边界（如实写）：本批次只做 OpenAI 兼容的 /images/generations（同步请求-响应）；
+   图生图、视频、以及 DashScope 那套「提交 → 轮询」还没做（视频那一档当场明说，不假装发出去）。 */
+const genPending = new Map(); // requestId -> { sessionId, messageId }
+
+/* 图片 part → 缩略图节点：用户附件与生成结果**共用这一份**（取址、宽图自适应、尺寸预设、失败占位）。
+   两条路各写一遍的话，生成出来的图会缺用户附件早就有的那几样（尺寸预设、失败占位、宽图判定）。 */
+function makeImagePartNode(part) {
+  const src = displaySrcOfPart(part);
+  const br = part.blobRef;
+  // 宽图自适应（2026-12）：UI 截图这类横条图（宽高比 ≥ 2.5）压进 220px 缩略图后小字全糊。
+  const wide = !!(br && br.w > 0 && br.h > 0 && br.w / br.h >= 2.5);
+  const size = thumbDisplaySize(br, wide); // 显示尺寸建节点时定死（首开闪动修，见 thumbDisplaySize 头注）
+  if (!src) return makeImgMissing(part, size); // 引用畸形：直接占位，不塞进 src
+  const img = document.createElement('img');
+  img.className = 'thumb';
+  if (wide) img.classList.add('is-wide');
+  if (size) { img.style.width = Math.round(size.w) + 'px'; img.style.height = Math.round(size.h) + 'px'; }
+  img.src = src;
+  img.alt = '图片';
+  onImgError(img, part);
+  return img;
+}
+
+/* 生成结果挂在 assistant 消息的 msg.images 上，**绝不进 msg.content**：content 是模型说的话，
+   混进去就会随「复制全文」被复制走、进历史、下轮被当正文喂回模型（与 toolRound 播报同一条纪律，
+   见 CODEMAP 陷阱 84）。部分失败（几张成了几张没成）用 msg.genNote 如实说，不假装全成。 */
+function appendGenImages(bubble, msg) {
+  const list = Array.isArray(msg.images) ? msg.images : [];
+  if (list.length) {
+    const box = document.createElement('div');
+    box.className = 'gen-images';
+    for (const part of list) box.appendChild(makeImagePartNode(part));
+    bubble.appendChild(box);
+  }
+  if (msg.genNote) {
+    const note = document.createElement('div');
+    note.className = 'gen-note';
+    note.textContent = msg.genNote;
+    bubble.appendChild(note);
+  }
+}
+
+/* 生成类模型的发送分流（beginStream 开头调它）。kind 来自 router.genKindOf：
+   'image' 走主进程 gen-service；'video' **这一版还不支持** —— 当场把话说清，不假装发出去
+   （陷阱 66：给用户看的解释不能比机制说得更宽）。 */
+function beginGen(sess, aiMsgId, model, kind) {
+  const msg = sess.messages.find((m) => m.id === aiMsgId);
+  if (kind !== 'image') {
+    if (msg) msg.error = '视频生成这一版还不支持（目前只接了图片生成）—— 换一只图片模型或对话模型再发。';
+    renderMessages();
+    scheduleSave(sess);
+    return;
+  }
+  const idx = sess.messages.findIndex((m) => m.id === aiMsgId);
+  // 提示词 = 最后一条 user 消息的正文（生成的输入不是整个会话）。带参考图 = 图生图，这一版不支持：
+  // 判据递到主进程、由它明说（这里不猜、也不静默把图丢掉就发）。
+  let lastUser = null;
+  for (let i = idx - 1; i >= 0; i--) {
+    const m = sess.messages[i];
+    if (m && m.role === 'user') { lastUser = m; break; }
+  }
+  const requestId = uid();
+  addStream({
+    requestId, sessionId: sess.id, messageId: aiMsgId, kind: 'gen', phase: 'gen',
+    model, buf: '', shown: '', thinkBuf: '', thinkShown: '', dirty: false,
+    startTs: 0, lastTs: 0, lastReleaseAt: 0, starveShown: false,
+  });
+  genPending.set(requestId, { sessionId: sess.id, messageId: aiMsgId });
+  setSendMode('stop');
+  syncComposerLine(); // 线尾风车当场亮（与 beginStream 同一时刻）
+  renderSidebar();
+  if (typeof window.api.genStart !== 'function') { // 老预加载（热更途中/测试桩）：明说，不静默空转
+    finalizeGen({ requestId, aborted: false, error: '当前预加载脚本没有生成通道（gen:start）—— 重启应用后再试。' }, true);
+    return;
+  }
+  window.api.genStart({
+    requestId,
+    sessionId: sess.id,
+    messageId: aiMsgId,
+    providerId: (sessionProvider(sess) || {}).id || '', // 会话绑定优先，空 = 主进程回落全局激活项
+    model,
+    prompt: lastUser ? firstText(lastUser) : '',
+    hasImage: !!(lastUser && userParts(lastUser).some((p) => p && p.type === 'image_url')),
+  });
+}
+
+/* 生成收尾（gen:done / gen:error / 用户点停止 三条路共用一处）。
+   ⚠ 与 finalizeStream 分开：那边会把 st.buf 写进 msg.content、还要配平工具轮 usage ——
+   生成这一轮没有正文、没有工具轮，硬走那条路等于往正文里塞空气。 */
+function finalizeGen(payload, isError) {
+  const p = payload || {};
+  const info = genPending.get(p.requestId);
+  if (!info) return; // 已本地收尾过（点停止后主进程又推来 aborted 那一档）：不重复落盘
+  genPending.delete(p.requestId);
+  const st = state.streamsById.get(p.requestId);
+  const wasActive = info.sessionId === activeSessionId();
+  const sess = state.sessions.find((x) => x.id === info.sessionId);
+  const msg = sess && sess.messages.find((m) => m.id === info.messageId);
+  if (msg) {
+    if (isError) {
+      // 用户点停止：走「已手动停止」那一行（msg.stopped），不叠一条红色报错 —— 他自己按的
+      if (p.aborted) msg.stopped = true;
+      else msg.error = p.error || '生成失败';
+    } else {
+      msg.images = (Array.isArray(p.images) ? p.images : [])
+        .filter((it) => it && it.blobRef)
+        .map((it) => ({ type: 'image_url', blobRef: it.blobRef, name: it.name || '生成图片' }));
+      if (Array.isArray(p.partial) && p.partial.length) msg.genNote = '有 ' + p.partial.length + ' 张没落盘：' + p.partial.join('；');
+      msg.model = p.model || (st && st.model) || '';
+      msg.modelInferred = false; // 模型名是服务端回填的（与 chat:done 的盖章口径一致）
+      if (p.usage) msg.usage = p.usage;
+    }
+  }
+  if (st) removeStream(st);
+  if (wasActive) { setSendMode('send'); syncComposerLine(); }
+  if (sess && msg) { repaintFinishedMessage(sess, msg); scheduleSave(sess); }
+  renderSidebar();
+}
+
+// 生成中点火风车：abort 主进程那条 fetch + **当场**本地收尾（与 chat 侧 stopSend 同一条纪律：
+// 不等主进程回话 —— 它可能正好处在「请求已发出、响应还没回」的空档，等了就是「点了没反应」）
+function stopGenStream(st) {
+  try { window.api.genStop(st.requestId); } catch { /* 主进程取不到活实例：本地照样收尾 */ }
+  finalizeGen({ requestId: st.requestId, aborted: true }, true);
+}
+
 /* 空壳条目：点了 ＋「添加模型服务」却**什么都没填**（没地址、没钥匙、没模型）。
    这类条目在下拉里只会长成一节「未填写 Base URL」+「还没配全（缺 Base URL 或 API Key）——
    到设置里补上」，用户认不出那是谁（2026-12 报障原话：「这两个是什么」）。
@@ -4059,6 +4190,10 @@ function beginStream(sess, aiMsgId, prefix, opts) {
   const s = state.settings;
   const o = opts || {};
   const useModel = o.model || sessionModel(sess);
+  // 生成类模型（图片/视频）：走生成通道，不进对话主干 —— 拿 /chat/completions 发它必然报错。
+  // 分流放在这里（而不是 send()）是因为「重试 / 继续生成」也经 beginStream，同一把尺只判一次。
+  const gk = genKindOf(useModel);
+  if (gk) { beginGen(sess, aiMsgId, useModel, gk); return; }
   const idx = sess.messages.findIndex((m) => m.id === aiMsgId);
   /* 销旧章（2026-12-04）：重试/续写复用同一条 aiMsgId，上一轮 finalize 盖的 model 章还挂着。
      自检层（sweepDataLen / paintLagSweep）拿「有章 + state.streams 里还有这条」当「收尾跑过但流残留」
@@ -4183,6 +4318,7 @@ function beginStream(sess, aiMsgId, prefix, opts) {
 
 function stopSend() {
   const st = state.streaming; // 当前视图会话的流：风车只停你正在看的这一条
+  if (st.kind === 'gen') { stopGenStream(st); return; } // 生成通道：abort fetch + 本地收尾（见 stopGenStream）
   if (!st) return;
   // 先登记流身份：主进程的工具结果可能晚于本地收尾到达（stopChat 是 invoke，结果推送是 send），
   // 流已从索引里摘掉时 onToolResults 仍能按 requestId 找回该写进哪条消息，不丢结果
@@ -4408,6 +4544,11 @@ window.api.onChunk((p) => {
 });
 window.api.onDone((p) => finalizeStream(p, false));
 window.api.onError((p) => finalizeStream(p, true));
+// 生成通道（批次 A）：两条收尾事件与 chat 的 done/error 同形状，但落到 finalizeGen
+// （生成这一轮没有正文、没有工具轮 —— 见 finalizeGen 头注）。取不到通道就跳过：
+// 老预加载/测试桩不该因为缺这两个钩子整个 app.js 加载失败。
+if (typeof window.api.onGenDone === 'function') window.api.onGenDone((p) => finalizeGen(p, false));
+if (typeof window.api.onGenError === 'function') window.api.onGenError((p) => finalizeGen(p, true));
 window.api.onToolCall((p) => {
   const st = state.streamsById.get(p.requestId);
   if (!st) return;
@@ -4681,6 +4822,7 @@ function tick(ts) {
 }
 
 function advanceStream(st, ts, isActive) {
+  if (st.phase === 'gen') return; // 生成通道没有增量：屏上那条由 gen:done 一次性画（见 finalizeGen）
   if (!st.startTs) st.startTs = ts;
   if (st.phase === 'ind') {
     const sec = Math.floor((ts - st.startTs) / 1000);
@@ -4821,6 +4963,7 @@ function renderDogStreams(now, lateMs) {
   const actId = activeSessionId();
   for (const st of state.streams.values()) {
     if (st.phase === 'ind') continue; // 等待首字那一段由 paintThinkingInd 走秒，别叠第二种信号
+    if (st.phase === 'gen') continue; // 生成通道同理（没有积压可补，收尾一次性画）
     const backlog = (st.buf.length - st.shown.length) + (st.thinkBuf.length - st.thinkShown.length);
     if (!backlog) continue;
     const since = st.lastReleaseAt ? now - st.lastReleaseAt : 0;

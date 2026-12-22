@@ -283,6 +283,12 @@
     'tts', 'asr', 'stt', 'speech', 'voice', 'audio', 'whisper', 'paraformer', 'sensevoice',
     'cosyvoice', 'sambert', 'embedding', 'embed', 'rerank', 'reranker',
     'image', 'video', 'wanx', 'flux', 'dall-e', 'dalle', 'stable-diffusion', 'kolors', 'sora',
+    // 2026-12 生成通道批次 A：下面这批是「只产出图/视频」的厂商名，早先没进本表（名字里不含 image/video），
+    // 于是它们既在生成类表里、又在对话候选池里 —— 池子把视频模型当对话模型列出来是说谎（用户手选它之后
+    // 请求必然报错）。补进本表只做一件事：模型菜单里它们归到「其他非对话模型」那一节，手选逃生口照旧
+    // （选中项永远进池）。两张表的一致性由 test-gen-protocol [2] 钉住。
+    'kling', 'veo', 'vidu', 'seedance', 'hailuo', 'pixverse',
+    'midjourney', 'cogview', 'recraft', 'seedream', 'sdxl',
   ];
 
   // 生成类任务的形态特征（图像/视频的 t2i、i2v、t2v 之类），子串匹配兜不住的走这里
@@ -301,6 +307,33 @@
   }
 
   function isChatModel(modelId) { return !nonChatMarker(modelId); }
+
+  /* ---------- 二·六、生成类：这只模型该走哪条通道（2026-12，生成通道批次 A） ----------
+     上面那把筛子只回答「能不能进对话候选池」，这里回答「它到底是干什么的」——
+     发送口据此分流：'image' / 'video' 走 gen-service（各自的端点与协议），'' = 照旧走对话。
+     · 为什么单独一张表：NON_CHAT_MARKERS 判的是布尔，而生成类要分图/视频（端点与参数不同）。
+     · **只认生成类**这条边界是有意的：'tts'/'embedding' 一律返回 ''（照旧走对话、由服务端报错）——
+       黑名单有误伤（`gpt-4o-audio-preview` 名字像语音、实际能对话），把它们也拦下来等于把
+       用户手选的逃生口堵死；只有误判成生成类才会把请求发去 /images/generations（真报错）。
+     · 判序视频先于图像：名字同时含两者的（`wan2.2-i2v`）按视频算 —— i2v/t2v 的产物是视频。 */
+  const VIDEO_GEN_MARKERS = ['video', 'sora', 'veo', 'kling', 'vidu', 'seedance', 'hailuo', 'pixverse'];
+  const IMAGE_GEN_MARKERS = [
+    'image', 'wanx', 'flux', 'dall-e', 'dalle', 'stable-diffusion', 'sdxl', 'kolors',
+    'seedream', 'imagen', 'recraft', 'midjourney', 'cogview',
+  ];
+  const VIDEO_GEN_RES = [/(^|[-_/])(i2v|t2v|v2v|text2video|image2video|video2video)([-_/]|$)/i];
+  const IMAGE_GEN_RES = [/(^|[-_/])(t2i|text2image|image2image)([-_/]|$)/i];
+
+  // 返回 '' | 'image' | 'video'（'' = 不是生成类，走对话那条路）
+  function genKindOf(modelId) {
+    const id = String(modelId == null ? '' : modelId).toLowerCase();
+    if (!id) return '';
+    for (const m of VIDEO_GEN_MARKERS) if (id.includes(m)) return 'video';
+    for (const re of VIDEO_GEN_RES) if (re.test(id)) return 'video';
+    for (const m of IMAGE_GEN_MARKERS) if (id.includes(m)) return 'image';
+    for (const re of IMAGE_GEN_RES) if (re.test(id)) return 'image';
+    return '';
+  }
 
   // 过滤候选清单（保持原顺序、剔掉空项）。**不做去重**：同名模型在不同接口是两个候选，
   // 去重正是「按 pk 记账」要避免的事（见 src/shared/pricing.js）。
@@ -679,6 +712,7 @@
     NON_CHAT_MARKERS, NON_CHAT_RES,
     classifyTask, familyOf, familyNameOf, capsOf, costOf, latencyOf, capabilityOf,
     isChatModel, nonChatMarker, filterChatModels,
+    genKindOf, VIDEO_GEN_MARKERS, IMAGE_GEN_MARKERS,
     rankPool, pickWinner, route, routeRecord, lastUserText, visionOk, ctxOk, parseRuleText, formatRuleText,
     parseVisionCaps, formatVisionCaps, visionCapFor, VISION_PK_SEP,
   };

@@ -22,6 +22,9 @@ const egress = require('./egress'); // 出网台账查看器（2026-12「为什�
 //   · chat-service.js —— 有 controllers / toolContexts 在途状态，只在空闲时换实例，避免打断在途流
 const tools = () => fresh.loadFresh('./tools');
 const chat = () => fresh.loadHot('./chat-service', (m) => typeof m.isIdle !== 'function' || m.isIdle());
+// 生成通道（2026-12 批次 A）：与 chat 同一条热更纪律（有在途请求就不换实例，别把正在生成的
+// AbortController 连同旧实例一起丢掉 —— 那时 gen:stop 就打不到它了）
+const gen = () => fresh.loadHot('./gen-service', (m) => typeof m.inFlight !== 'function' || m.inFlight() === 0);
 const MAX_IMAGE_BYTES = require('./blobs').MAX_IMAGE_BYTES; // 常量收敛：8MB 只留 blobs.js 一处真源（作业 4）
 
 function register(getWin) {
@@ -439,6 +442,29 @@ function register(getWin) {
 
   ipcMain.handle('chat:stop', (_e, payload) => {
     chat().stopChat(payload && payload.requestId);
+    return { ok: true };
+  });
+
+  /* 生成通道（2026-12 批次 A：图片/视频生成）。三条纪律与 chat:start 逐个对齐：
+     ① 权限清单的「联网」在这里再拦一次（渲染层那道只用来提前劝一句，主进程这道才是权威）；
+     ② 密钥在这一层注入 —— 渲染层递来的 providerId 只用来查设置，**明文 key 不下发到渲染层**；
+     ③ baseUrl/apiKey/protocol 的取值链同一份（provider 优先、settings 兜底），
+        绝不出现「渲染层以为发给 A 家、请求实际发到 B 家」那种串线。 */
+  ipcMain.handle('gen:start', (_e, params) => {
+    if (permOff('network')) return { ok: false, error: permErr('network') };
+    const prov = getProvider(params && params.providerId);
+    const st = store.get().settings;
+    const cred = prov
+      ? { baseUrl: prov.baseUrl, apiKey: prov.apiKey, protocol: prov.protocol }
+      : { baseUrl: st.baseUrl, apiKey: st.apiKey, protocol: st.protocol };
+    Promise.resolve(gen().startGen(getWin(), Object.assign({}, cred, params, {
+      providerId: prov ? prov.id : '(settings)',
+    }))).catch(() => { /* startGen 自己会把失败推成 gen:error；这里只兜「连推送都没来得及」那一档 */ });
+    return { ok: true };
+  });
+
+  ipcMain.handle('gen:stop', (_e, payload) => {
+    gen().stopGen(payload && payload.requestId);
     return { ok: true };
   });
 
