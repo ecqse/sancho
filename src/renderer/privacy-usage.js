@@ -731,6 +731,15 @@
     ? window.SanchoPricing
     : (typeof require === 'function' ? require('../shared/pricing') : { isSnapshotKey: (k) => /-\d{4}-\d{2}-\d{2}$/.test(String(k).split('::').pop()) });
 
+  /* 谁查得了官方余额（DeepSeek 官方 / 阿里云百炼）= 一份真源 shared/balance-kind.js：
+     浏览器走 window.SanchoBalanceKind（index.html 先加载），node 直测走 require；
+     两样都没有（vm 沙箱）时一律 ''（= 一家都不查）—— 宁可这张卡空着，也**不许**再退回
+     「不认识就当阿里云」那条老路（那正是「未填写 Base URL ¥14.28」的成因）。 */
+  const balanceKindLib = (typeof window !== 'undefined' && window.SanchoBalanceKind)
+    ? window.SanchoBalanceKind
+    : (typeof require === 'function' ? require('../shared/balance-kind') : null);
+  const balanceKindOf = (u) => (balanceKindLib ? balanceKindLib.balanceKindOf(u) : '');
+
   let lastByModel = null; // 开看板时的用量分桶（保存价目后重画编辑器的折叠判定用）
   let lastBalanceSnaps = {}; // 最近一次画过的快照（刷新后本地合并用，不整库重读）
   function renderUsageBalance(snaps) {
@@ -760,9 +769,14 @@
     const box = $('#usage-balance');
     if (btn && btn.disabled) return;
     if (btn) { btn.disabled = true; btn.textContent = '查询中…'; }
-    // 逐个 provider 查（主进程按 baseUrl 分流 DeepSeek/阿里云）；没有 provider 时查当前模型服务
+    /* 逐个 provider 查（主进程按 baseUrl 分流 DeepSeek/阿里云）；一家都没配的老库才查「当前模型服务」。
+       **只查查得了官方余额的**（shared/balance-kind.js 一份真源）：空条目 / 自建网关 / 本机那些
+       原先被当阿里云查，把**全局那家**的余额记到它们自己名下 —— 看板上长出一行认不出是谁的
+       假余额（2026-12 报障：「未填写 Base URL ¥14.28」，与「阿里云百炼」那行一模一样）。 */
     const providers = (state && state.settings && state.settings.providers) || [];
-    const pids = providers.length ? providers.map((p) => p.id) : [''];
+    const pids = providers.length
+      ? providers.filter((p) => p && balanceKindOf(p.baseUrl)).map((p) => p.id)
+      : [''];
     let anyOk = false;
     const results = [];
     for (const pid of pids) {
@@ -784,7 +798,13 @@
       merged[pid] = Object.assign({}, r, { at: Date.now() });
     }
     renderUsageBalance(merged);
-    if (box && !anyOk && !Object.keys(merged).length) box.innerHTML = '<div class="usage-empty balance-err">余额查询失败，请检查模型服务的 API Key / AccessKey 是否已填</div>';
+    if (box && !anyOk && !Object.keys(merged).length) {
+      // 一家都没查 = 没有查得了官方余额的服务商（空条目/自建网关/本机）或老库连一家都没配 ——
+      // 别把「没得查」说成「Key 填错了」（那是两回事，用户会去反复检查一把没问题的钥匙）
+      box.innerHTML = providers.length
+        ? '<div class="usage-empty">还没有能查官方余额的模型服务 —— 目前只支持阿里云百炼与 DeepSeek 官方</div>'
+        : '<div class="usage-empty balance-err">余额查询失败，请检查模型服务的 API Key / AccessKey 是否已填</div>';
+    }
   }
 
   function formatTokens(n) {

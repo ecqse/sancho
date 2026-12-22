@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const blobs = require('./blobs');
 const priceBook = require('../shared/pricing'); // 价目表键规则（pk）的唯一真源，见 getUsageStats
+const balanceKind = require('../shared/balance-kind'); // 谁能查官方余额的唯一真源（余额快照留谁，见 pruneBalanceSnapshots）
 const secrets = require('./secrets'); // 写库掩码（隐私批次 10）用的模式表：与 store-doctor 的两个命令共用一份
 const storeDb = require('./store-db'); // SQLite 影子库（迁移阶段 1）：saveNow 成功后镜像同一份 diskPayload，失败不影响主路径
 const streamLog = require('./stream-log'); // 落盘耗时取证（陷阱 82 判据①：一次保存要多久必须先量）：非 electron / 打包版下静默
@@ -1465,13 +1466,17 @@ function setBalanceSnapshot(providerId, snap) {
    「一个接口都没有」时的 pid 回落槽（见 ipc.js balance:fetch），**只在真的没有接口时才留** ——
    有接口时它还留着就又是一个永不刷新的僵尸（显示成「当前接口」）。
    返回被摘掉的键（诊断/测试用）。落盘走 setSettings 同一条路；persist:false 时只收内存，
-   留给下一次真保存一并写（调用方要「只收内存不落盘」时用）。 */
+   留给下一次真保存一并写（调用方要「只收内存不落盘」时用）。
+   2026-12 加严：留谁 = **查得到官方余额**的那些（一把尺见 shared/balance-kind.js），不再是「id 还在
+   providers 里」。空条目 / 自建网关 / 本机那些键若是旧版本「不认识就当阿里云」查回来的，那数字是
+   **别人家**的（报障现场：看板一行「未填写 Base URL ¥14.28」，与「阿里云百炼」那行一模一样）——
+   留着就是一行认不出是谁的假余额，一并摘掉。 */
 function pruneBalanceSnapshots(opts) {
   const table = state.settings.usageBalance;
   if (!table || typeof table !== 'object') return [];
   const providers = Array.isArray(state.settings.providers) ? state.settings.providers : [];
-  const keep = new Set(providers.map((p) => p && p.id).filter(Boolean));
-  if (!keep.size) keep.add('(settings)');
+  const keep = new Set(providers.filter((p) => p && p.id && balanceKind.balanceKindOf(p.baseUrl)).map((p) => String(p.id)));
+  if (!providers.some((p) => p && p.id)) keep.add('(settings)');
   const removed = Object.keys(table).filter((k) => !keep.has(k));
   if (!removed.length) return [];
   const next = {};

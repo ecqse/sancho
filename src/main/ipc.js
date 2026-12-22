@@ -5,6 +5,7 @@ const path = require('path');
 const store = require('./store');
 const sessionSearch = require('../shared/session-search'); // 侧栏搜索取词/判定单一真源（渲染层兜底共用同一份，谁也不许抄第二份）
 const providerNames = require('../shared/provider-names'); // 模型服务显示名真源（2026-12：名字由 Base URL 推，主进程报错也要说同一个名字）
+const balanceKind = require('../shared/balance-kind'); // 谁能查官方余额的唯一真源（2026-12：别把别家的余额记到这家名下）
 const balance = require('./balance');
 const priceSync = require('./price-sync'); // 同步官方价（2026-12）：拉定价页+只补缺键，解析在 shared/aliyun-pricing
 const fresh = require('./fresh');
@@ -909,15 +910,40 @@ function register(getWin) {
     const o = opts || {};
     const s = store.get().settings;
     // 渲染层把正在编辑的 Provider / 表单值一并带来：查询余额不该强制用户先点保存
-    const provider = o.providerId ? getProvider(o.providerId) : getProvider();
-    const baseUrl = o.baseUrl || (provider && provider.baseUrl) || s.baseUrl;
-    const apiKey = o.apiKey || (provider && provider.apiKey) || s.apiKey;
+    const named = !!o.providerId;
+    const provider = named ? getProvider(o.providerId) : getProvider();
+    // 点了名却查不到这家（它已被删）→ 老实说找不到。不许拿全局那家顶替：
+    // 那正是「把别人家的余额记在一个认不出是谁的 pid 名下」的老毛病（无 pid 可认时就是这么发生的）。
+    if (named && !provider) {
+      return { ok: false, unsupported: true, error: '找不到这家模型服务（可能已被删除）' };
+    }
+    // 只有**一家 provider 都没有**的老单配置库（provider === null）才回落 settings.baseUrl/apiKey；
+    // 有 provider 对象（哪怕它什么都没填）就只认它的字段 —— 活跃那家是空壳时不借全局的地址与钥匙。
+    /* 点名了哪家就**只认那家**的配置：它没填 Base URL 时绝不回落全局 —— 那样查回来的是全局那家
+       （阿里云）的余额，却记在这个空壳的 pid 名下（2026-12 报障：看板上「未填写 Base URL ¥14.28」
+       与「阿里云百炼」那行一模一样）。只有没点名的老单配置路才回落 settings.baseUrl/apiKey。 */
+    const legacy = !provider; // 老单配置库：一家 provider 都没有
+    const baseUrl = o.baseUrl || (provider && provider.baseUrl) || (legacy ? s.baseUrl : '');
+    const apiKey = o.apiKey || (provider && provider.apiKey) || (legacy ? s.apiKey : '');
     /* 官方余额快照（2026-12 计量面板重做）：查完顺手落一份快照（store.setBalanceSnapshot），
        看板开屏秒显上次查到的官方数，不用每次等网络。设置页的手动查询也走这条 —— 同一份快照。
        快照只存余额数字/时间戳，不存密钥；失败也记（error + at），看板能明说「上次查询失败」。 */
-    const pid = (provider && provider.id) || '(settings)';
+    const pid = (provider && provider.id) || (named ? String(o.providerId) : '(settings)');
+    // 走哪条路 = 一份真源 shared/balance-kind.js（旧实现「/deepseek/ 匹配不上就走阿里云」＝乱认）
+    const kind = balanceKind.balanceKindOf(baseUrl);
+    if (!kind) {
+      /* 查不了就说查不了，且**不记快照**：看板上不该长出一行永远查不了、数字还不是它自己的余额
+         （那条空条目那行就是这么来的）。注意这里与上面「查询失败也记」的区别：
+         那条是「查了、让人拒了」，这条是「根本没得查」。 */
+      return {
+        ok: false, unsupported: true,
+        error: String(baseUrl || '').trim()
+          ? '这家的官方余额查不了（目前只支持阿里云百炼与 DeepSeek 官方）'
+          : '这家还没填 Base URL，查不了官方余额',
+      };
+    }
     let r;
-    if (/deepseek/i.test(baseUrl || '')) {
+    if (kind === 'deepseek') {
       r = await balance.queryDeepSeek(baseUrl, apiKey, { providerId: pid });
     } else {
       const akId = o.akId != null ? o.akId : s.aliyunAkId;

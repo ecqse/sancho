@@ -88,6 +88,7 @@ const NODE_TESTS = [
   'test-router.js', // 智能模型路由：任务分类 + 硬约束/打分/粘性 + 判定取证（routeRecord 必须够回放）+ 非对话模型过滤
   'test-pricing.js', // 价目表键规则（pk）：同名模型分接口计价 + 老价目表/老消息的裸键回落
   'test-provider-names.js', // 模型服务显示名规则（2026-12「名称不要给用户自己输了」）：内置服务商规范名（dashscope→阿里云百炼）+ 只认 host 不认路径 + 本机:端口 + 表外显示域名 + 空/无效各有说法 + 撞名 #2 #3（草稿副本按 id 认位置）+ 旧 name 不再参与显示 + 预设表自身一致性
+  'test-balance-kind.js', // 「官方余额查不查得了、走哪条路」唯一真源（2026-12 报障「未填写 Base URL ¥14.28」）：DeepSeek/阿里云认得出、其余为空串 + 空壳条目/认不出的服务商不查不记快照 + 点名了就不回落全局（含活跃=空壳与已删 pid 两个洞）+ 两家照旧各走各路 + 老单配置库回落 settings + 「只有一份判定」静态护栏
   'test-price-sync.js', // 同步官方价：定价页解析（rowspan/原价折扣/首档/只北京）+ 只补缺键用户价不动 + 失败要说话 + 看板按钮防连点
   'test-solve-cache-price.js', // 账单反算缓存命中单价（2026-12 qwen4-max 官方不公布 cached_token 价）：反算算术全等 + 命中钳住 + pk 查价 + 窗口过滤 + 无命中/负值/缺价/缺参四条拒填护栏
   'test-autoroute-glue.js', // ⚡ 选型胶水层：sessionOfMessage / decideRouteForAssistant（重试·续写也带模型）+ 取证随 chat:start 下发

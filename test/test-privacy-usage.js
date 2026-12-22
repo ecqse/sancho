@@ -719,7 +719,10 @@ console.log('\n[3] 总览与说明');
   console.log('\n[7b] 官方余额卡 + 价目排序');
   {
     const dom = makeDom(); const st = baseState();
-    st.settings.providers = [{ id: 'ali', name: '阿里云百炼' }, { id: 'ds', name: 'DeepSeek' }];
+    st.settings.providers = [
+      { id: 'ali', name: '阿里云百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+      { id: 'ds', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
+    ];
     wire(dom, st, {});
     // 成功 + 失败混合快照
     PU.renderUsageBalance({
@@ -739,7 +742,10 @@ console.log('\n[3] 总览与说明');
   {
     // 刷新：逐 provider 调 fetchBalance，查完重读 getUsageStats 拿新快照重画
     const dom = makeDom(); const st = baseState();
-    st.settings.providers = [{ id: 'ali', name: '阿里云百炼' }, { id: 'ds', name: 'DeepSeek' }];
+    st.settings.providers = [
+      { id: 'ali', name: '阿里云百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+      { id: 'ds', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
+    ];
     const fetched = [];
     let snap = { ali: { ok: true, available: '1.00', currency: 'CNY', at: 1 } };
     const { calls } = wire(dom, st, {
@@ -752,6 +758,46 @@ console.log('\n[3] 总览与说明');
     check('刷新：每个 provider 各查一次（ali + ds）', fetched.length === 2 && fetched.includes('ali') && fetched.includes('ds'), fetched);
     check('刷新：查完重读快照重画（余额卡有内容）', /阿里云百炼/.test(dom.byId.get('usage-balance').innerHTML), dom.byId.get('usage-balance').innerHTML);
     check('刷新：按钮复原（可再点）', dom.byId.get('usage-balance-refresh').disabled === false && dom.byId.get('usage-balance-refresh').textContent === '刷新');
+  }
+  {
+    /* 刷新范围 = 一份真源（shared/balance-kind.js）：**只查查得了官方余额的**那几家。
+       旧实现遍历全部 providers 且主进程「/deepseek/ 匹配不上就走阿里云」+ baseUrl 缺省回落全局 ——
+       于是一个点了 ＋ 却没填的空壳被拿**阿里云的地址与 AccessKey** 查了一轮，看板上就此长出一行
+       「未填写 Base URL ¥14.28」（与「阿里云百炼」那行一模一样，2026-12 用户报障）。 */
+    const dom = makeDom(); const st = baseState();
+    st.settings.providers = [
+      { id: 'ali', name: '阿里云百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+      { id: 'ds', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
+      { id: 'zp', name: '智谱', baseUrl: 'https://open.bigmodel.cn/api/paas/v4' }, // 查不了官方余额
+      { id: 'shell', name: '', baseUrl: '', apiKey: '', model: '' },              // 空壳（点了 ＋ 没填）
+    ];
+    const fetched = [];
+    const { calls } = wire(dom, st, {
+      fetchBalance: (opts) => { fetched.push(opts.providerId); return Promise.resolve({ ok: true, available: '3.00', currency: 'CNY' }); },
+      getUsageStats: () => Promise.resolve({ totalInput: 0, totalOutput: 0, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {}, usageBalance: {} }),
+    });
+    PU.bindDataActions();
+    dom.byId.get('usage-balance-refresh').fire('click');
+    await tick(); await tick();
+    check('[7b] 刷新只查查得了的两家（自建网关与空壳都不查）',
+      fetched.length === 2 && fetched.includes('ali') && fetched.includes('ds'), fetched);
+    check('[7b] 查不了的空壳连一次 fetchBalance 都不发（不许把别家的余额记到它名下）',
+      !fetched.includes('shell') && !fetched.includes('zp'), fetched);
+    // 一家都查不了 → 明说「还没有能查官方余额的模型服务」，不说成「Key 填错了」
+    const dom2 = makeDom(); const st2 = baseState();
+    st2.settings.providers = [{ id: 'shell', name: '', baseUrl: '', apiKey: '', model: '' }];
+    const w2 = wire(dom2, st2, {
+      fetchBalance: () => Promise.resolve({ ok: true, available: '9.99' }),
+      getUsageStats: () => Promise.resolve({ totalInput: 0, totalOutput: 0, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {}, usageBalance: {} }),
+    });
+    PU.bindDataActions();
+    PU.renderUsageBalance({}); // 复位这张卡（真实场景里快照已被 pruneBalanceSnapshots 摘干净）
+    dom2.byId.get('usage-balance-refresh').fire('click');
+    await tick(); await tick();
+    const html2 = dom2.byId.get('usage-balance').innerHTML;
+    check('[7b] 一家都查不了 → 一个请求都不发', !names(w2.calls).includes('fetchBalance'), names(w2.calls));
+    check('[7b] 一家都查不了 → 明说只支持哪两家（不误导成 Key 填错）',
+      /还没有能查官方余额的模型服务/.test(html2) && /阿里云百炼与 DeepSeek 官方/.test(html2), html2);
   }
   {
     // 价目排序：用过的排前（按 tokens 降序），没用过的沉底但不删
@@ -788,7 +834,7 @@ console.log('\n[3] 总览与说明');
   {
     // 无快照 → 开看板自动查（不等用户手点）
     const dom = makeDom(); const st = baseState();
-    st.settings.providers = [{ id: 'ds', name: 'DeepSeek' }];
+    st.settings.providers = [{ id: 'ds', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' }];
     const { calls } = wire(dom, st, {
       getUsageStats: () => Promise.resolve({ totalInput: 0, totalOutput: 0, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {}, usageBalance: {} }),
       fetchBalance: () => Promise.resolve({ ok: true, available: '8.88', currency: 'CNY' }),
@@ -802,7 +848,7 @@ console.log('\n[3] 总览与说明');
   {
     // 快照新鲜（5 分钟内）→ 不查（反复开关看板不反复出网）
     const dom = makeDom(); const st = baseState();
-    st.settings.providers = [{ id: 'ds', name: 'DeepSeek' }];
+    st.settings.providers = [{ id: 'ds', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' }];
     const { calls } = wire(dom, st, {
       getUsageStats: () => Promise.resolve({ totalInput: 0, totalOutput: 0, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {},
         usageBalance: { ds: { ok: true, available: '1.00', currency: 'CNY', at: Date.now() - 60000 } } }),
@@ -816,7 +862,7 @@ console.log('\n[3] 总览与说明');
   {
     // 快照旧（>5 分钟）→ 查
     const dom = makeDom(); const st = baseState();
-    st.settings.providers = [{ id: 'ds', name: 'DeepSeek' }];
+    st.settings.providers = [{ id: 'ds', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' }];
     const { calls } = wire(dom, st, {
       getUsageStats: () => Promise.resolve({ totalInput: 0, totalOutput: 0, totalCost: 0, byDay: {}, bySession: {}, byModel: {}, pricing: {},
         usageBalance: { ds: { ok: true, available: '1.00', currency: 'CNY', at: Date.now() - 10 * 60000 } } }),

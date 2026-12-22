@@ -3494,12 +3494,18 @@ function updateBalanceUI() {
   const pid = SettingsCore.getActiveSettingsProviderId();
   const provider = (state.settings.providers || []).find(p => p.id === pid);
   // 优先看输入框当前值：用户填了一半还没保存，显示也应即时反应
-  const baseUrl = ($('#set-baseurl').value || ((provider && provider.baseUrl) || '')).toLowerCase();
+  const baseUrl = ($('#set-baseurl').value || ((provider && provider.baseUrl) || ''));
   const section = $('#balance-section');
   const akFields = $('#balance-aliyun-fields');
   const out = $('#balance-result');
-  const isDeepSeek = baseUrl.includes('deepseek');
-  const isAliyun = baseUrl.includes('aliyun') || baseUrl.includes('dashscope') || baseUrl.includes('bailian');
+  // 「查不查得了官方余额、走哪条路」= 一份真源 shared/balance-kind.js（这里不再是第二份 includes）：
+  // 同一把尺还管着计量面板刷新查哪几家、主进程 balance:fetch 走哪条路、看板快照留谁。
+  // 认不出的地址两边都假 → 整个余额区隐藏（当阿里云查会查回**全局那家**的余额，2026-12 事故）。
+  const BK = (typeof SanchoBalanceKind !== 'undefined' && SanchoBalanceKind)
+    || (typeof window !== 'undefined' && window.SanchoBalanceKind) || null;
+  const kind = BK ? BK.balanceKindOf(baseUrl) : '';
+  const isDeepSeek = kind === 'deepseek';
+  const isAliyun = kind === 'aliyun';
   section.hidden = !(isDeepSeek || isAliyun);
   akFields.hidden = !isAliyun;
   // label 文本只改承载文案的 span，不动整行结构
@@ -3537,7 +3543,8 @@ function openModelMenu() {
   }
   closeModeMenu(); // 两个下拉互斥（模式下拉在左、模型下拉在右，同时开着会叠在一起）
   const provs = (state.settings && state.settings.providers) || [];
-  if (!provs.length) {
+  // 「一家都没有」与「只有没填完的空壳」是同一个处境（都没得选）→ 同一句话，别让用户对着空菜单猜
+  if (!provs.some((p) => !isBlankProviderShell(p))) {
     // 同 send() 的口径（2026-12）：不弹设置大窗，就地说话（模型 pill 点击与发送共用这条路）
     showComposerWarn('⚠ 还没有可用的模型服务 —— 点侧栏齿轮（API 设置）添加一家后再选模型。');
     return;
@@ -3637,6 +3644,17 @@ function isChatModelId(id) {
   return R.isChatModel(id);
 }
 
+/* 空壳条目：点了 ＋「添加模型服务」却**什么都没填**（没地址、没钥匙、没模型）。
+   这类条目在下拉里只会长成一节「未填写 Base URL」+「还没配全（缺 Base URL 或 API Key）——
+   到设置里补上」，用户认不出那是谁（2026-12 报障原话：「这两个是什么」）。
+   处置 = 模型菜单里不摆它（设置里那一条还在 —— 不替用户删条目，他要删自己点 🗑）；
+   半配的（有地址缺钥匙）照旧摆出来，那才是「补一步就好」的真问题。 */
+function isBlankProviderShell(p) {
+  if (!p || typeof p !== 'object') return true;
+  return !String(p.baseUrl || '').trim() && !String(p.model || '').trim()
+    && !p.apiKey && !p.hasApiKey;
+}
+
 // 组末尾那一行「还有 N 只非对话模型 · 点开」：不是菜单项（不进 modelMenuItems，键盘 ↑↓ 不落在它上面）
 function modelMenuToggleRow(p, n, open) {
   const b = document.createElement('button');
@@ -3670,6 +3688,7 @@ function renderModelMenuList() {
   const sections = [];
   provs.forEach((p) => {
     if (!p) return;
+    if (isBlankProviderShell(p)) return; // 空壳不摆（见 isBlankProviderShell 头注）
     // 这一节的清单 = 拉回来的全量 + 这一家当前记着的那只（可能是手填的、/models 不返回的别名）
     const ids = Array.isArray(state.providerModels[p.id]) ? state.providerModels[p.id].slice() : [];
     if (p.model && ids.indexOf(p.model) < 0) ids.unshift(p.model);
