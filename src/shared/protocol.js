@@ -166,6 +166,13 @@
     const state = { dropped: 0 };
     const sysTexts = [];
     const contents = [];
+    /* tool_call_id → 函数名。Gemini 的 functionResponse.name 必须是**函数名**（它靠 name 把响应
+       配回上一轮 model 的 functionCall），而我们手里的 wire 是 OpenAI 形状 —— 那上面只有
+       tool_call_id（来自哪家就长哪家的样子：call_xxx / toolu_xxx / gemini-…）。填 id 上去 =
+       name 与 functionCall 对不上：轻则模型看不见工具结果，重则整条 400。
+       ⚠ 这是「跨协议续聊」（A 家出的工具历史发给 Gemini 续写）唯一需要照看的地方：在 OpenAI
+       协议里 id 就是配平钥匙，搬到 Gemini 必须换成名字。边扫边记，取最近一次声明的同名调用。 */
+    const callName = {};
     for (const m of (Array.isArray(params.messages) ? params.messages : [])) {
       if (!m || !m.role) continue;
       if (m.role === 'system') {
@@ -175,7 +182,8 @@
       }
       if (m.role === 'tool') {
         // functionResponse 的 response 必须是对象：工具结果是纯文本 → 包成 { result: "..." }
-        const part = { functionResponse: { name: m.tool_call_id || 'tool', response: { result: String(m.content || '') } } };
+        // name 查不到（孤儿 tool 消息，上游已配平过一轮）时退回 id：保持旧行为，不静默丢结果
+        const part = { functionResponse: { name: callName[m.tool_call_id] || m.tool_call_id || 'tool', response: { result: String(m.content || '') } } };
         const last = contents[contents.length - 1];
         if (last && last.role === 'user' && last.parts.every((x) => x.functionResponse)) last.parts.push(part);
         else contents.push({ role: 'user', parts: [part] });
@@ -188,7 +196,9 @@
         for (const tc of m.tool_calls) {
           let args = {};
           try { args = JSON.parse(tc.function && tc.function.arguments || '{}'); } catch { state.dropped++; }
-          parts.push({ functionCall: { name: tc.function && tc.function.name, args } });
+          const nm = tc.function && tc.function.name;
+          if (tc.id && nm) callName[tc.id] = nm; // 记下 id→名，下面 tool 消息的 functionResponse.name 要用
+          parts.push({ functionCall: { name: nm, args } });
         }
         contents.push({ role: 'model', parts });
         continue;
@@ -216,8 +226,19 @@
   // 返回 null = 这个事件不产出任何统一 chunk（心跳/元数据），调用方跳过。
   // anthropic 需要跨事件状态（tool_use block 的 index/id 累积）——用调用方持有的 state 对象，
   // 本模块自身仍无模块级状态（每个请求一份 state，随请求生灭）。
+  /* Gemini 没有 tool_call id，必须自己合成一个 —— 而合成出来的 id 就是**工具配平的钥匙**：
+     下游按 id 把 tool 结果配回调用，渲染层还按 id 去重累积（P1-5 累积化之后同一个 assistant
+     消息会攒下好几轮的调用）。所以它在整个会话里必须唯一：
+       · 同一请求内靠 index 递增（geminiToolSeq）；
+       · **跨请求**靠下面这个只增不减的种子 —— 少了它，每个工具轮都从 index 0 重新开始
+         （resumeChat 每轮重新 startChat ⇒ 每轮一份新 state），第二轮起 id 与第一轮撞车，
+         渲染层按 id 去重就把新调用当重复丢掉：历史少一条调用、结果却还在，界面与审计都对不上。
+     这是本模块唯一的模块级变量（一个计数，不带任何跨请求数据）；其余状态仍随请求生灭。 */
+  let geminiReqSeed = 0;
+  function geminiId(seed, idx, name) { return 'gemini-' + seed + '-' + idx + '-' + (name || 'fn'); }
+
   function newStreamState(protocol) {
-    return { protocol: normalize(protocol), toolIndex: -1, anthropicBlocks: {}, geminiToolSeq: 0, promptTokens: 0 };
+    return { protocol: normalize(protocol), toolIndex: -1, anthropicBlocks: {}, geminiToolSeq: 0, geminiSeed: ++geminiReqSeed, promptTokens: 0 };
   }
 
   function translateStreamEvent(protocol, data, state) {
@@ -312,8 +333,9 @@
         }
         if (part.functionCall) {
           const idx = state.geminiToolSeq++;
+          if (state.geminiSeed == null) state.geminiSeed = ++geminiReqSeed; // 调用方自造的 state 兜一下
           out.choices[0].delta.tool_calls = (out.choices[0].delta.tool_calls || []).concat([{
-            index: idx, id: 'gemini-' + idx + '-' + (part.functionCall.name || 'fn'), type: 'function',
+            index: idx, id: geminiId(state.geminiSeed, idx, part.functionCall.name), type: 'function',
             function: { name: part.functionCall.name || '', arguments: JSON.stringify(part.functionCall.args || {}) },
           }]);
           has = true;
@@ -351,8 +373,9 @@
     const cand = Array.isArray(j.candidates) && j.candidates[0];
     const parts = (cand && cand.content && cand.content.parts) || [];
     const text = parts.filter((x) => typeof x.text === 'string' && !x.thought).map((x) => x.text).join('');
+    const respSeed = ++geminiReqSeed; // 合成 id 跨请求唯一（同 geminiId 的注释）
     const toolCalls = parts.filter((x) => x.functionCall).map((x, i) => ({
-      index: i, id: 'gemini-' + i + '-' + (x.functionCall.name || 'fn'), type: 'function',
+      index: i, id: geminiId(respSeed, i, x.functionCall.name), type: 'function',
       function: { name: x.functionCall.name, arguments: JSON.stringify(x.functionCall.args || {}) },
     }));
     const msg = { role: 'assistant', content: text };

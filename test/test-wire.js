@@ -445,6 +445,50 @@ function waitFor(pred, ms) {
   });
 }
 
+/* 15. 跨协议续聊（2026-12）：存储形状（assistant.tool_calls + tool_results）→ toWireMessages →
+      protocol.buildBody 喂给**另一家**方言。加这一节之前这条路一条判据都没有，
+      一测就揪出两处（都改了，见 protocol.js 的 callName 与 geminiReqSeed）：
+       ① functionResponse.name 填的是 tool_call_id，不是函数名 —— Gemini 靠 name 把响应配回
+          上一轮的 functionCall，填 id 配不上（模型看不见工具结果，或整条 400）；
+       ② gemini 合成的 tool_call id 每轮都从 index 0 重新开始 —— 跨工具轮撞车，渲染层按 id
+          去重累积就把新调用当重复丢掉（历史少一条调用、结果却还在）。
+     这一节钉的是「换一家接着聊，历史里的工具轮仍然配得平」，不是翻译细节（细节归 test-protocol）。 */
+console.log('\n15. 跨协议续聊：存储形状 → wire → anthropic/gemini 都还配得平');
+{
+  const P = require('../src/shared/protocol');
+  const stored = [
+    { role: 'user', content: '读两个文件' },
+    { role: 'assistant', content: '', tool_calls: [
+      { id: 'call_abc123', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } },
+      // id 故意用 gemini 合成形状 + 名字与 id 尾巴不一致：证明 name 取自调用声明，不是从 id 猜的
+      { id: 'gemini-7-0-list_dir', type: 'function', function: { name: 'list_dir', arguments: '{"path":"."}' } },
+    ], tool_results: [{ tool_call_id: 'call_abc123', content: 'A' }, { tool_call_id: 'gemini-7-0-list_dir', content: 'B' }] },
+    { role: 'user', content: '继续' },
+  ];
+  const wire = toWireMessages(stored);
+  assertPaired('跨协议·wire', wire);
+
+  check('openai：恒等（同一份 wire 原样发，默认零行为变化）',
+    P.buildBody('openai', { model: 'm', messages: wire }).body.messages === wire);
+
+  const a = P.buildBody('anthropic', { model: 'm', messages: wire }).body;
+  const ai = a.messages.findIndex((m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_use'));
+  const useIds = ai < 0 ? [] : a.messages[ai].content.filter((b) => b.type === 'tool_use').map((b) => b.id);
+  const trIds = ai < 0 ? [] : ((a.messages[ai + 1] && a.messages[ai + 1].content) || []).filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id);
+  check('anthropic：两个 tool_use、id 原样带过去（它就靠 id 配对）',
+    JSON.stringify(useIds) === JSON.stringify(['call_abc123', 'gemini-7-0-list_dir']), useIds);
+  check('anthropic：紧跟一条 user 消息里两个 tool_result 与 id 一一对应',
+    ai >= 0 && a.messages[ai + 1].role === 'user' && JSON.stringify(trIds) === JSON.stringify(useIds), trIds);
+
+  const g = P.buildBody('gemini', { model: 'm', messages: wire }).body;
+  const mi = g.contents.findIndex((c) => c.parts.some((p) => p.functionCall));
+  const fcNames = mi < 0 ? [] : g.contents[mi].parts.filter((p) => p.functionCall).map((p) => p.functionCall.name);
+  const frNames = mi < 0 ? [] : ((g.contents[mi + 1] && g.contents[mi + 1].parts) || []).filter((p) => p.functionResponse).map((p) => p.functionResponse.name);
+  check('gemini：两个 functionCall、名字是函数名', JSON.stringify(fcNames) === JSON.stringify(['read_file', 'list_dir']), fcNames);
+  check('gemini：functionResponse.name 是**函数名**（填 id 配不上 → 看不见结果或 400）',
+    JSON.stringify(frNames) === JSON.stringify(['read_file', 'list_dir']), frNames);
+}
+
 function finish() {
   try { fsx.rmSync(tmpUd, { recursive: true, force: true }); } catch {}
   console.log('\nWIRE-TEST pass=' + pass + ' fail=' + fail);

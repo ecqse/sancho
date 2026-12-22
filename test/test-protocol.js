@@ -190,5 +190,81 @@ t('[11] 往返配平：请求翻译→流事件→累积 tool_calls 与 OpenAI �
   assert.deepStrictEqual(JSON.parse(g.choices[0].delta.tool_calls[0].function.arguments), { path: 'a.txt' });
 });
 
+t('[12] 跨协议续聊：OpenAI 形状的工具历史 → anthropic / gemini 都还配得平', () => {
+  // 历史是 **OpenAI 形状**（toWireMessages 的产物）：assistant.tool_calls + 紧跟的 tool 消息。
+  // id 长什么样取决于当初是哪家出的（openai=call_xxx / anthropic=toolu_xxx / gemini=合成的）。
+  // 换一家续写 = 同一份历史喂给另一家的方言 —— 这是「跨协议续聊」的全部内容。
+  const HIST = {
+    model: 'm', stream: true,
+    messages: [
+      { role: 'user', content: '读两个文件' },
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'call_abc123', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } },
+        { id: 'toolu_01XY', type: 'function', function: { name: 'list_dir', arguments: '{"path":"."}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_abc123', content: 'A' },
+      { role: 'tool', tool_call_id: 'toolu_01XY', content: 'B' },
+      { role: 'user', content: '继续' },
+    ],
+    tools: [{ type: 'function', function: { name: 'read_file', description: '读', parameters: { type: 'object', properties: {} } } }],
+  };
+
+  // —— anthropic：靠 id 配对（tool_use.id ↔ tool_result.tool_use_id），且相邻结果合并进**一条**
+  //    user 消息（anthropic 要求 user/assistant 交替）
+  const a = P.buildBody('anthropic', HIST).body;
+  const ai = a.messages.findIndex((m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_use'));
+  assert.ok(ai >= 0, 'anthropic 侧必须出 tool_use block');
+  const useIds = a.messages[ai].content.filter((b) => b.type === 'tool_use').map((b) => b.id);
+  assert.deepStrictEqual(useIds, ['call_abc123', 'toolu_01XY'], 'id 原样带过去（anthropic 就认它）');
+  const after = a.messages[ai + 1];
+  assert.strictEqual(after.role, 'user', 'tool 结果必须紧跟成一条 user 消息');
+  assert.deepStrictEqual(after.content.map((b) => b.tool_use_id), useIds, '两条结果与两个调用一一对应');
+  assert.ok(after.content.every((b) => b.type === 'tool_result'), '合并后不许混进别的 block 类型');
+
+  // —— gemini：functionResponse.name 必须是**函数名**（不是 id）。填 id 上去 = name 与上一轮的
+  //    functionCall 对不上 → 模型看不见工具结果，或整条 400
+  const g = P.buildBody('gemini', HIST).body;
+  const mi = g.contents.findIndex((c) => c.parts.some((p) => p.functionCall));
+  assert.ok(mi >= 0, 'gemini 侧必须出 functionCall part');
+  assert.deepStrictEqual(
+    g.contents[mi].parts.filter((p) => p.functionCall).map((p) => p.functionCall.name),
+    ['read_file', 'list_dir']);
+  const resp = g.contents[mi + 1];
+  assert.strictEqual(resp.role, 'user');
+  const fr = resp.parts.filter((p) => p.functionResponse);
+  assert.deepStrictEqual(fr.map((p) => p.functionResponse.name), ['read_file', 'list_dir'],
+    'functionResponse.name 必须是函数名，不是 tool_call_id');
+  assert.deepStrictEqual(fr.map((p) => p.functionResponse.response), [{ result: 'A' }, { result: 'B' }]);
+
+  // 名字只能来自**上一轮 assistant 声明的那份调用**，不许从 id 里猜：gemini 合成的 id 长得就像
+  // 「gemini-<种子>-<序>-<名>」，但那是我们自己的内部约定，OpenAI/Anthropic 的 id 里什么都没有
+  const gid = P.buildBody('gemini', { model: 'm', messages: [
+    { role: 'assistant', content: '', tool_calls: [{ id: 'gemini-9-0-decoy_name', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'gemini-9-0-decoy_name', content: 'A' },
+  ] }).body;
+  assert.strictEqual(gid.contents[1].parts[0].functionResponse.name, 'read_file', '必须是调用上声明的函数名');
+});
+
+t('[13] gemini 合成 id 跨请求唯一（撞车 = 渲染层按 id 去重把新调用丢掉）', () => {
+  const one = (st) => P.translateStreamEvent('gemini', JSON.stringify({
+    candidates: [{ content: { parts: [{ functionCall: { name: 'read_file', args: { path: 'a' } } }] } }],
+  }), st).choices[0].delta.tool_calls[0].id;
+  // 两个工具轮 = 两次请求 = 两份 state（resumeChat 每轮重新 startChat）：id 必须不同
+  const a = one(P.newStreamState('gemini'));
+  const b = one(P.newStreamState('gemini'));
+  assert.ok(a && b);
+  assert.notStrictEqual(a, b, '跨请求（跨工具轮）撞车：' + a + ' == ' + b);
+  // 同一个请求里的两个调用仍然各自不同（靠 index 递增）
+  const st = P.newStreamState('gemini');
+  const two = P.translateStreamEvent('gemini', JSON.stringify({
+    candidates: [{ content: { parts: [{ functionCall: { name: 'f', args: {} } }, { functionCall: { name: 'f', args: {} } }] } }],
+  }), st).choices[0].delta.tool_calls.map((c) => c.id);
+  assert.strictEqual(new Set(two).size, 2, '同一请求内两个同名的调用不许同一个 id');
+  // 非流式那条路（标题/答疑）同源
+  const r1 = P.translateResponse('gemini', { candidates: [{ content: { parts: [{ functionCall: { name: 'f', args: {} } }] } }] });
+  const r2 = P.translateResponse('gemini', { candidates: [{ content: { parts: [{ functionCall: { name: 'f', args: {} } }] } }] });
+  assert.notStrictEqual(r1.choices[0].message.tool_calls[0].id, r2.choices[0].message.tool_calls[0].id);
+});
+
 console.log(`\nPROTOCOL-TEST pass=${pass} fail=${fail}`);
 process.exit(fail ? 1 : 0);
