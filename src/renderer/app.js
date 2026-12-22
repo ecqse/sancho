@@ -2345,8 +2345,9 @@ function updateStreamingNode(stArg) {
   if (!wrap) return;
 
   // 离开等待期：移除跳动指示器（创建与走秒由 tick 的 paintThinkingInd 负责）
+  // gen 那一档同理不许摘（它自己的指示由 paintGenInd 管，见该函数头注）
   const ind = wrap.querySelector('.thinking-ind');
-  if (st.phase !== 'ind' && ind) ind.remove();
+  if (st.phase !== 'ind' && st.phase !== 'gen' && ind) ind.remove();
 
   // 思考内容：实时只展示最新 4 行（其余隐去）—— **两头封口**（liveThinkTail 限字数 + CSS max-height
   // 钉死块高），理由与实测数字见 liveThinkTail 的注释；
@@ -4794,6 +4795,25 @@ function paintThinkingInd(st, sec) {
   ind.querySelector('.thinking-label').textContent = `${label} · ${sec}s`;
 }
 
+/* 生成期的活体指示（2026-12 批次 A）：与等待首字同一套圆点与走秒，但说的是另一件事 ——
+   它不是「模型在想」，是「图还没回来」。类名单独一个 .gen-ind：updateStreamingNode 会摘
+   .thinking-ind（那是离开等待期的动作），共用类名会让生成中的指示被无端摘掉。 */
+function paintGenInd(st, sec) {
+  const wrap = st && document.querySelector(`[data-mid="${st.messageId}"]`);
+  if (!wrap) return;
+  let ind = wrap.querySelector('.gen-ind');
+  if (!ind) {
+    ind = document.createElement('div');
+    ind.className = 'thinking-ind gen-ind';
+    ind.innerHTML =
+      '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="thinking-label"></span>';
+    wrap.querySelector('.msg-bubble').appendChild(ind);
+  }
+  // 三档判词：出图比对话慢是常态，别让用户在 12 秒时就以为卡死了
+  const label = sec >= 30 ? '仍在生成（有的模型要一两分钟）' : sec >= 10 ? '模型在出图，请稍等' : '正在生成图片';
+  ind.querySelector('.thinking-label').textContent = `${label} · ${sec}s`;
+}
+
 // 看门狗（confirmBarWatchdog）：2026-11-21 第十一刀起住在 tool-confirm.js
 // （「确认条只允许活在存在未决项期间、孤儿条每帧清除」论证在那边），经 globalThis 别名调用（tick 每帧）。
 
@@ -4822,7 +4842,19 @@ function tick(ts) {
 }
 
 function advanceStream(st, ts, isActive) {
-  if (st.phase === 'gen') return; // 生成通道没有增量：屏上那条由 gen:done 一次性画（见 finalizeGen）
+  /* 生成通道（2026-12 批次 A）：没有增量可放，但**不能什么都不画** —— 从点发送到 gen:done
+     之间气泡是空的，用户能看到的只有发送钮那只风车（正是「点完了没反应」的形状，而图片模型
+     通常要十几秒到一分钟）。这里只做一件事：走秒 + 一句人话，证明它在等；真正的图由
+     finalizeGen 一次性画。startTs / lastSec 与等待首字那一档同一套节流（同一秒不重画）。 */
+  if (st.phase === 'gen') {
+    if (!st.startTs) st.startTs = ts;
+    const sec = Math.floor((ts - st.startTs) / 1000);
+    if (sec !== st.lastSec) {
+      st.lastSec = sec;
+      if (isActive) paintGenInd(st, sec);
+    }
+    return;
+  }
   if (!st.startTs) st.startTs = ts;
   if (st.phase === 'ind') {
     const sec = Math.floor((ts - st.startTs) / 1000);

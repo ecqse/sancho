@@ -139,7 +139,25 @@ function makeDom() {
       src: { get: () => node.attrs.src || '', set: (v) => { node.attrs.src = String(v); } },
       innerHTML: {
         get: () => node._html,
-        set: (v) => { node._html = String(v); node.children.length = 0; },
+        set: (v) => {
+          node._html = String(v);
+          node.children.length = 0;
+          /* 极简解析（2026-12）：只认 `<tag class="…">文本</tag>` 这种**单层、无嵌套**的形状。
+             为什么要有它：paintThinkingInd / paintGenInd 都是先赋 innerHTML 再
+             querySelector('.thinking-label') 去改文案 —— 只存字符串的话桩里那次查询是 null，
+             真代码在桩里就会 TypeError，被测的正是这条路径。带嵌套的 innerHTML（图标 SVG 那些）
+             一个都匹配不上，等于照旧只留字符串，不会造出假节点。 */
+          const re = /<(\w+)([^>]*?)>([^<]*)<\/\1>/g;
+          let m;
+          while ((m = re.exec(node._html))) {
+            const child = makeNode(m[1]);
+            const cm = /class="([^"]*)"/.exec(m[2]);
+            if (cm) child.className = cm[1];
+            if (m[3]) child._text = m[3];
+            child.parentNode = node;
+            node.children.push(child);
+          }
+        },
       },
       id: { get: () => node.attrs.id || '', set: (v) => { node.attrs.id = String(v); } },
     });
@@ -460,6 +478,92 @@ console.log('\n[组 6] 生成结果的渲染');
   const empty = dom.makeNode('div');
   call('appendGenImages', empty, { images: [], genNote: '' });
   check('无图无说明 → 不加任何节点', empty.children.length === 0, empty.children.length);
+}
+
+/* ============ [7] 生成中的活体指示（走秒） ============ */
+// 为什么要钉：生成通道没有增量可放（advanceStream 过去对 phase==='gen' 直接 return），
+// 于是从点发送到 gen:done 之间气泡是**空的**，用户能看到的只有发送钮那只风车 —— 而图片模型
+// 普遍要十几秒到一两分钟。这一组钉的就是「那段时间屏上有没有一句人话」。
+console.log('\n[组 7] 生成中的活体指示（走秒）');
+drainStreams();
+resetMsg('a2');
+genStarts.length = 0;
+call('beginGen', sess(), 'a2', 'dall-e-3', 'image');
+const ridG = genStarts[0].requestId;
+const msgsBox = dom.nodeById('messages');
+/* paintGenInd 是按 [data-mid] 找节点的：先清空消息容器再挂一个气泡壳（形状同 buildMessageNode 的产出）。
+   为什么要先清：#messages 里**早就有**一条 data-mid="a2" —— beginGen 的视频分支走 renderMessages() 建的。
+   再 append 一个就是两条同 id 节点，paintGenInd 的 document.querySelector 会挑中旧的那条，
+   断言读回来的全是错节点（2026-12 实测：三个 FAIL 全是这个原因，不是产品问题）。 */
+function mountBubble(mid) {
+  msgsBox.children.length = 0;
+  const wrap = dom.makeNode('div');
+  wrap.className = 'msg-wrap msg-ai';
+  wrap.dataset.mid = mid;
+  const bub = dom.makeNode('div');
+  bub.className = 'msg-bubble';
+  wrap.appendChild(bub);
+  msgsBox.appendChild(wrap);
+  return wrap;
+}
+{
+  const wrap = mountBubble('a2');
+  const stG = run('state.streamsById.get("' + ridG + '")');
+  check('走秒起点未定（startTs 初始为空）', !stG.startTs, stG.startTs);
+  call('advanceStream', stG, 5000, true);
+  const ind0 = wrap.querySelector('.gen-ind');
+  check('第一帧就把活体指示挂上（气泡不再全空）', !!ind0, wrap.children.length);
+  check('指示器借用圆点的形状（thinking-ind + gen-ind 双类名）',
+    ind0 && ind0.classList.contains('thinking-ind') && ind0.classList.contains('gen-ind'), ind0 && ind0.className);
+  check('0 秒档判词：正在生成图片 · 0s',
+    ind0 && ind0.querySelector('.thinking-label').textContent === '正在生成图片 · 0s',
+    ind0 && ind0.querySelector('.thinking-label').textContent);
+  check('startTs 以第一帧为基准记下来了', stG.startTs === 5000, stG.startTs);
+
+  // 同一秒内再来一帧：不重画（与等待首字那一档同一套节流）
+  const labelNode = ind0.querySelector('.thinking-label');
+  labelNode.textContent = 'stamp-keep';
+  call('advanceStream', stG, 5300, true);
+  check('同一秒不重画（节流）', labelNode.textContent === 'stamp-keep', labelNode.textContent);
+
+  call('advanceStream', stG, 17000, true); // +12s
+  check('12 秒档判词：模型在出图，请稍等 · 12s',
+    ind0.querySelector('.thinking-label').textContent === '模型在出图，请稍等 · 12s',
+    ind0.querySelector('.thinking-label').textContent);
+  call('advanceStream', stG, 40000, true); // +35s
+  check('35 秒档判词：仍在生成（有的模型要一两分钟） · 35s',
+    ind0.querySelector('.thinking-label').textContent === '仍在生成（有的模型要一两分钟） · 35s',
+    ind0.querySelector('.thinking-label').textContent);
+  check('走秒期间只挂一个指示器（不叠第二份）', wrap.querySelectorAll('.gen-ind').length === 1,
+    wrap.querySelectorAll('.gen-ind').length);
+
+  // updateStreamingNode 会摘 .thinking-ind（离开等待期那一步）：gen 那一档必须豁免，
+  // 否则每一帧都会被无端摘掉、下一帧再重建 = 圆点一直闪回去
+  call('updateStreamingNode', stG);
+  check('updateStreamingNode 不摘生成中的指示器', !!wrap.querySelector('.gen-ind'));
+
+  // 收尾：节点按 msg 重建 → 指示器随之消失，图上了屏
+  call('finalizeGen', {
+    requestId: ridG, model: 'dall-e-3',
+    images: [{ blobRef: { hash: HASH_A, ext: 'png', mime: 'image/png', bytes: 1, w: 8, h: 8 } }],
+  }, false);
+  const after = msgsBox.querySelector('[data-mid="a2"]');
+  check('收尾后重建的节点上没有生成指示器', after && !after.querySelector('.gen-ind'));
+  check('收尾后图上了屏', after && !!after.querySelector('.gen-images img'));
+}
+{
+  // 后台生成（用户在看别的会话）：不许往这条的节点上画（isActive=false）
+  resetMsg('a2');
+  genStarts.length = 0;
+  const wrap = mountBubble('a2');
+  call('beginGen', sess(), 'a2', 'dall-e-3', 'image');
+  const ridBg = genStarts[0].requestId;
+  const stB = run('state.streamsById.get("' + ridBg + '")');
+  call('advanceStream', stB, 1000, false);
+  call('advanceStream', stB, 20000, false);
+  check('后台那条不画指示器（切回去才补）', !wrap.querySelector('.gen-ind'));
+  drainStreams();
+  resetMsg('a2');
 }
 
 console.log('\nGEN-UI-TEST pass=' + pass + ' fail=' + fail);
