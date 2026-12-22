@@ -76,6 +76,11 @@
   let searchTimer = null;
   let stillUndecided = (tc) => tc && tc.decision == null;
   let summarizeTitle = () => {};
+  /* 会话级接口绑定（2026-12 A 方案）：菜单只负责「摆出来 + 报回选择」，改 state 与落盘在 app.js
+     （bindSessionProvider）。同 summarizeTitle 先例：模块不直接碰 state.settings，保持可测。 */
+  let providersGet = () => [];
+  let activeProviderIdGet = () => '';
+  let onBindProvider = () => {};
   function configure(deps) {
     if (!deps) return;
     const setters = {
@@ -92,6 +97,9 @@
       searchDebounceMs: (v) => { if (typeof v === 'number' && v >= 0 && isFinite(v)) searchDebounceMs = v; },
       stillUndecided: (v) => (stillUndecided = v),
       summarizeTitle: (v) => (summarizeTitle = v),
+      providersGet: (v) => (providersGet = v),
+      activeProviderIdGet: (v) => (activeProviderIdGet = v),
+      onBindProvider: (v) => (onBindProvider = v),
     };
     // searchDebounceMs 是唯一的非函数依赖（数字）：非法值在 setter 里拒收，这里放行让它进 setter 判。
     for (const k of Object.keys(setters)) if (deps[k] != null && (k === 'document' || k === 'searchDebounceMs' || typeof deps[k] === 'function')) setters[k](deps[k]);
@@ -324,7 +332,34 @@
       });
       extraBtns.push(unscriptBtn);
     }
-    menu.append(rename, pinBtn, promptBtn, sumBtn, ...extraBtns, exportBtn, del);
+    /* 会话级接口绑定（2026-12 A 方案）：只有一个接口时不摆这一组 —— 没得选的东西不该占一行。
+       当前生效的那家打勾；「跟随全局」那项后面写着它此刻落到谁头上（全局会变，勾不能骗人）。
+       指向已删除接口的绑定照「跟随全局」显示：它确实就是回落全局，勾要照实说。 */
+    const provs = providersGet() || [];
+    const bindBtns = [];
+    if (provs.length > 1) {
+      const bound = provs.some((p) => p.id === sess.providerId) ? String(sess.providerId) : '';
+      const activeId = String(activeProviderIdGet() || '');
+      const activeName = ((provs.find((p) => p.id === activeId) || {}).name) || '';
+      const label = doc.createElement('div');
+      label.className = 'menu-label';
+      label.textContent = '接口';
+      bindBtns.push(label);
+      const mkBind = (text, pid) => {
+        const b = doc.createElement('button');
+        const on = (pid === '') ? !bound : bound === pid;
+        b.textContent = (on ? '✓ ' : '') + text;
+        if (on) b.classList.add('on');
+        b.addEventListener('click', () => {
+          closeSessionMenu();
+          onBindProvider(sess, pid);
+        });
+        return b;
+      };
+      bindBtns.push(mkBind('跟随全局' + (activeName ? '（' + activeName + '）' : ''), ''));
+      provs.forEach((p) => bindBtns.push(mkBind(p.name || p.id, String(p.id))));
+    }
+    menu.append(rename, pinBtn, promptBtn, ...bindBtns, sumBtn, ...extraBtns, exportBtn, del);
     doc.body.appendChild(menu);
     openMenu = menu;
   }

@@ -2916,6 +2916,10 @@ Sidebar.configure({
   localSearch: (typeof SessionSearch !== 'undefined' && SessionSearch) || null,
   stillUndecided: (tc) => stillUndecided(tc),
   summarizeTitle: (id) => window.api.summarizeTitle(id),
+  // 会话级接口绑定（2026-12 A 方案）：菜单只摆选项，改 state / 落盘 / 说话都在这边
+  providersGet: () => (state.settings && state.settings.providers) || [],
+  activeProviderIdGet: () => (state.settings && state.settings.activeProviderId) || '',
+  onBindProvider: (sess, pid) => bindSessionProvider(sess, pid),
 });
 
 // 菜单外点击关闭（openMenu 经 getter 读，状态唯一一份在 sidebar.js）
@@ -3232,14 +3236,55 @@ function activeProvider() {
   return (s.providers || []).find(p => p.id === s.activeProviderId) || null;
 }
 
-// 当前应使用的模型：优先取活跃 Provider 自带的 model（每个接口记住各自最后选的模型），
-// 旧格式 provider 没有 model 时回退到全局 settings.model
-function activeModel() {
-  const p = activeProvider();
-  // 每个接口各记各的模型：活跃 Provider 存在时只认它自己的 model，
+/* ---------- 会话级接口绑定（2026-12 A 方案） ----------
+   要解决的问题：多 provider 配置早就有、多会话并行流早就有，但「这一条会话发给哪一家」只能靠
+   全局 activeProviderId 手动切 —— 切完再切回来，发错地方也没痕迹（并行时最容易串）。
+   绑在**会话**上而不是再开「第二条连接」：连接能力本来就够，缺的是「会话钉死谁」这件事本身。
+   · 空 / 缺字段 = 跟随全局激活项（老会话零迁移，行为逐字节同旧）；
+   · 指向已删除的接口 = 同样回落（挂着的绑定静默失效，方向安全：不会把正文发给一家不存在的接口，
+     也不会发给另一家 —— 回落目标就是全局激活项，是用户此刻在设置里能看见的那家）；
+   · 落盘/导出导入跟着走（会话字段，与 mode/readOnly 同一类，不另开存储通道）。 */
+function boundProvider(sess) {
+  const s = state.settings;
+  if (!s || !sess || !sess.providerId) return null;
+  return (s.providers || []).find((p) => p.id === sess.providerId) || null;
+}
+
+// 这个会话实际会用哪一家接口：绑定优先，回落全局激活项（null = 一个接口都没配）
+function sessionProvider(sess) {
+  return boundProvider(sess) || activeProvider();
+}
+
+// 这个会话实际会用哪个模型：绑定了接口就必须用它自己那个 model —— 拿全局模型的 id 去请求
+// 别家接口 = 句柄对不上，轻则 400，重则静默换个同名的便宜模型（串号）。
+function sessionModel(sess) {
+  const p = sessionProvider(sess);
+  // 每个接口各记各的模型：接口存在时只认它自己的 model，
   // 为空就显示「选择模型」，绝不再回退全局 settings.model（那是上一个接口的旧模型，回退=串号）
   if (p) return p.model || '';
   return (state.settings && state.settings.model) || '';
+}
+
+// 当前应使用的模型：模型、截断窗口、请求、记账四处读的都是这一个口径
+function activeModel() {
+  return sessionModel(activeSession());
+}
+
+/* 改绑会话接口（会话菜单「接口」那一组；pid === '' = 收回绑定、跟随全局）。
+   下一条消息才生效：在途的流用发起时锁定的 reqProviderId 收尾，账与价目键仍记它发起时那一家。
+   允许绑到「配了一半」的接口（用户可能正要去设置里填），但当场把话说清 —— 不静默等发送时才发现。 */
+function bindSessionProvider(sess, pid) {
+  if (!sess) return;
+  const p = (state.settings.providers || []).find((x) => x.id === pid) || null;
+  if (p) sess.providerId = p.id; else delete sess.providerId;
+  updateComposerModel();
+  scheduleSave(sess); // 只动这一条会话：save-one，不整库
+  const prov = sessionProvider(sess);
+  if (prov && (!prov.baseUrl || !providerHasKey(prov))) {
+    showComposerWarn(`⚠ 「${prov.name || prov.id}」还没配全（缺 Base URL 或 API Key）—— 先在设置里补上，不然这条会话发不出去。`);
+  } else {
+    clearComposerWarn();
+  }
 }
 
 /* ---------- 价目表查键（pk：providerId::model） ----------
@@ -3399,8 +3444,14 @@ function updateComposerModel() {
   const m = activeModel();
   const el = $('#composer-model');
   const label = prettyModel(m) || '选择模型';
-  el.innerHTML = `<span class="model-label">${escapeHtml(label)}</span><span class="model-caret">${ICON_CARET}</span>`;
+  /* 绑定了接口的会话在模型名后挂一个安静的 @接口名：不绑（跟随全局）就一个字都不加 ——
+     这是「这条消息会发给谁」唯一常驻可见的凭据，没了它，绑定就成了藏在菜单里的暗箱。 */
+  const bp = boundProvider(activeSession());
+  el.innerHTML = `<span class="model-label">${escapeHtml(label)}</span>` +
+    (bp ? `<span class="model-bound">@${escapeHtml(bp.name || bp.id)}</span>` : '') +
+    `<span class="model-caret">${ICON_CARET}</span>`;
   el.setAttribute('aria-label', m || '点击选择模型');
+  if (bp) el.title = `本会话固定用「${bp.name || bp.id}」· 点开可换模型`; else el.removeAttribute('title');
   updateModeButton(); // 模式钮跟着会话走：切会话/新建/发送都经这里刷新
 }
 
@@ -3475,8 +3526,11 @@ async function openModelMenu() {
     return;
   }
   closeModeMenu(); // 两个下拉互斥（模式下拉在左、模型下拉在右，同时开着会叠在一起）
-  const pid = state.settings.activeProviderId;
-  const provider = (state.settings.providers || []).find(p => p.id === pid);
+  // 模型清单跟着**会话绑定的接口**走（绑定为空 = 全局激活项，同 sessionProvider 口径）：
+  // 菜单里列的是这一家能用的模型，选了写回这一家的 model —— 不这样，绑定的会话会拿着 A 的
+  // 模型清单去配 B 的接口。
+  const provider = sessionProvider(activeSession());
+  const pid = provider ? provider.id : '';
   if (!provider) {
     // 同 send() 的口径（2026-12）：不弹设置大窗，就地说话（模型 pill 点击与发送共用这条路）
     showComposerWarn('⚠ 还没有可用的接口 —— 点侧栏齿轮（API 设置）打开设置添加后再选模型。');
@@ -3509,7 +3563,8 @@ function renderModelMenuList() {
   modelMenuItems = [];
   modelMenuActive = -1;
   const cur = activeModel();
-  const all = state.providerModels[state.settings.activeProviderId] || [];
+  const prov = sessionProvider(activeSession());
+  const all = state.providerModels[prov ? prov.id : ''] || [];
   const filter = ($('#model-menu-filter').value || '').trim().toLowerCase();
   const shown = filter
     ? all.filter((id) => id.toLowerCase().includes(filter))
@@ -3544,9 +3599,10 @@ function paintModelMenuActive() {
 }
 
 async function pickModel(id) {
-  state.settings.model = id;
-  const p = activeProvider();
-  if (p) p.model = id; // 模型归属当前 Provider，切换接口后各自记住
+  const sess = activeSession();
+  const p = sessionProvider(sess);
+  if (!boundProvider(sess)) state.settings.model = id; // 全局那份只在「跟随全局」时同步
+  if (p) p.model = id; // 模型归属它自己的接口，切换接口后各自记住
   await window.api.saveSettings(state.settings);
   updateComposerModel();
   closeModelMenu();
@@ -3576,7 +3632,9 @@ async function send() {
     showComposerWarn('⚠ 权限清单里「联网请求」已关闭 —— 这一条没有发出去。要发就先到设置的「权限」里打开它。');
     return;
   }
-  const provider = (s.providers || []).find(p => p.id === s.activeProviderId);
+  // 「这一条发给谁」= 会话绑定的接口（绑定为空回落全局激活项，见 sessionProvider）。
+  // 判据与请求走同一处取值 —— 前置闸门说 A 家的 Key 齐了、请求却发给 B 家，是最难查的一类串线。
+  const provider = sessionProvider(activeSession());
   if (!provider || !provider.baseUrl || !providerHasKey(provider)) {
     // 「点发送弹设置」修复（2026-12 用户报）：配置**不完整**不再把人拽进设置大窗 ——
     // 就地黄条说清缺哪一样（与联网关闭/单轮超窗同一套说话方式），设置窗只从齿轮钮进。
@@ -3786,7 +3844,7 @@ function continueGeneration(aiMsgId) {
 function beginStream(sess, aiMsgId, prefix, opts) {
   const s = state.settings;
   const o = opts || {};
-  const useModel = o.model || activeModel();
+  const useModel = o.model || sessionModel(sess);
   const idx = sess.messages.findIndex((m) => m.id === aiMsgId);
   /* 销旧章（2026-12-04）：重试/续写复用同一条 aiMsgId，上一轮 finalize 盖的 model 章还挂着。
      自检层（sweepDataLen / paintLagSweep）拿「有章 + state.streams 里还有这条」当「收尾跑过但流残留」
@@ -3819,7 +3877,10 @@ function beginStream(sess, aiMsgId, prefix, opts) {
     estTokens: 0, // 本次请求的上下文估算值，供 finalizeStream 校准
     fixedTokens: 0, // 本次请求的本地固定开销估算（批③：calibrate 要先扣它，cal 只学内容侧偏差）
     reqModel: useModel, // 发起时锁定的模型：收尾记账用它，避免生成期间切模型导致记错
-    reqProviderId: s.activeProviderId || '', // 发起时锁定的接口：与 reqModel 同理，收尾按 pk 查价要用
+    // 发起时锁定的接口：与 reqModel 同理，收尾按 pk 查价要用。
+    // 跟随**会话绑定**（绑定为空/指向已删接口 → 回落全局激活项）；生成期间把会话改绑另一家，
+    // 这一条流的账与价目键仍记它发起时那一家 —— 中途换绑不许把已发出去的正文改记到别家名下。
+    reqProviderId: (sessionProvider(sess) || {}).id || '',
   });
   setSendMode('stop');
   syncComposerLine(); // 线尾风车当场亮（2026-12 流式线态）：重试/续写不经 send() 的收回，这里自己对账
@@ -3882,7 +3943,7 @@ function beginStream(sess, aiMsgId, prefix, opts) {
     // 免得日后有人看日志以为还在发（真正的权威在主进程）。
     autoTitle: state.settings.autoSummarizeTitle !== false && sess.titleAuto !== false
       && sess.messages.filter((m) => m.role === 'user').length === 1,
-    providerId: s.activeProviderId,
+    providerId: (sessionProvider(sess) || {}).id || '', // 会话绑定优先（空 = 主进程回落全局激活项，同一口径）
     model: useModel,
     temperature: typeof s.temperature === 'number' ? s.temperature : undefined,
     // 防重复罚项（2026-10-26）：默认 undefined = 主进程不发。原因见 chat-service 那段注释：
@@ -5751,7 +5812,18 @@ function bind() {
     if (state.settings.providers.length <= 1) return;
     const idx = state.settings.providers.findIndex(p => p.id === state.settings.activeProviderId);
     if (idx < 0) return;
+    const goneId = state.settings.providers[idx].id; // 删前记下：后面要靠它数「哪些会话绑着它」
+    const goneName = state.settings.providers[idx].name || goneId;
     state.settings.providers.splice(idx, 1);
+    /* 会话级接口绑定（2026-12 A 方案）：被删掉的接口上可能还挂着会话的绑定。
+       回落方向是安全的（boundProvider 认不出 id → 当没绑 → 跟随全局激活项，不会发给一家
+       已不存在的接口），但「这条会话发给谁」被悄悄改了 —— 所以要报一声，不能静默。
+       **不改写那些会话**：save-one 要求带正文，清一条未加载会话的绑定就得把它的正文读回来，
+       代价远大于留一个惰性字段（它已经不起作用，菜单里照实显示「跟随全局」）。 */
+    const orphanCount = (state.sessions || []).filter((s) => s && s.providerId === goneId).length;
+    if (orphanCount) {
+      showToast(`「${goneName}」已删除：${orphanCount} 个会话的接口绑定已回落「跟随全局」`);
+    }
     state.settings.activeProviderId = state.settings.providers[0].id;
     SettingsCore.setFetchedModels([]);
     syncProviderToFields(state.settings.activeProviderId); // 显式传入回退后的 id

@@ -468,6 +468,7 @@ function loadFromDb() {
       if (r.titleAuto === 0) s.titleAuto = false;
       if (r.trustEdits) s.trustEdits = true;
       if (r.systemPrompt) s.systemPrompt = String(r.systemPrompt);
+      if (r.providerId) s.providerId = String(r.providerId); // 会话绑定的接口（空 = 跟随全局）
       sessions.push(s);
     }
     dbPrimary = true;

@@ -772,6 +772,85 @@ console.log('\n[组 5] 表格：坏表要救回来，救不回来的部分必须
     !e4.querySelector('.md-warn') && e4.dataset.tableWarn === undefined, e4.dataset.tableWarn);
 }
 
+/* ======================= 组 6：会话级接口绑定（2026-12 A 方案） =======================
+   这一组的坏法同样是**静默**的：绑定存不住 / 存住了但发送时还读全局 / 读到了 B 家却拿 A 家的
+   模型名去发 —— 三种都表现为「界面看着绑了，包发去了别处」。所以断言落在「取值链」与「菜单照实打勾」
+   两处：取值链是发送那一刻真正读的东西（send() → sessionProvider / sessionModel），
+   菜单是用户唯一能核对的凭据。 */
+console.log('\n[组 6] 会话级接口绑定：绑定优先 / 不绑回落全局 / 指向已删也回落 / 模型不串号 / 菜单照实打勾');
+{
+  const { ctx, dom } = makeSandbox({ saveOneSession: () => true, saveSessions: () => undefined });
+  const PROVS = [
+    { id: 'pa', name: 'A家', baseUrl: 'https://a.example/v1', apiKey: 'sk-a', model: 'a-model', protocol: 'openai' },
+    { id: 'pb', name: 'B家', baseUrl: 'https://b.example/v1', apiKey: 'sk-b', model: 'b-model', protocol: 'openai' },
+  ];
+  setSettings(ctx, Object.assign({}, BASE_SETTINGS, { providers: PROVS, activeProviderId: 'pa', model: 'a-model' }));
+  setState(ctx, 'sessions = ' + JSON.stringify([
+    { id: 's1', title: '跟随全局', updatedAt: 300, messages: [] },
+    { id: 's2', title: '绑了 B 家', updatedAt: 200, providerId: 'pb', messages: [] },
+  ]));
+  // 注意：setState 只给**一句**加 state. 前缀 —— 两句要写成 inCtx（写成 setState(…'draft = null; activeId = …')
+  // 的话第二句会赋成沙箱全局变量，state.activeId 仍是 undefined，本组的模型签断言就会假红）
+  inCtx(ctx, 'state.draft = null; state.activeId = "s1";');
+  const sessOf = (sid) => inCtx(ctx, 'state.sessions.find((s) => s.id === ' + JSON.stringify(sid) + ')');
+
+  // ---- 取值链：发送那一刻读的就是这三只手 ----
+  check('没绑 → boundProvider 为 null（界面据此不挂 @接口名，跟随全局不加噪音）',
+    inCtx(ctx, 'boundProvider(state.sessions[0])') === null);
+  check('没绑 → 落回全局激活项', inCtx(ctx, 'sessionProvider(state.sessions[0]).id') === 'pa');
+  check('没绑 → 模型就是全局那份', inCtx(ctx, 'sessionModel(state.sessions[0])') === 'a-model');
+  check('绑了 B 家 → 取 B 家（不看全局激活项是谁）', inCtx(ctx, 'sessionProvider(state.sessions[1]).id') === 'pb');
+  check('绑了 B 家 → 模型取 B 自己那份（拿 A 的模型名去发 B = 400 或静默换模型）',
+    inCtx(ctx, 'sessionModel(state.sessions[1])') === 'b-model', inCtx(ctx, 'sessionModel(state.sessions[1])'));
+  check('绑了 B 家 → boundProvider 报的就是 B 家', inCtx(ctx, 'boundProvider(state.sessions[1]).name') === 'B家');
+
+  // 指向已删接口：回落全局（方向安全 —— 不发给一家不存在的接口，也不发给别的用户没看见的那家）
+  setState(ctx, 'sessions[1].providerId = "p-deleted"');
+  check('绑定指向已删接口 → boundProvider 为 null', inCtx(ctx, 'boundProvider(state.sessions[1])') === null);
+  check('绑定指向已删接口 → 回落全局激活项', inCtx(ctx, 'sessionProvider(state.sessions[1]).id') === 'pa');
+  check('绑定指向已删接口 → 模型也一起回落（不留下悬空的 b-model）',
+    inCtx(ctx, 'sessionModel(state.sessions[1])') === 'a-model', inCtx(ctx, 'sessionModel(state.sessions[1])'));
+  setState(ctx, 'sessions[1].providerId = "pb"');
+
+  // ---- 会话菜单：几项、勾在哪、点了改谁 ----
+  const menuOf = (sid) => {
+    ctx.showSessionMenu(dom.makeNode('button'), sessOf(sid));
+    const menu = dom.document.body.children[dom.document.body.children.length - 1]; // 新菜单总是最后 append 的那个
+    return { menu, texts: menu.children.map((c) => c.textContent) };
+  };
+  const m1 = menuOf('s1');
+  check('菜单摆出「接口」小节（两个接口才摆；一个接口时没得选，不占一行）',
+    m1.texts.indexOf('接口') >= 0, m1.texts);
+  check('「跟随全局」后面写着它此刻落到谁头上（全局会变，勾不能骗人）',
+    m1.texts.some((t) => /跟随全局（A家）/.test(t)), m1.texts);
+  check('两个接口都在菜单里', m1.texts.indexOf('A家') >= 0 && m1.texts.indexOf('B家') >= 0, m1.texts);
+  check('没绑的会话：勾在「跟随全局」上（只有一项带 ✓）',
+    m1.texts.filter((t) => t.startsWith('✓')).length === 1 && m1.texts.some((t) => t.startsWith('✓') && /跟随全局/.test(t)),
+    m1.texts.filter((t) => t.startsWith('✓')));
+  const m2 = menuOf('s2');
+  check('绑了 B 家的会话：勾在 B 家那一项上',
+    m2.texts.some((t) => t === '✓ B家') && !m2.texts.some((t) => /✓ 跟随全局/.test(t)), m2.texts);
+
+  // ---- 点一下：绑定落在会话对象上（这是落盘与发送取值读的那一处） ----
+  dom.fire(m1.menu.children.find((c) => c.textContent === 'B家'), 'click');
+  check('点「B家」→ providerId 落在会话对象上', sessOf('s1').providerId === 'pb', sessOf('s1').providerId);
+  const pill = dom.nodeById('composer-model');
+  check('模型签旁挂了 @接口名（「这条发给谁」唯一常驻可见的凭据）',
+    /model-bound/.test(pill.innerHTML) && /B家/.test(pill.innerHTML), pill.innerHTML);
+  const m3 = menuOf('s1');
+  dom.fire(m3.menu.children.find((c) => /跟随全局/.test(c.textContent)), 'click');
+  check('点「跟随全局」→ 字段整个删掉（不在库里留空串，与「清除提示词」同一纪律）',
+    sessOf('s1').providerId === undefined && !('providerId' in sessOf('s1')), sessOf('s1').providerId);
+  check('收回绑定后模型签上的 @接口名也消失（不留上一帧的残影）',
+    !/model-bound/.test(dom.nodeById('composer-model').innerHTML), dom.nodeById('composer-model').innerHTML);
+
+  // 只有一个接口：整节不摆（没得选的东西不该占一行）
+  setSettings(ctx, Object.assign({}, BASE_SETTINGS, { providers: [PROVS[0]], activeProviderId: 'pa', model: 'a-model' }));
+  check('只有一个接口 → 菜单里没有「接口」那节', menuOf('s1').texts.indexOf('接口') < 0, menuOf('s1').texts);
+  check('只有一个接口（且没绑）→ 会话照旧用那唯一一家', inCtx(ctx, 'sessionProvider(state.sessions[0]).id') === 'pa');
+  try { ctx.saveNow(); } catch { /* 落盘出口在桩上是空转，这里只为不留着 600ms 的定时器 */ }
+}
+
 // 收掉「撤销窗口」那 10 秒的定时器：删一轮会先挂起 10 秒（等用户点撤销），不 commit 掉它就
 // 会一直攥着事件循环 —— 断言早就跑完了，进程却要白等满 10 秒才退。
 for (const s of SANDBOXES) { try { s.ctx.commitPendingDelete(); } catch { /* 没挂起的就没事 */ } }

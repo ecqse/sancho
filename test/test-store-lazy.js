@@ -535,6 +535,43 @@ try {
   // 全是真行（无占位）：以内存为准直接数，refsKnown=true
   const lite20b = store.sessionCountsLite();
   check('[20] 全真行：内存计数 + refsKnown=true', lite20b && lite20b.sessions === 3 && lite20b.messages === 7 && lite20b.refsKnown === true, lite20b);
+
+  /* ---- [21] 会话级接口绑定（2026-12 A 方案）：providerId 必须是**列** ----
+     绑定只活一分钟就到不了发送的那一刻 —— 渲染层绑完就落盘，启动时经懒路占位行重建，
+     而下一次发送读的就是占位行上的值。不进列 ⇒ 占位行上压根没有这个键 ⇒ 绑定静默失效，
+     表现恰好是「界面显示绑了、包还是发给了全局那家」。这组钉的就是这条路（含清绑不许复活）。 */
+  console.log('\n[21] providerId 进列：占位行带得出绑定 / 改绑只动这一列 / 清绑不被盘上旧值复活');
+  const d21 = mkDbLib('bind', [sess('a', { providerId: 'p-B' }), sess('b')]);
+  check('[21] 前置：走懒路（两条占位）', store.isLazyRows() === true);
+  check('[21] providerId 在 META_KEYS 列里（懒路准入的前提）', storeDb.META_KEYS.includes('providerId'));
+  const A21 = store.get().sessions.find((x) => x.id === 'a');
+  const B21 = store.get().sessions.find((x) => x.id === 'b');
+  check('[21] 占位行上读得到绑定（这一组全部意义）', A21 && A21.metaOnly === true && A21.providerId === 'p-B', A21 && A21.providerId);
+  check('[21] 没绑的会话不凭空长键（缺键 = 跟随全局）', B21 && B21.providerId === undefined, B21 && B21.providerId);
+  // 点开 a（materialize）：正文回来了，绑定不许被「列覆盖的标量以内存为准」洗掉 —— 也不会被盘上旧值夺走
+  const full21 = store.getSessionFull('a');
+  check('[21] materialize 后绑定仍在（标量以内存为准，缺也不补=不夺已有）', full21.ok && full21.session.providerId === 'p-B', full21.session && full21.session.providerId);
+  check('[21] materialize 确实补了正文（不是整行没读）', full21.session.messages.length === 2);
+  // 改绑（save-one 形状：渲染层 bindSessionProvider → scheduleSave → sessions:save-one）
+  full21.session.providerId = 'p-C';
+  store.upsertSession('a', full21.session);
+  const row21 = (storeDb.readRowMeta() || []).find((r) => r.id === 'a');
+  check('[21] 改绑落在列上（摘要行与正文同源）', row21 && row21.providerId === 'p-C', row21 && row21.providerId);
+  store.flush();
+  store.init(d21); // 重启回懒路：占位行照列重建
+  const A21b = store.get().sessions.find((x) => x.id === 'a');
+  check('[21] 重启后占位行带着改绑后的值', A21b && A21b.metaOnly === true && A21b.providerId === 'p-C', A21b && A21b.providerId);
+  // 清绑（收回绑定、跟随全局）：delete 后列归空 —— 重启不许被盘上旧值复活
+  const a21c = store.getSessionFull('a').session;
+  delete a21c.providerId;
+  store.upsertSession('a', a21c);
+  const row21c = (storeDb.readRowMeta() || []).find((r) => r.id === 'a');
+  check('[21] 清绑后列归空串（不是留着旧值）', row21c && row21c.providerId === '', row21c && row21c.providerId);
+  store.flush();
+  store.init(d21);
+  const A21c = store.get().sessions.find((x) => x.id === 'a');
+  check('[21] 清绑后重启：占位行上没有绑定（旧值没复活）', A21c && A21c.metaOnly === true && A21c.providerId === undefined, A21c && A21c.providerId);
+  check('[21] 别的行不受影响（改绑只动这一列这一行）', (() => { const b = store.get().sessions.find((x) => x.id === 'b'); return b && b.providerId === undefined; })());
 } catch (e) {
   fail++;
   console.error('LAZY TESTS 异常：' + (e && e.stack || e));

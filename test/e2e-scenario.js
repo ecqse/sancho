@@ -2082,6 +2082,87 @@
   await wait(() => !document.querySelector('#settings-dialog').open);
   report.providerSwitchPersists = document.querySelector('#composer-model').textContent.includes('mock model');
 
+  /* ===== 会话级接口绑定（2026-12 A 方案）=====
+     两家接口此刻同时在册（Mock / DeepSeek）：钉住「这一条会话发给哪一家」。
+     三处要一起成立才不是假绿：① 界面上凭据看得见（模型签上的 @接口名）；② 菜单照实打勾
+     （没绑时勾在「跟随全局（此刻落到谁头上）」，绑了挪到那一家）；③ **真出网的模型**属于这一家
+     —— 拿 A 的模型名去发 B = 400，或静默换成一个同名的便宜模型（这条只能靠服务器盖章验，
+     mock 回 stamp-<请求模型>）。再收回绑定，验回落全局，且上一家的历史原样留在会话里。 */
+  document.querySelector('#new-chat').click();
+  await wait(() => !!document.querySelector('.empty-state'));
+  const bindSessId = state.draft.id;
+  const provByName = (n) => (state.settings.providers || []).find((p) => p.name === n) || null;
+  const provMock = provByName('Mock');
+  const provDs = provByName('DeepSeek');
+  const provDsId = provDs ? provDs.id : '(missing)';
+  report.sessionBindPreconditions = 'providers=' + (state.settings.providers || []).length
+    + ' active=' + (state.settings.activeProviderId || '') + ' mock=' + (provMock ? provMock.id : '(missing)')
+    + ' ds=' + provDsId;
+  const aiLabels2 = () => [...document.querySelectorAll('.msg-ai .meta-model')].map((e) => e.textContent);
+  const openSessMenu2 = async () => {
+    const btn = document.querySelector('.session-item[data-sid="' + bindSessId + '"] .menu-btn');
+    if (!btn) throw new Error('会话菜单按钮找不到（sid=' + bindSessId + '）');
+    btn.click();
+    await wait(() => !!document.querySelector('.session-menu:not(.closing)'));
+    return [...document.querySelectorAll('.session-menu:not(.closing) button')];
+  };
+  const bindBtn2 = (btns, re) => btns.find((b) => re.test(b.textContent.replace(/^✓\s*/, '')));
+  const sendSettle2 = async (text) => {
+    const inp = document.querySelector('#input');
+    const before = document.querySelectorAll('.msg-ai').length;
+    ensureComposerOpen();
+    inp.value = text;
+    inp.dispatchEvent(new Event('input'));
+    document.querySelector('#send-btn').click();
+    await wait(() => document.querySelectorAll('.msg-ai').length > before && document.querySelector('#send-btn').textContent === '↑', 15000);
+  };
+  const lastAi2 = () => (activeSession().messages || []).filter((m) => m.role === 'assistant').slice(-1)[0] || {};
+
+  let bindBtns = await openSessMenu2();
+  report.sessionBindSectionShown = !!document.querySelector('.session-menu:not(.closing) .menu-label')
+    && !!bindBtn2(bindBtns, /^Mock$/) && !!bindBtn2(bindBtns, /^DeepSeek$/);
+  // 没绑的会话：勾在「跟随全局」上，且那一项写着它此刻落到谁头上（全局会变，勾不能骗人）
+  report.sessionBindDefaultChecked = bindBtns.some((b) => /^✓ 跟随全局（Mock）/.test(b.textContent));
+  bindBtn2(bindBtns, /^DeepSeek$/).click();
+  await sleep(250);
+  report.sessionBindFieldSet = (activeSession() || {}).providerId === provDsId;
+  report.sessionBindPillAt = document.querySelector('#composer-model').textContent.includes('@DeepSeek');
+  report.sessionBindModelFollows = document.querySelector('#composer-model').textContent.includes('deepseek chat');
+  // 再开一次菜单：勾必须挪到绑定的那一家（照实说，不许还停在「跟随全局」）
+  bindBtns = await openSessMenu2();
+  report.sessionBindMenuChecked = bindBtns.some((b) => b.textContent === '✓ DeepSeek')
+    && !bindBtns.some((b) => /^✓ 跟随全局/.test(b.textContent));
+  document.body.click(); // 点外面收起菜单（app.js 的 document click 处理），别让它挡着发送
+  await sleep(250);
+
+  await sendSettle2('绑定甲');
+  report.sessionBindStampFromBound = /stamp deepseek chat/.test(aiLabels2().slice(-1)[0] || '');
+  report.sessionBindMsgProvId = lastAi2().providerId === provDsId;
+  // 绑定确实落盘：getState 走的是懒路**占位行**，它上面读得回这个 id 全靠 providerId 是一列
+  // （不进列 = 界面显示绑了、重启后静默失效 —— 那正是这组的原始动机）
+  let bindPersisted = '';
+  for (let i = 0; i < 40; i++) {
+    const stB = await window.api.getState();
+    const row = (stB.sessions || []).find((s) => s.id === bindSessId);
+    bindPersisted = row ? String(row.providerId || '') : '(no-row)';
+    if (bindPersisted === provDsId) break;
+    await sleep(50);
+  }
+  report.sessionBindPersisted = bindPersisted === provDsId;
+  report.sessionBindPersistedInfo = 'got=' + bindPersisted + ' want=' + provDsId;
+
+  // 收回绑定 → 回落全局激活项（Mock）；上一家那轮的回复必须原样留在会话里（跨接口续聊）
+  bindBtns = await openSessMenu2();
+  bindBtn2(bindBtns, /^跟随全局/).click();
+  await sleep(250);
+  report.sessionBindCleared = !(activeSession() || {}).providerId;
+  report.sessionBindPillAtGone = !document.querySelector('#composer-model').textContent.includes('@');
+  report.sessionBindModelBackToGlobal = document.querySelector('#composer-model').textContent.includes('mock model');
+  await sendSettle2('绑定乙');
+  report.sessionBindFallbackStamp = /stamp mock model/.test(aiLabels2().slice(-1)[0] || '');
+  report.sessionBindFallbackProvId = lastAi2().providerId === (provMock ? provMock.id : '(missing)');
+  report.sessionBindHistoryKept = aiLabels2().length >= 2 && /stamp deepseek chat/.test(aiLabels2().slice(-2)[0] || '');
+
   // ===== DeepSeek 余额查询：baseUrl 含 deepseek 时用 API Key 查余额、AccessKey 字段隐藏 =====
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);

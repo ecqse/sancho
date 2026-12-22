@@ -70,6 +70,10 @@ function open(userDataDir) {
         ['mode', "TEXT NOT NULL DEFAULT ''"], ['readOnly', 'INTEGER NOT NULL DEFAULT 0'],
         ['ephemeral', 'INTEGER NOT NULL DEFAULT 0'], ['titleAuto', 'INTEGER NOT NULL DEFAULT 1'],
         ['trustEdits', 'INTEGER NOT NULL DEFAULT 0'], ['systemPrompt', "TEXT NOT NULL DEFAULT ''"],
+        // 会话级接口绑定（2026-12 A 方案）：空串 = 跟随全局激活项（老会话零迁移，行为逐字节同旧）。
+        // 必须是列：懒路占位行只从列构造元数据，不进列的键在占位行上不存在 —— 「读盘看得见、
+        // 聊天时读不到」（同 trustedScripts 那个真 bug 的形状）。绑定是元数据不是正文，进列名正言顺。
+        ['providerId', "TEXT NOT NULL DEFAULT ''"],
         // 2026-12「开设置慢」第三刀：消息条数派生列。老库补列默认 -1（未知）——
         // statsLite 见 -1 回落整库老路；下一次任何整库写/单行写自然填上真值（metaOf 同一处拆）。
         ['msgCount', 'INTEGER NOT NULL DEFAULT -1'],
@@ -203,7 +207,7 @@ function getMeta(k) {
    阶段④：store.js 的 materialize 合并要靠它区分「列如实代表的字段」与「列没覆盖的字段」——
    前者内存说了算（含**删除**：用户清除提示词走 delete sess.systemPrompt），后者缺则从盘上补。
    清单只有这一份（与 metaOf/UPSERT_SQL 同处），别在 store.js 抄第二遍（陷阱 32）。 */
-const META_KEYS = ['title', 'createdAt', 'updatedAt', 'pinned', 'mode', 'readOnly', 'ephemeral', 'titleAuto', 'trustEdits', 'systemPrompt'];
+const META_KEYS = ['title', 'createdAt', 'updatedAt', 'pinned', 'mode', 'readOnly', 'ephemeral', 'titleAuto', 'trustEdits', 'systemPrompt', 'providerId'];
 function metaOf(s) {
   return [
     String((s && s.title) || ''),
@@ -216,6 +220,7 @@ function metaOf(s) {
     s && s.titleAuto === false ? 0 : 1,
     s && s.trustEdits ? 1 : 0,
     String((s && s.systemPrompt) || ''),
+    String((s && s.providerId) || ''), // 会话绑定的接口 id（空 = 跟随全局激活项）
     // 消息条数（2026-12「开设置慢」第三刀）：payload 的派生列，供 statsLite 不拉正文报总览数字。
     // 拆不出（messages 不是数组 = 密文/脏 payload）记 -1「未知」，读端见 -1 回落整库老路。
     // ⚠ 不进 META_KEYS：那份清单是 materialize「列键以内存为准」的判据，msgCount 只是统计副本。
@@ -248,7 +253,7 @@ function mergeMetaFromDisk(id, obj, oldMetaSnapshot) {
     if (!hasC && Number(old.createdAt) > 0) obj.createdAt = old.createdAt;
     if (!hasU && Number(old.updatedAt) > 0) obj.updatedAt = old.updatedAt;
     // 其余标量：递进来缺失（undefined）而盘上有 → 补（与 materialize「缺则补」同纪律；不夺已有）
-    for (const k of ['pinned', 'mode', 'readOnly', 'titleAuto', 'trustEdits', 'systemPrompt']) {
+    for (const k of ['pinned', 'mode', 'readOnly', 'titleAuto', 'trustEdits', 'systemPrompt', 'providerId']) {
       if (obj[k] === undefined && old[k] !== undefined) obj[k] = old[k];
     }
   }
@@ -284,7 +289,7 @@ function isEmptyOverwrite(id, obj) {
     return r.len > 120;
   } catch { return false; }
 }
-const UPSERT_SQL = 'INSERT OR REPLACE INTO sessions (id, ord, payload, title, createdAt, updatedAt, pinned, mode, readOnly, ephemeral, titleAuto, trustEdits, systemPrompt, payloadValid, msgCount) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)';
+const UPSERT_SQL = 'INSERT OR REPLACE INTO sessions (id, ord, payload, title, createdAt, updatedAt, pinned, mode, readOnly, ephemeral, titleAuto, trustEdits, systemPrompt, providerId, payloadValid, msgCount) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)';
 function upsertRow(id, ord, payloadJson) {
   if (!db) { lastShadowError = '影子库未打开'; return false; }
   try {
@@ -323,7 +328,7 @@ function fillRowMeta(id, sessionObj) {
   if (!db) { lastShadowError = '影子库未打开'; return false; }
   try {
     const m = metaOf(sessionObj);
-    db.prepare('UPDATE sessions SET title=?, createdAt=?, updatedAt=?, pinned=?, mode=?, readOnly=?, ephemeral=?, titleAuto=?, trustEdits=?, systemPrompt=?, msgCount=? WHERE id=?')
+    db.prepare('UPDATE sessions SET title=?, createdAt=?, updatedAt=?, pinned=?, mode=?, readOnly=?, ephemeral=?, titleAuto=?, trustEdits=?, systemPrompt=?, providerId=?, msgCount=? WHERE id=?')
       .run(...m, String(id));
     lastShadowError = '';
     return true;
@@ -517,7 +522,7 @@ function compactOrd(idsInOrder) {
    失败返回 null（调用方回落 readAllRows 整库老路，绝不把 null 当「没有会话」）。 */
 function readRowMeta() {
   if (!db) return null;
-  try { return db.prepare('SELECT id, ord, length(payload) AS len, CASE WHEN length(payload) > 120 THEN 1 ELSE 0 END AS hasBody, title, createdAt, updatedAt, pinned, mode, readOnly, ephemeral, titleAuto, trustEdits, systemPrompt FROM sessions ORDER BY ord').all(); }
+  try { return db.prepare('SELECT id, ord, length(payload) AS len, CASE WHEN length(payload) > 120 THEN 1 ELSE 0 END AS hasBody, title, createdAt, updatedAt, pinned, mode, readOnly, ephemeral, titleAuto, trustEdits, systemPrompt, providerId FROM sessions ORDER BY ord').all(); }
   catch (e) { lastShadowError = 'readRowMeta 失败：' + (e && e.message); return null; }
 }
 /* 用量指纹专用的极轻查询（2026-12「用量面板点开要等」第二刀）：只要 id + 行长，别的列一列不碰。

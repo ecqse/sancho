@@ -821,7 +821,11 @@ function register(getWin) {
     if (!fr.ok) return { ok: false, error: fr.error || '会话不存在' };
     const sess = fr.session;
     if (!sess || !sess.messages || !sess.messages.length) return { ok: false };
-    const provider = getProvider();
+    /* 接口跟着**会话绑定**走（2026-12 A 方案）：这条通道原先裸调 getProvider() 拿全局激活项 ——
+       用户绑了 DeepSeek 的会话点「总结标题」，正文会悄悄发给另一个接口；台账 `prov=` 对得上，
+       但用户预期对不上（隐私承诺是「每一步出网都有账可查」，可查的前提是发给了你以为的那家）。
+       绑定为空/指向已删接口时 getProvider 回落激活项，与渲染层 sessionProvider 同一口径。 */
+    const provider = getProvider(sess.providerId);
     const cred = provider
       ? { baseUrl: provider.baseUrl, apiKey: provider.apiKey, protocol: provider.protocol }
       : { baseUrl: st.settings.baseUrl, apiKey: st.settings.apiKey, protocol: st.settings.protocol };
