@@ -26,6 +26,7 @@ const NODE_TESTS = [
   'test-protocol.js', // 多协议翻译纯函数（2026-12）：openai 恒等自证 + anthropic/gemini 请求/流事件/响应/模型列表 + 脏数据 dropped 计数 + 往返配平（改 shared/protocol.js 必跑）
   'test-gen-protocol.js', // 生成通道（2026-12 批次 A）：router.genKindOf 分类表 + 老筛子行为不变的回归 + buildBody 不发 response_format + promptOf 取最后一条 user + translateResult 两形态与 dropped（改 shared/gen-protocol.js 必跑）
   'test-gen-service.js', // 生成通道主进程半边跑真链路（本地 http 当服务端）：b64/url 两形态落 blobs + 事件里不许含 base64 + 部分失败报 partial + 400 原文 + 带图与空提示词当场停（零请求）+ stopGen/abortAll 收尾（改 main/gen-service.js 必跑）
+  'test-gen-ui.js', // 生成通道渲染层接线（vm 装真 app.js + 记录式 DOM 桩）：genKindOf 回落 + beginGen 分流（视频当场停 / 图片真发载荷） + finalizeGen 三路（done/error/aborted）与幂等 + 图不进 msg.content + stopGenStream 当场收尾 + appendGenImages 渲染与畸形引用占位（改 app.js 生成段必跑）
   'test-wire.js', // toWireMessages 配平 + 图片 hydrate/降级 + 标题取材
   'test-model.js', // SSE model 采集 → chat:done 上报
   'test-context-guard.js', // 上下文护栏 + 单轮超窗闸门（vm + DOM 桩加载 app.js）
