@@ -1,6 +1,6 @@
 /* settings-core.js — 设置窗核心一族（2026-11-30 拆 app.js 第十三刀整体搬入）
  *
- * 范围：设置对话框的「接口编辑 + 分段控件 + 权限清单 + 导航 + 模型列表 + 保存」——
+ * 范围：设置对话框的「模型服务编辑 + 分段控件 + 权限清单 + 导航 + 模型列表 + 保存」——
  * renderProviderSelect / closeProviderMenu / switchSettingsProvider / syncProviderToFields /
  * syncFieldsToProvider / persistProviderChanges + 四份分段配置与通用实现（批次 19）+
  * renderRetentionNote / renderPermissionList / permRowOf / paintPermRow / bindPermissions /
@@ -10,11 +10,11 @@
  * 隐私与本地数据（批次 2/3）+ 用量看板是第十四刀的范围，不在这里。
  *
  * 论证随实现搬入（原注释一字未删），要点：
- * · **切接口串号**（实锤 bug）：select 刚切换时表单还装着旧接口数据，syncFieldsToProvider
- *   必须写回 activeSettingsProviderId（切换前记录的 id），用 select 当前值会把旧数据灌进新接口。
+ * · **切模型服务串号**（实锤 bug）：select 刚切换时表单还装着旧模型服务数据，syncFieldsToProvider
+ *   必须写回 activeSettingsProviderId（切换前记录的 id），用 select 当前值会把旧数据灌进新模型服务。
  * · **留空 = 不改动**（隐私批次 8）：apiKey/akSecret 主进程只下发 hasApiKey 布尔，表单空框
  *   写回会把已保存的 Key 静默冲掉；模型框被「获取列表」清空后写回也不许冲掉已保存选择。
- * · **增删接口立即落盘**：不依赖「保存」按钮，否则删完点取消/重启就复活；被拒必须显式说话。
+ * · **增删模型服务立即落盘**：不依赖「保存」按钮，否则删完点取消/重启就复活；被拒必须显式说话。
  * · **分段控件一处实现**（批次 19，陷阱 55）：四处的值语义必须一致（点一下写隐藏输入、
  *   高亮与 aria-pressed 一起动、非法值回落默认）；按钮数与白名单对不上**当场喊**——
  *   那种手滑的症状是「点了没反应」，会被当成「这个设置没用」（陷阱 53）。
@@ -74,6 +74,10 @@
   let resetDataSummary = () => {};
   let ensureDataSummary = () => {};
   let router = () => null;
+  // 服务商**显示名**真源（src/shared/provider-names.js，index.html 在 app.js 之前加载）。
+  // 名字不再由用户输入：一律由 Base URL 推（内置服务商给规范名、其余显示域名）。
+  // 没喂进来（老测试/热加载途中）就回落老的 name||id —— 绝不因为模块缺席而显示空白。
+  let providerNames = null;
   let con = typeof console !== 'undefined' ? console : { error() {} };
   function configure(deps) {
     if (!deps) return;
@@ -93,6 +97,7 @@
       resetDataSummary: (v) => (resetDataSummary = v),
       ensureDataSummary: (v) => (ensureDataSummary = v),
       router: (v) => (router = typeof v === 'function' ? v : () => v),
+      providerNames: (v) => (providerNames = v || null),
       console: (v) => (con = v),
     };
     for (const k of Object.keys(deps)) if (setters[k]) setters[k](deps[k]);
@@ -102,6 +107,14 @@
 
   const dlg = () => $('#settings-dialog');
 
+  // 服务商显示名：一律走 shared/provider-names.js 的 labelOf（含同名冲突的 #2 后缀）。
+  // 传整份 providers 进去才认得撞名 —— 所以这里统一从 state 取，不要求调用方各传一份。
+  function provLabel(p) {
+    const all = (state && state.settings && state.settings.providers) || [];
+    if (providerNames && providerNames.labelOf) return providerNames.labelOf(p, all);
+    return p ? String(p.name || p.id || '') : '';
+  }
+
   // Provider UI 工具函数
   function renderProviderSelect() {
     const box = $('#provider-select');
@@ -110,7 +123,7 @@
     const providers = state.settings.providers || [];
     const active = activeSettingsProviderId || state.settings.activeProviderId;
     const cur = providers.find(p => p.id === active);
-    $('#provider-select-label').textContent = cur ? (cur.name || cur.id) : '选择接口';
+    $('#provider-select-label').textContent = cur ? provLabel(cur) : '选择模型服务';
     // 自定义下拉（替代原生 select）：面板与输入框模型下拉共用 .mini-menu 语言，
     // caret 随开合翻转——原生 select 箭头恒朝下不动、列表是 OS 风格，与应用视觉体系不统一
     const menu = $('#provider-menu');
@@ -119,7 +132,7 @@
       const b = doc.createElement('button');
       b.type = 'button';
       b.className = 'mini-item' + (p.id === active ? ' selected' : '');
-      b.textContent = p.name || p.id;
+      b.textContent = provLabel(p);
       b.dataset.id = p.id;
       b.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -130,7 +143,20 @@
     $('#del-provider').disabled = providers.length <= 1;
   }
 
-  // 接口下拉开合：caret 随 .open 类翻转
+  /* 「显示名」那一行（只读）：名字由 Base URL 推，**边打边变** ——
+     用户敲 baseUrl 时就该看到名字跟着变，而不是点保存之后才改（那是「猜」不是「看」）。
+     所以读的是**正在编辑的框里的地址**，不是已保存那份；同时传 id 出去，好让撞名的 #2 认得出自己。 */
+  function refreshProviderNameField() {
+    const el = $('#set-provider-name');
+    if (!el) return;
+    const pid = activeSettingsProviderId || (state && state.settings && state.settings.activeProviderId);
+    const all = (state && state.settings && state.settings.providers) || [];
+    const cur = all.find((p) => p.id === pid) || null;
+    const draft = Object.assign({}, cur || { id: pid }, { baseUrl: ($('#set-baseurl').value || '').trim() });
+    el.textContent = provLabel(draft);
+  }
+
+  // 模型服务下拉开合：caret 随 .open 类翻转
   function closeProviderMenu() {
     if ($('#provider-menu').hidden) return;
     $('#provider-menu').hidden = true;
@@ -139,17 +165,17 @@
   function switchSettingsProvider(pid) {
     closeProviderMenu();
     if (pid === activeSettingsProviderId) return;
-    syncFieldsToProvider(); // 写回旧接口的编辑（activeSettingsProviderId 仍是切换前的 id）
+    syncFieldsToProvider(); // 写回旧模型服务的编辑（activeSettingsProviderId 仍是切换前的 id）
     state.settings.activeProviderId = pid;
-    fetchedModels = (state.providerModels[pid] || []).slice(); // 有缓存即展示该接口的列表
+    fetchedModels = (state.providerModels[pid] || []).slice(); // 有缓存即展示该模型服务的列表
     syncProviderToFields(pid);
     renderModelPicker();
-    updateComposerModel(); // 输入框模型 pill 立即跟随新接口
+    updateComposerModel(); // 输入框模型 pill 立即跟随新模型服务
   }
 
   // 设置对话框当前正在编辑的 provider id。syncFieldsToProvider 必须写回这个 id，而不是 select 的当前值：
   // select 刚切换时，表单里还装着旧 provider 的数据（syncProviderToFields 尚未运行），
-  // 用 select 当前值会把旧数据写进新 provider——这正是「切接口后模型/信息还是上个接口」的串号 bug。
+  // 用 select 当前值会把旧数据写进新 provider——这正是「切模型服务后模型/信息还是上个模型服务」的串号 bug。
   let activeSettingsProviderId = null;
 
   function syncProviderToFields(pid) {
@@ -159,11 +185,9 @@
     if (!provider) {
       $('#set-baseurl').value = '';
       $('#set-apikey').value = '';
-      $('#set-provider-name').value = '';
       $('#set-model').value = '';
       $('#set-protocol').value = 'openai';
     } else {
-      $('#set-provider-name').value = provider.name || '';
       $('#set-baseurl').value = provider.baseUrl || '';
       $('#set-protocol').value = provider.protocol || 'openai';
       // 隐私批次 8：apiKey 不再下发（主进程只给 hasApiKey 布尔）。表单里**留空 = 不改动**，
@@ -173,10 +197,11 @@
       $('#set-apikey').placeholder = provider.hasApiKey ? '已保存（留空即不修改）' : 'sk-...';
       $('#set-model').value = provider.model || '';
     }
+    refreshProviderNameField(); // 显示名 = 由 Base URL 推出来的那一个（只读，不存用户输入）
     renderProviderSelect(); // 下拉标签与选中项同步
     checkBaseUrlHint();
     checkProtocolHint();
-    updateBalanceUI(); // 余额块随接口显隐（仅 DeepSeek / 阿里云可见）
+    updateBalanceUI(); // 余额块随模型服务显隐（仅 DeepSeek / 阿里云可见）
   }
 
   function syncFieldsToProvider() {
@@ -185,14 +210,15 @@
     const pid = activeSettingsProviderId || state.settings.activeProviderId;
     const provider = (state.settings.providers || []).find(p => p.id === pid);
     if (!provider) return;
-    provider.name = $('#set-provider-name').value.trim();
+    // 名称不再写回（2026-12）：显示名由 Base URL 推（shared/provider-names.js），
+    // 不是用户输入 —— provider.name 只是老库里那个遗留字段，原样留着不动，也不再有显示消费方。
     provider.baseUrl = $('#set-baseurl').value.trim();
     provider.protocol = $('#set-protocol').value || 'openai'; // 主进程 settings:save 还会归一化一次（唯一写入口）
     // 留空 = 不改动（主进程按 provider.id 沿用旧值，见 ipc.js settings:save 的保留语义）；
     // 只有真填了新 Key 才会覆盖它。
     const typedKey = $('#set-apikey').value.trim();
     if (typedKey) { provider.apiKey = typedKey; provider.hasApiKey = true; } // 填了新 Key：本会话内即可发送（见 providerHasKey）
-    // 空框 = 被「获取模型列表」清空后尚未重新点选：保留接口原有模型，不能写空把选择冲掉
+    // 空框 = 被「获取模型列表」清空后尚未重新点选：保留模型服务原有模型，不能写空把选择冲掉
     const mv = $('#set-model').value.trim();
     if (mv) provider.model = mv;
   }
@@ -205,7 +231,7 @@
       activeProviderId: state.settings.activeProviderId,
     }).then((r) => {
       // 保存被拒（例如系统加密不可用又不许明文）必须显式说话：这两个按钮是「立即落盘」语义，
-      // 静默失败 = 用户以为接口加上了，重启后不见了（与「删掉的接口复活」同一个坑）。
+      // 静默失败 = 用户以为模型服务加上了，重启后不见了（与「删掉的模型服务复活」同一个坑）。
       if (r && r.ok === false) {
         const status = $('#settings-status');
         if (status) { status.className = 'hint err'; status.textContent = r.error || '保存失败'; }
@@ -529,8 +555,8 @@
 
   function openSettings(statusMsg) {
     const s = state.settings;
-    closeProviderMenu(); // 上次离开时可能开着接口下拉，重开不能残留展开态
-    activeSettingsProviderId = s.activeProviderId; // 每次打开都从「已保存的活跃接口」开始编辑
+    closeProviderMenu(); // 上次离开时可能开着模型服务下拉，重开不能残留展开态
+    activeSettingsProviderId = s.activeProviderId; // 每次打开都从「已保存的活跃模型服务」开始编辑
     // 模型列表有缓存就直接展示（输入框下拉或上次获取过），不用每次重开设置都重点「获取模型列表」
     fetchedModels = (state.providerModels[s.activeProviderId] || []).slice();
     pickerEmptyMsg = '';
@@ -539,7 +565,7 @@
     syncProviderToFields();
     $('#set-temp').value = typeof s.temperature === 'number' ? s.temperature : '';
     // 罚项已删（2026-12）：不再回填；老库已存值保存时归一为 null（= 不发），见 saveSettings。
-    // 余额查询保留（用户明确要）：AccessKey 两框在「接口」卡尾部，回填语义照旧。
+    // 余额查询保留（用户明确要）：AccessKey 两框在「模型服务」卡尾部，回填语义照旧。
     $('#set-akid').value = s.aliyunAkId || '';
     $('#set-aksecret').value = '';
     // 隐私批次 8：akSecret 同样不下发 → 留空 = 不改动（placeholder 说明），清空走「清除已保存的密钥」
@@ -588,7 +614,7 @@
     status.className = 'hint' + (statusMsg ? ' err' : '');
     renderKeySecurityNote();
     renderModelPicker();
-    // v2 布局：重开一律回到「接口」分区顶部，导航高亮同步归位（上次滚到哪儿不该被记住）
+    // v2 布局：重开一律回到「模型服务」分区顶部，导航高亮同步归位（上次滚到哪儿不该被记住）
     const sb = $('.settings-body');
     if (sb) sb.scrollTop = 0;
     doc.querySelectorAll('.setnav-item').forEach((b, i) => b.classList.toggle('active', i === 0));
@@ -673,13 +699,13 @@
     const url = String((provider && provider.baseUrl) || '').trim();
     if (!insecureBaseUrl(url) || insecureWarned.has(url)) return;
     insecureWarned.add(url);
-    showComposerWarn(`⚠ 当前接口是明文 http（${url}）：请求内容与 API Key 会以明文经过网络。请改用 https，或把接口换成本机地址（http://127.0.0.1 / localhost）。`);
+    showComposerWarn(`⚠ 当前模型服务是明文 http（${url}）：请求内容与 API Key 会以明文经过网络。请改用 https，或把模型服务换成本机地址（http://127.0.0.1 / localhost）。`);
   }
 
   /* ---------------- 模型列表（设置窗内获取/点选） ---------------- */
 
   let fetchedModels = [];
-  let pickerEmptyMsg = ''; // 列表区空态文案（获取失败/接口无模型时写明原因，不再只藏在下角状态栏）
+  let pickerEmptyMsg = ''; // 列表区空态文案（获取失败/模型服务无模型时写明原因，不再只藏在下角状态栏）
 
   // 摊开列表并滚到可见处：单靠「底部状态栏一行小字」反馈太弱，用户观感=点了没反应
   function revealModelPicker() {
@@ -697,8 +723,8 @@
     const shown = filter
       ? fetchedModels.filter((id) => id.toLowerCase().includes(filter))
       : fetchedModels;
-    // 选中高亮：优先框里当前值；框被「获取模型列表」清空后按该接口已保存的模型高亮（仍看得见当前在用哪个）
-    // 注解按**正在编辑的这个接口**查（它不一定是活跃接口）：同名模型在不同接口是两个价、两段注解
+    // 选中高亮：优先框里当前值；框被「获取模型列表」清空后按该模型服务已保存的模型高亮（仍看得见当前在用哪个）
+    // 注解按**正在编辑的这个模型服务**查（它不一定是活跃模型服务）：同名模型在不同模型服务是两个价、两段注解
     const prov = (state.settings.providers || []).find((p) => p.id === activeSettingsProviderId);
     const cur = $('#set-model').value.trim() || (prov && prov.model) || '';
     for (const id of shown) {
@@ -755,11 +781,11 @@
         return;
       }
       fetchedModels = r.models || [];
-      state.providerModels[activeSettingsProviderId] = fetchedModels; // 按接口缓存：设置重开/输入框下拉可直接复用
+      state.providerModels[activeSettingsProviderId] = fetchedModels; // 按模型服务缓存：设置重开/输入框下拉可直接复用
       // 获取即清空模型框：旧行为里框里的上次选择（如 3.8 max）会当过滤关键词，列表只剩含该关键词的模型；
       // 用户点「获取列表」要的是 API 的全量模型。选择不会丢——已同步在 provider.model，列表按它高亮
       $('#set-model').value = '';
-      pickerEmptyMsg = fetchedModels.length ? '' : '该接口未返回任何模型（检查 Base URL 是否以 /v1 结尾）';
+      pickerEmptyMsg = fetchedModels.length ? '' : '该模型服务未返回任何模型（检查 Base URL 是否以 /v1 结尾）';
       revealModelPicker();
       status.textContent = fetchedModels.length ? `已获取 ${fetchedModels.length} 个模型，点选即用` : '';
     } catch (e) {
@@ -795,7 +821,7 @@
     const payload = {
       providers: state.settings.providers,
       activeProviderId: state.settings.activeProviderId, // 自定义下拉切换时已即时更新 state，以它为准
-      // 模型以活跃接口已同步的 model 为准（框可能被获取清空，空框不代表清除选择）
+      // 模型以活跃模型服务已同步的 model 为准（框可能被获取清空，空框不代表清除选择）
       model: (activeProvider() && activeProvider().model) || $('#set-model').value.trim() || state.settings.model || '',
       temperature: Number.isNaN(temp) ? null : temp,
       // 罚项（2026-12 删）：界面已无入口，保存一律 null = 不发 —— 老库里存过的值也在这里
@@ -805,7 +831,7 @@
       presencePenalty: null,
       systemPrompt: $('#set-system').value,
       greetings: $('#set-greetings').value,
-      // 余额查询保留（2026-12 恢复，用户明确要）：AccessKey 两框在「接口」卡尾部。
+      // 余额查询保留（2026-12 恢复，用户明确要）：AccessKey 两框在「模型服务」卡尾部。
       // akSecret 空串 = 主进程「留空不改动」；真要清走「隐私与数据 → 清除已保存的密钥」。
       aliyunAkId: $('#set-akid').value.trim(),
       aliyunAkSecret: $('#set-aksecret').value.trim(),
@@ -898,7 +924,7 @@
     setTimeout(() => dlg().close(), 400);
   }
 
-  // 三个状态住模块内，但 app.js 的 bind()（模型框 focus/input、增删接口）与余额区要读写它们
+  // 三个状态住模块内，但 app.js 的 bind()（模型框 focus/input、增删模型服务）与余额区要读写它们
   // —— 经访问器，不直接摸变量（第十三刀接缝；侦察漏点，搬移后由残留引用扫描抓出）
   function getFetchedModels() { return fetchedModels; }
   function setFetchedModels(v) { fetchedModels = Array.isArray(v) ? v : []; }
@@ -909,7 +935,7 @@
     configure,
     getFetchedModels, setFetchedModels, getPickerEmptyMsg, getActiveSettingsProviderId,
     renderProviderSelect, closeProviderMenu, switchSettingsProvider,
-    syncProviderToFields, syncFieldsToProvider, persistProviderChanges,
+    syncProviderToFields, syncFieldsToProvider, persistProviderChanges, refreshProviderNameField,
     THEME_SEG, STARTUP_SEG, RETENTION_SEG,
     segValuesOf, segValueOf, syncSeg, bindSeg,
     bindThemeSeg, syncThemeSeg, bindStartupSeg, syncStartupSeg,

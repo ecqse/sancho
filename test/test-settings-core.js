@@ -166,7 +166,10 @@ function makeDom() {
     'set-context-window', 'set-vision',
     'set-retention', 'set-retention-sessions', 'retention-note', 'perm-list', 'perm-status', 'perm-reset',
     'key-security', 'set-theme', 'set-startup', 'theme-seg', 'startup-seg', 'retention-seg'];
-  for (const id of IDS) reg(id, id === 'settings-dialog' ? 'dialog' : (/^set-/.test(id) ? 'input' : 'div'));
+  // set-provider-name 是 **span**（2026-12：名称不再让用户输入 —— 它现在是「由 Base URL 推出来的
+  // 显示名」那一行，index.html 里就是 span）。桩里若还当 input，断言就会去读一个不存在的 .value，
+  // 那样「名字由地址推」这条永远测不到（值恒为 undefined）。
+  for (const id of IDS) reg(id, id === 'settings-dialog' ? 'dialog' : (id === 'set-provider-name' ? 'span' : (/^set-/.test(id) ? 'input' : 'div')));
   // provider-select 里要有 caret 子节点（renderProviderSelect 查 .mini-select-caret）
   const caret = makeNode('span'); caret.className = 'mini-select-caret'; caret.classList.add('mini-select-caret');
   byId.get('provider-select').appendChild(caret);
@@ -256,6 +259,9 @@ function wire(dom, st, api, extra) {
     intOr: (raw, d, min, max) => { const n = parseInt(String(raw == null ? '' : raw).trim(), 10); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d; },
     renderSessionEncNote: () => {}, setDataStatus: () => {}, renderDataSummary: () => {},
     router: null,
+    // 显示名真源（2026-12）：设置页的服务商下拉与「显示名」那一行都走它。
+    // 不喂进去 = 回落老的 p.name||p.id，那这一批的断言就等于没测（所以这里喂真身）。
+    providerNames: require(path.join(__dirname, '..', 'src', 'shared', 'provider-names.js')),
     console: { error: (m) => errors.push(m) },
   }, extra || {}));
   return { clock, warns, errors };
@@ -268,15 +274,37 @@ console.log('\n[1] switchSettingsProvider / sync 双向');
   const dom = makeDom(); const st = baseState();
   wire(dom, st, {});
   SC.openSettings();
-  check('打开后从已保存的活跃接口开始编辑', dom.byId.get('set-provider-name').value === '接口一');
+  /* 显示名（2026-12 用户拍板「模型服务的名称不要给用户自己输了」）：那一行现在是**只读的 span**，
+     内容由 Base URL 推（src/shared/provider-names.js）。所以这里量的是 textContent，不是 .value。 */
+  check('打开后从已保存的活跃接口开始编辑（Base URL 是 p1 的）',
+    dom.byId.get('set-baseurl').value === 'https://a.example/v1', dom.byId.get('set-baseurl').value);
+  check('显示名 = 由 Base URL 推出来的那个（a.example），且是只读的 span 不是输入框',
+    dom.byId.get('set-provider-name').textContent === 'a.example' && dom.byId.get('set-provider-name').tagName === 'SPAN',
+    [dom.byId.get('set-provider-name').textContent, dom.byId.get('set-provider-name').tagName]);
   check('apiKey 框留空 + placeholder 说明「留空即不修改」', dom.byId.get('set-apikey').value === '' && /留空/.test(dom.byId.get('set-apikey').placeholder));
-  // 用户改了接口一的名字，然后切到接口二
-  dom.byId.get('set-provider-name').value = '改名后的接口一';
+  // 用户把接口一的地址改成阿里云百炼，然后切到接口二
+  dom.byId.get('set-baseurl').value = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
   SC.switchSettingsProvider('p2');
-  check('切换把编辑写回**旧**接口（串号 bug 的正向）', st.settings.providers[0].name === '改名后的接口一');
-  check('新接口没被旧数据灌入', st.settings.providers[1].name === '接口二');
-  check('表单换成新接口的数据', dom.byId.get('set-provider-name').value === '接口二' && dom.byId.get('set-baseurl').value === 'https://b.example/v1');
+  check('切换把编辑写回**旧**接口（串号 bug 的正向）',
+    st.settings.providers[0].baseUrl === 'https://dashscope.aliyuncs.com/compatible-mode/v1', st.settings.providers[0].baseUrl);
+  check('新接口没被旧数据灌入', st.settings.providers[1].baseUrl === 'https://b.example/v1', st.settings.providers[1].baseUrl);
+  check('表单换成新接口的数据（Base URL 换 + 显示名跟着换）',
+    dom.byId.get('set-provider-name').textContent === 'b.example' && dom.byId.get('set-baseurl').value === 'https://b.example/v1',
+    [dom.byId.get('set-provider-name').textContent, dom.byId.get('set-baseurl').value]);
   check('activeProviderId 即时更新', st.settings.activeProviderId === 'p2');
+  /* 老库里的 name 是用户自取的（「接口一」），这一行钉两件事：
+     ① 切换/写回**不再改**它（否则用户数据被静默重写）；
+     ② 显示**不再读**它（否则「阿里/百炼/通义」三种写法又回来了——这一批要消灭的就是它）。 */
+  check('写回不改 provider.name（用户自取的那个字段原样留着，不做数据迁移）',
+    st.settings.providers[0].name === '接口一' && st.settings.providers[1].name === '接口二',
+    [st.settings.providers[0].name, st.settings.providers[1].name]);
+  // 边打边变：改地址的那一刻名字就该跟着走（不是点保存之后才变，那是让用户猜）
+  dom.byId.get('set-baseurl').value = 'https://api.deepseek.com/v1';
+  SC.refreshProviderNameField();
+  check('显示名边打边变（改 Base URL 即改名字，不用点保存）',
+    dom.byId.get('set-provider-name').textContent === 'DeepSeek 官方', dom.byId.get('set-provider-name').textContent);
+  dom.byId.get('set-baseurl').value = 'https://b.example/v1'; // 还原：下面几条还要用这个地址
+  SC.refreshProviderNameField();
   // 留空 = 不改动：模型框清空后写回不许冲掉已保存模型
   dom.byId.get('set-model').value = '';
   SC.syncFieldsToProvider();
@@ -289,10 +317,10 @@ console.log('\n[1] switchSettingsProvider / sync 双向');
   SC.syncFieldsToProvider();
   check('填了新 Key → 写入 + hasApiKey=true（本会话即可发送）', st.settings.providers[1].apiKey === 'sk-new' && st.settings.providers[1].hasApiKey === true);
   // 重复切同一接口：不重复写回
-  const before = st.settings.providers[1].name;
-  dom.byId.get('set-provider-name').value = '不该写回的值';
+  const before = st.settings.providers[1].baseUrl;
+  dom.byId.get('set-baseurl').value = 'https://x.example/v1';
   SC.switchSettingsProvider('p2');
-  check('切到当前接口 → 早退不写回', st.settings.providers[1].name === before);
+  check('切到当前接口 → 早退不写回', st.settings.providers[1].baseUrl === before, st.settings.providers[1].baseUrl);
 }
 
 /* ---------------- [2] persistProviderChanges：立即落盘 + 拒绝要说话 ---------------- */

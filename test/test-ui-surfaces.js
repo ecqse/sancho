@@ -262,6 +262,11 @@ function makeSandbox(apiImpl) {
   sandbox.Feedback = require(path.join(__dirname, '..', 'src', 'renderer', 'feedback.js')); // app.js 的前置 <script>（index.html 同序）
   sandbox.DeleteUndo = require(path.join(__dirname, '..', 'src', 'renderer', 'delete-undo.js')); // app.js 的前置 <script>（index.html 同序）
   sandbox.SessionSearch = require(path.join(__dirname, '..', 'src', 'shared', 'session-search.js')); // sidebar 本地搜索判定真源（index.html 同序，2026-11-30 搜索下沉）
+  sandbox.SanchoPricing = require(path.join(__dirname, '..', 'src', 'shared', 'pricing.js')); // 价目表键规则真源（index.html 同序）
+  /* 模型服务**显示名**真源（2026-12）：名字由 Base URL 推 —— 模型钮上的服务商名 / 下拉分组标题 /
+     底栏副信息 / 提示语都读它。不喂进去，本组那些「分组标题写的是谁」的断言就会量到回落口径
+     （p.name），等于把这一批改动整个测空。 */
+  sandbox.SanchoProviderNames = require(path.join(__dirname, '..', 'src', 'shared', 'provider-names.js'));
 sandbox.Sidebar = require(path.join(__dirname, '..', 'src', 'renderer', 'sidebar.js')); // app.js 的前置 <script>（index.html 同序）
   sandbox.Composer = require(path.join(__dirname, '..', 'src', 'renderer', 'composer.js')); // app.js 的前置 <script>（index.html 同序）
   sandbox.ToolConfirm = require(path.join(__dirname, '..', 'src', 'renderer', 'tool-confirm.js')); // app.js 的前置 <script>（index.html 同序）
@@ -790,6 +795,10 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
     saveSessions: () => undefined,
     saveSettings: async () => ({ ok: true }),
   });
+  /* ⚠ 夹具里的 name('A家'/'B家') **不再决定界面上显示什么**（2026-12 用户拍板「模型服务的名称不要
+     给用户自己输了」）：显示名由 Base URL 推 —— a.example / b.example（src/shared/provider-names.js）。
+     name 字段只是老库里那个遗留字段（原样留着、不再有显示消费方），所以下面所有断言量的都是
+     「推导出来的那个名字」，而不是夹具里写的 A家/B家。 */
   const PROVS = [
     { id: 'pa', name: 'A家', baseUrl: 'https://a.example/v1', apiKey: 'sk-a', model: 'a-model', protocol: 'openai' },
     { id: 'pb', name: 'B家', baseUrl: 'https://b.example/v1', apiKey: 'sk-b', model: 'b-model', protocol: 'openai' },
@@ -832,7 +841,7 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
   check('会话菜单里没有「接口」小节，也没有「跟随全局（某家）」这一项（那一组整组撤掉了）',
     m1.texts.indexOf('接口') < 0 && !m1.texts.some((t) => /跟随全局/.test(t)), m1.texts);
   check('会话菜单里也不再拿服务商名当菜单项（「发给哪一家」只剩模型下拉一个入口）',
-    m1.texts.indexOf('A家') < 0 && m1.texts.indexOf('B家') < 0, m1.texts);
+    m1.texts.indexOf('a.example') < 0 && m1.texts.indexOf('b.example') < 0, m1.texts);
 
   /* ---- 模型下拉：按服务商分组（组标题 = 服务商全称），选一只模型 = 同时选定它属于哪一家 ----
      这是「同名不同货」的正解：deepseek-v3 在两家都有，光列模型名分不清发给谁 / 花的谁的钱。 */
@@ -842,8 +851,8 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
     return dom.nodeById('model-menu-list').children;
   };
   const heads = menuNodes().filter((n) => n.className === 'pick-group');
-  check('两家服务商 → 两个分组标题，各写自家全称',
-    heads.map((n) => n.textContent).join('|') === 'A家|B家', heads.map((n) => n.textContent));
+  check('两家服务商 → 两个分组标题，各写自家显示名（由 Base URL 推：a.example / b.example）',
+    heads.map((n) => n.textContent).join('|') === 'a.example|b.example', heads.map((n) => n.textContent));
   check('分组标题是不可点的小字（div 不是 button —— 它只是限定词，不是菜单项）',
     heads.every((n) => n.tagName === 'DIV'), heads.map((n) => n.tagName));
   const itemsOf = () => menuNodes().filter((n) => n.tagName === 'BUTTON');
@@ -851,7 +860,7 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
   check('每只模型都带着自己那一家的 pid（选了才知道往哪一家落）',
     items.length === 2 && items[0].dataset.pid === 'pa' && items[1].dataset.pid === 'pb',
     items.map((b) => b.dataset.pid));
-  check('当前该用的那一只打勾：会话 s1 跟随全局 → A家 的 a-model',
+  check('当前该用的那一只打勾：会话 s1 跟随全局 → a.example 的 a-model',
     items[0].classList.contains('selected') && !items[1].classList.contains('selected'),
     items.map((b) => b.dataset.id + ':' + b.classList.contains('selected')));
 
@@ -868,9 +877,9 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
   check('两家的同名模型各占一条（pid 不同 → 不会互相顶掉）',
     same.length === 2 && same[0].dataset.id === same[1].dataset.id && same[0].dataset.pid !== same[1].dataset.pid,
     same.map((b) => b.dataset.pid + '/' + b.dataset.id));
-  check('aria-label 里带着服务商名 + 完整 id（读屏与悬停都分得清是哪一家）',
-    /A家 · deepseek-v3/.test(same[0].getAttribute('aria-label')) &&
-    /B家 · deepseek-v3/.test(same[1].getAttribute('aria-label')),
+  check('aria-label 里带着服务商显示名 + 完整 id（读屏与悬停都分得清是哪一家）',
+    /a\.example · deepseek-v3/.test(same[0].getAttribute('aria-label')) &&
+    /b\.example · deepseek-v3/.test(same[1].getAttribute('aria-label')),
     same.map((b) => b.getAttribute('aria-label')));
   check('同名两只里只有当前那一家打勾（两家都勾 = 告诉用户「两家都行」）',
     same[0].classList.contains('selected') && !same[1].classList.contains('selected'),
@@ -878,7 +887,7 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
   // 底栏副信息：真正区分同名模型的是「谁家 + 哪个 id」（单价/上下文另说，无价目表时不编造）
   inCtx(ctx, 'modelMenuFoot(state.settings.providers[1], "deepseek-v3")');
   const foot = dom.nodeById('model-menu-foot').textContent;
-  check('底栏副信息写明「服务商 · 完整 id」', /B家 · deepseek-v3/.test(foot), foot);
+  check('底栏副信息写明「服务商 · 完整 id」', /b\.example · deepseek-v3/.test(foot), foot);
   check('价目表里没有它 → 照实说，不凭空编一个价（估高估低都是错账）',
     /价目表里没有/.test(foot), foot);
 
@@ -886,15 +895,15 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
   setSettings(ctx, Object.assign({}, BASE_SETTINGS, { providers: PROVS, activeProviderId: 'pa', model: 'a-model' }));
   setState(ctx, 'providerModels = ' + JSON.stringify({ pa: ['a-model'], pb: ['b-model'] }));
   await dom.fire(itemsOf()[1], 'click');
-  check('点 B家的模型 → 模型记在 B家 自己头上（各自记住，切走再回来不串号）',
+  check('点 b.example 的模型 → 模型记在它自己头上（各自记住，切走再回来不串号）',
     inCtx(ctx, 'state.settings.providers[1].model') === 'b-model', inCtx(ctx, 'state.settings.providers[1].model'));
-  check('点 B家的模型 → 这条会话钉死 B家（providerId 落在会话对象上，发送就读它）',
+  check('点 b.example 的模型 → 这条会话钉死 B 家（providerId 落在会话对象上，发送就读它）',
     sessOf('s1').providerId === 'pb', sessOf('s1').providerId);
-  check('选的不是全局激活那一家 → **不动**全局 settings.model（全局是 A家 的账）',
+  check('选的不是全局激活那一家 → **不动**全局 settings.model（全局是 a.example 的账）',
     inCtx(ctx, 'state.settings.model') === 'a-model', inCtx(ctx, 'state.settings.model'));
   const pill = dom.nodeById('composer-model');
   check('模型钮上常驻服务商名（不点开也看得出「这条发给谁」）',
-    /model-provider/.test(pill.innerHTML) && /B家/.test(pill.innerHTML), pill.innerHTML);
+    /model-provider/.test(pill.innerHTML) && /b\.example/.test(pill.innerHTML), pill.innerHTML);
   // 选回全局激活那一家：等同收回绑定（老会话零迁移、行为与旧版一致），全局 model 跟着变
   await inCtx(ctx, 'pickModel("a-model", "pa")');
   check('选回全局激活那一家 → 会话绑定整个删掉（不在库里留空串，与「清除提示词」同一纪律）',
@@ -902,7 +911,7 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
   check('选回全局激活那一家 → 全局 settings.model 跟着同步', inCtx(ctx, 'state.settings.model') === 'a-model');
   check('模型钮上的服务商名换成回落后的那一家（不留上一帧的残影）',
     /model-provider/.test(dom.nodeById('composer-model').innerHTML) &&
-    /A家/.test(dom.nodeById('composer-model').innerHTML), dom.nodeById('composer-model').innerHTML);
+    /a\.example/.test(dom.nodeById('composer-model').innerHTML), dom.nodeById('composer-model').innerHTML);
 
   // 只有一个服务商：钮上不摆服务商名（没得选的东西不加噪音），下拉也只剩一节
   setSettings(ctx, Object.assign({}, BASE_SETTINGS, { providers: [PROVS[0]], activeProviderId: 'pa', model: 'a-model' }));
@@ -929,10 +938,10 @@ console.log('\n[组 6] 会话级服务商绑定：绑定优先 / 不绑回落全
   const toastEl = dom.nodeById('toast');
   toastEl.textContent = '';
   await dom.fire(dom.nodeById('del-provider'), 'click');
-  check('删掉「B家」→ toast 报出受影响的会话数（2 个绑着它）与后果（已回落跟随全局）',
-    /B家/.test(toastEl.textContent) && /2 个会话/.test(toastEl.textContent) && /回落/.test(toastEl.textContent),
+  check('删掉「b.example」→ toast 报出受影响的会话数（2 个绑着它）与后果（已回落跟随全局）',
+    /b\.example/.test(toastEl.textContent) && /2 个会话/.test(toastEl.textContent) && /回落/.test(toastEl.textContent),
     toastEl.textContent);
-  check('删掉「B家」→ 接口真没了、激活项落到剩下那家',
+  check('删掉「b.example」→ 模型服务真没了、激活项落到剩下那家',
     inCtx(ctx, 'state.settings.providers.length') === 1 && inCtx(ctx, 'state.settings.activeProviderId') === 'pa');
   check('删掉「B家」→ **不**改写那些会话（惰性字段留着：save-one 要带正文，代价不该付）',
     inCtx(ctx, 'state.sessions.filter((s) => s.providerId === "pb").length') === 2);

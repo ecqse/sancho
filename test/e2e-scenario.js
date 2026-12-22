@@ -60,8 +60,14 @@
   // 添加第一个 provider
   document.querySelector('#add-provider').click();
   await wait(() => document.querySelectorAll('#provider-menu .mini-item').length > 0);
-  document.querySelector('#set-provider-name').value = 'Mock';
+  /* 名称不再手输（2026-12 用户拍板）：那一行已从 <input> 变成只读的显示名，由 Base URL 推。
+     这里量两件事：它是只读的（不是输入框）、以及敲完地址它自己就有了名字（本机:8791）。 */
   document.querySelector('#set-baseurl').value = 'http://127.0.0.1:8791/v1';
+  document.querySelector('#set-baseurl').dispatchEvent(new Event('input')); // 显示名边打边变
+  report.providerNameDerived = document.querySelector('#set-provider-name').textContent;
+  report.providerNameReadonly = document.querySelector('#set-provider-name').tagName === 'SPAN'
+    && !document.querySelector('input#set-provider-name')
+    && report.providerNameDerived === '本机:8791';
   document.querySelector('#set-apikey').value = 'test';
   /* 工作目录 = <仓库>\test，**从本页 URL 反推**，不再写死绝对路径（2026-12 修）。
      旧实现写死 'C:\Users\<user>\Desktop\mini-chat\test'，仓库改名 sancho 后它指向一个不存在的目录，
@@ -2044,7 +2050,8 @@
   document.querySelectorAll('#provider-menu .mini-item')[1].click(); // 点选新建项
   await wait(() => document.querySelector('#provider-menu').hidden);
   report.providerMenuCaretClosed = !document.querySelector('#provider-select').classList.contains('open');
-  document.querySelector('#set-provider-name').value = 'DeepSeek';
+  // 名称不再手输（2026-12）：显示名由 Base URL 推 —— 这里两个 mock 服务商同主机同端口，
+  // 撞名规则会给出「本机:8791」与「本机:8791 #2」（下面 modelMenuGroups 那几条量的就是它）
   document.querySelector('#set-baseurl').value = 'http://127.0.0.1:8791/v1';
   document.querySelector('#set-apikey').value = 'test';
   document.querySelector('#set-model').value = 'deepseek-chat';
@@ -2094,9 +2101,14 @@
   document.querySelector('#new-chat').click();
   await wait(() => !!document.querySelector('.empty-state'));
   const bindSessId = state.draft.id;
-  const provByName = (n) => (state.settings.providers || []).find((p) => p.name === n) || null;
-  const provMock = provByName('Mock');
-  const provDs = provByName('DeepSeek');
+  /* ⚠ 不能再按 p.name === 'Mock' 认人（旧口径，现在会认成 null ⇒ 这一整组假红）：2026-12 起
+     名称不再手输，显示名由 Base URL 推 —— 而两个 mock 服务商的 baseUrl 同主机同端口，
+     推导出来是「本机:8791」与「本机:8791 #2」。所以改用**各自记着的那个模型 id** 认
+     （mock-model / deepseek-chat，都是从下拉里点过、存在 provider.model 上的），索引兜底。 */
+  const provByModel = (m) => (state.settings.providers || []).find((p) => p.model === m) || null;
+  const provMock = provByModel('mock-model') || (state.settings.providers || [])[0] || null;
+  const provDs = provByModel('deepseek-chat') || (state.settings.providers || [])[1] || null;
+  const lbl2 = (p) => (p && window.SanchoProviderNames ? window.SanchoProviderNames.labelOf(p, state.settings.providers) : '');
   const provDsId = provDs ? provDs.id : '(missing)';
   const provMockId = provMock ? provMock.id : '(missing)';
   report.sessionBindPreconditions = 'providers=' + (state.settings.providers || []).length
@@ -2122,9 +2134,14 @@
     return [...document.querySelectorAll('#model-menu-list button')];
   };
   let menuBtns = await openModelMenu2();
+  /* 分组标题 = 服务商**显示名**（2026-12 起由 Base URL 推，不是用户手输的 name）。
+     两个 mock 服务商同主机同端口 ⇒ 基础名都是「本机:8791」，撞名规则给出「本机:8791 #2」——
+     两节标题**必须**分得开（同名 = 又回到「分不清发给谁」，那正是这一批要消灭的东西）。 */
   report.modelMenuGroups = [...document.querySelectorAll('#model-menu-list .pick-group')].map((n) => n.textContent);
   report.modelMenuGroupsAllProviders = report.modelMenuGroups.length === 2
-    && report.modelMenuGroups.indexOf('Mock') >= 0 && report.modelMenuGroups.indexOf('DeepSeek') >= 0;
+    && report.modelMenuGroups.every((t) => /^本机:8791/.test(t))
+    && report.modelMenuGroups.indexOf(lbl2(provMock)) >= 0 && report.modelMenuGroups.indexOf(lbl2(provDs)) >= 0
+    && report.modelMenuGroups.indexOf(lbl2(provMock)) !== report.modelMenuGroups.indexOf(lbl2(provDs));
   /* ⚠ 快照时序：**另一个**服务商的清单是这一轮打开菜单才现拉的（设置里只缓存了在编辑的那家），
      菜单先摆「这一家记着的那只」（DeepSeek 那节的 deepseek-chat），/models 回来再整节重画 ——
      所以这里必须等它落定，并且**重取**按钮（重画换掉了节点）。不等就读，「同名模型分属两家」
@@ -2148,7 +2165,7 @@
     + ' curPid=' + curPid2;
   // 底栏副信息：服务商 + 完整 id（真正区分同名同货的是「这次花的谁的钱、窗口多大」）
   report.modelMenuFoot = document.querySelector('#model-menu-foot').textContent;
-  report.modelMenuFootShown = /Mock/.test(report.modelMenuFoot) && /mock-model/.test(report.modelMenuFoot);
+  report.modelMenuFootShown = report.modelMenuFoot.indexOf(lbl2(provMock)) >= 0 && /mock-model/.test(report.modelMenuFoot);
 
   // 选 DeepSeek 那一节的 deepseek-chat → 绑定钉死这一家
   const dsBtn2 = menuBtns.find((b) => b.dataset.pid === provDsId && b.dataset.id === 'deepseek-chat');
@@ -2157,7 +2174,7 @@
   await wait(() => document.querySelector('#model-menu').hidden);
   await sleep(250);
   report.sessionBindFieldSet = (activeSession() || {}).providerId === provDsId;
-  report.sessionBindPillAt = /·\s*DeepSeek/.test(document.querySelector('#composer-model').textContent);
+  report.sessionBindPillAt = document.querySelector('#composer-model').textContent.indexOf('· ' + lbl2(provDs)) >= 0;
   report.sessionBindModelFollows = document.querySelector('#composer-model').textContent.includes('deepseek chat');
 
   await sendSettle2('绑定甲');
@@ -2184,7 +2201,7 @@
   await wait(() => document.querySelector('#model-menu').hidden);
   await sleep(250);
   report.sessionBindCleared = !(activeSession() || {}).providerId;
-  report.sessionBindPillBackToGlobal = /·\s*Mock/.test(document.querySelector('#composer-model').textContent);
+  report.sessionBindPillBackToGlobal = document.querySelector('#composer-model').textContent.indexOf('· ' + lbl2(provMock)) >= 0;
   report.sessionBindModelBackToGlobal = document.querySelector('#composer-model').textContent.includes('mock model');
   await sendSettle2('绑定乙');
   report.sessionBindFallbackStamp = /stamp mock model/.test(aiLabels2().slice(-1)[0] || '');
@@ -2195,7 +2212,9 @@
   document.querySelector('#open-settings').click();
   await wait(() => document.querySelector('#settings-dialog').open);
   // 切到 DeepSeek provider 并给它一个含 deepseek 的 baseUrl（mock 同源，走 /user/balance）
-  [...document.querySelectorAll('#provider-menu .mini-item')].find(o => o.textContent === 'DeepSeek').click();
+  // ⚠ 按 id 选，不按文字选：显示名现在由 Base URL 推（两家的地址在下面这一行之前还是同一个 ⇒
+  //   菜单里写的是「本机:8791 / 本机:8791 #2」，找 'DeepSeek' 会 undefined 再 .click() 抛错）
+  [...document.querySelectorAll('#provider-menu .mini-item')].find(o => o.dataset.id === provDsId).click();
   document.querySelector('#set-baseurl').value = 'http://127.0.0.1:8791/deepseek';
   document.querySelector('#set-apikey').value = 'sk-deepseek-test';
   document.querySelector('#set-baseurl').dispatchEvent(new Event('input'));

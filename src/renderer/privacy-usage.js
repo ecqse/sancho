@@ -5,7 +5,7 @@
  * clearDebugLogs / gcOrphanBlobs / clearDataBackups / clearRunLogs / clearSavedKeys /
  * clearEverythingAndQuit / clearAllSessions）+ 用量看板（openUsageDialog / formatTokens /
  * bindPricingRow / pricingRow / renderPricingEditor / savePricing）。
- * 设置窗核心（接口编辑/分段控件/权限/导航/模型列表/保存）在 settings-core.js（第十三刀）。
+ * 设置窗核心（模型服务编辑/分段控件/权限/导航/模型列表/保存）在 settings-core.js（第十三刀）。
  *
  * 论证随实现搬入（原注释一字未删），要点：
  * · **判定一律在主进程（localdata.js）**：渲染层只「把主进程说的话摆出来、把用户点的按钮转过去」，
@@ -527,7 +527,7 @@
     state.settings.aliyunAkSecret = '';
     state.settings.hasAkSecret = false;
     syncProviderToFields();
-    setDataStatus(`已清除 ${r.count} 处密钥（接口 API Key + 阿里云 Secret）`);
+    setDataStatus(`已清除 ${r.count} 处密钥（模型服务 API Key + 阿里云 Secret）`);
     renderDataSummary();
   }
 
@@ -712,9 +712,14 @@
      · 只读余额数字，不碰密钥；每个 provider 一行（DeepSeek 用 API Key、阿里云用 AccessKey，
        主进程按 baseUrl 自动分流，渲染层不重判）。 */
   function balanceProviderName(pid) {
-    const p = ((state && state.settings && state.settings.providers) || []).find((x) => x && x.id === pid);
-    if (p && p.name) return p.name;
-    if (pid === '(settings)') return '当前接口';
+    const all = (state && state.settings && state.settings.providers) || [];
+    const p = all.find((x) => x && x.id === pid);
+    // 显示名由 Base URL 推（shared/provider-names.js，2026-12）：看板上的名字要和模型钮、下拉分组一致，
+    // 不能一边写「阿里」一边写「阿里云百炼」。模块缺席（node/vm 测试）回落老口径 p.name。
+    const lib = (typeof window !== 'undefined' && window.SanchoProviderNames) || null;
+    if (p) return (lib && lib.labelOf) ? lib.labelOf(p, all) : String(p.name || p.id || '');
+    if (pid === '(settings)') return '当前模型服务';
+    if (pid === '(unknown)' || pid === '') return '已删除的模型服务';
     return pid;
   }
   /* 快照键判定与主进程共用 shared/pricing.js（2026-12 计量第三刀）：
@@ -755,7 +760,7 @@
     const box = $('#usage-balance');
     if (btn && btn.disabled) return;
     if (btn) { btn.disabled = true; btn.textContent = '查询中…'; }
-    // 逐个 provider 查（主进程按 baseUrl 分流 DeepSeek/阿里云）；没有 provider 时查当前接口
+    // 逐个 provider 查（主进程按 baseUrl 分流 DeepSeek/阿里云）；没有 provider 时查当前模型服务
     const providers = (state && state.settings && state.settings.providers) || [];
     const pids = providers.length ? providers.map((p) => p.id) : [''];
     let anyOk = false;
@@ -779,7 +784,7 @@
       merged[pid] = Object.assign({}, r, { at: Date.now() });
     }
     renderUsageBalance(merged);
-    if (box && !anyOk && !Object.keys(merged).length) box.innerHTML = '<div class="usage-empty balance-err">余额查询失败，请检查接口的 API Key / AccessKey 是否已填</div>';
+    if (box && !anyOk && !Object.keys(merged).length) box.innerHTML = '<div class="usage-empty balance-err">余额查询失败，请检查模型服务的 API Key / AccessKey 是否已填</div>';
   }
 
   function formatTokens(n) {
@@ -874,7 +879,7 @@
     const add = doc.createElement('div');
     add.className = 'pricing-row add';
     add.innerHTML =
-      '<input type="text" data-field="new-model" placeholder="添加模型：模型 ID（分接口计价写 providerId::模型ID）" />' +
+      '<input type="text" data-field="new-model" placeholder="添加模型：模型 ID（分模型服务计价写 providerId::模型ID）" />' +
       '<button class="pricing-add" type="button" aria-label="添加">＋ 添加</button>';
     add.querySelector('.pricing-add').addEventListener('click', () => {
       const model = add.querySelector('[data-field="new-model"]').value.trim();

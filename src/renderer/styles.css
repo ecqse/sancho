@@ -2864,6 +2864,16 @@ dialog .hint.err { color: var(--danger); }
   flex: none; width: 96px; font-size: 13px; color: var(--dim);
 }
 .set-row.field > input, .set-row.field > select { flex: 1; min-width: 0; width: auto; }
+/* 显示名是**只读一行**（2026-12 用户拍板「名称不要给用户自己输了」）：原来那个文本框的样子
+   会邀请人去改它，而名字现在由 Base URL 推（src/shared/provider-names.js）。
+   做成和输入框同高同字号的静态小字、淡一档：看得出是「结果的显示」，不是「待填的框」。
+   空/无效时也有字（未填写 Base URL / Base URL 无效），所以不出现「这一行凭空塌掉」。 */
+.set-row.field > .provider-name-ro {
+  flex: 1; min-width: 0; font-size: 13px; line-height: 1.5;
+  padding: 6px 0; color: var(--fg-2, var(--dim));
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  user-select: text; /* 名字仍可复制（要粘到日志/台账里说事） */
+}
 /* 余额区两框与余额行之间给一点呼吸（原来三块紧贴） */
 #balance-section { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; }
 #balance-aliyun-fields { display: flex; flex-direction: column; gap: 2px; }

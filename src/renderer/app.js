@@ -3232,12 +3232,12 @@ function activeProvider() {
   return (s.providers || []).find(p => p.id === s.activeProviderId) || null;
 }
 
-/* ---------- 会话级接口绑定（2026-12 A 方案） ----------
+/* ---------- 会话级模型服务绑定（2026-12 A 方案） ----------
    要解决的问题：多 provider 配置早就有、多会话并行流早就有，但「这一条会话发给哪一家」只能靠
    全局 activeProviderId 手动切 —— 切完再切回来，发错地方也没痕迹（并行时最容易串）。
    绑在**会话**上而不是再开「第二条连接」：连接能力本来就够，缺的是「会话钉死谁」这件事本身。
    · 空 / 缺字段 = 跟随全局激活项（老会话零迁移，行为逐字节同旧）；
-   · 指向已删除的接口 = 同样回落（挂着的绑定静默失效，方向安全：不会把正文发给一家不存在的接口，
+   · 指向已删除的模型服务 = 同样回落（挂着的绑定静默失效，方向安全：不会把正文发给一家不存在的模型服务，
      也不会发给另一家 —— 回落目标就是全局激活项，是用户此刻在设置里能看见的那家）；
    · 落盘/导出导入跟着走（会话字段，与 mode/readOnly 同一类，不另开存储通道）。 */
 function boundProvider(sess) {
@@ -3246,17 +3246,17 @@ function boundProvider(sess) {
   return (s.providers || []).find((p) => p.id === sess.providerId) || null;
 }
 
-// 这个会话实际会用哪一家接口：绑定优先，回落全局激活项（null = 一个接口都没配）
+// 这个会话实际会用哪一家模型服务：绑定优先，回落全局激活项（null = 一个模型服务都没配）
 function sessionProvider(sess) {
   return boundProvider(sess) || activeProvider();
 }
 
-// 这个会话实际会用哪个模型：绑定了接口就必须用它自己那个 model —— 拿全局模型的 id 去请求
-// 别家接口 = 句柄对不上，轻则 400，重则静默换个同名的便宜模型（串号）。
+// 这个会话实际会用哪个模型：绑定了模型服务就必须用它自己那个 model —— 拿全局模型的 id 去请求
+// 别家模型服务 = 句柄对不上，轻则 400，重则静默换个同名的便宜模型（串号）。
 function sessionModel(sess) {
   const p = sessionProvider(sess);
-  // 每个接口各记各的模型：接口存在时只认它自己的 model，
-  // 为空就显示「选择模型」，绝不再回退全局 settings.model（那是上一个接口的旧模型，回退=串号）
+  // 每个模型服务各记各的模型：模型服务存在时只认它自己的 model，
+  // 为空就显示「选择模型」，绝不再回退全局 settings.model（那是上一个模型服务的旧模型，回退=串号）
   if (p) return p.model || '';
   return (state.settings && state.settings.model) || '';
 }
@@ -3266,8 +3266,20 @@ function activeModel() {
   return sessionModel(activeSession());
 }
 
+/* 模型服务的**显示名**（2026-12 用户拍板：「模型服务的名称不要给用户自己输了」）：
+   一律由 Base URL 推（真源 src/shared/provider-names.js）—— 内置服务商给规范名（dashscope → 阿里云百炼）、
+   本机回环给「本机[:端口]」、其余给域名；同一份清单里撞名才追加 #2 #3。
+   这里只是**唯一入口**（含「模块没加载时回落 name||id」那一支），免得每处各写一遍。
+   传整份 providers 进去才认得出撞名 —— 调用点都在设置/下拉那一带，手里都有。 */
+function providerLabel(p, all) {
+  const lib = (typeof SanchoProviderNames !== 'undefined' && SanchoProviderNames) || null;
+  const provs = all || (state.settings && state.settings.providers) || [];
+  if (lib && lib.labelOf) return lib.labelOf(p, provs);
+  return p ? String(p.name || p.id || '') : '';
+}
+
 /* 会话绑定的**写**只有一处：pickModel（模型下拉里选中某家的某只模型 = 同时选定这一家）。
-   没有第二个「接口」设置入口 —— 之前会话菜单里那一组已经撤掉（2026-12 用户拍板：
+   没有第二个「模型服务」设置入口 —— 之前会话菜单里那一组已经撤掉（2026-12 用户拍板：
    「用哪个模型」和「发给哪家」本来就该一次点完、一眼看清）。 */
 
 /* ---------- 价目表查键（pk：providerId::model） ----------
@@ -3433,7 +3445,7 @@ function updateComposerModel() {
      只有一个服务商时不摆（没得选的东西不加噪音）。 */
   const provs = (state.settings && state.settings.providers) || [];
   const prov = sessionProvider(activeSession());
-  const provName = prov ? String(prov.name || prov.id) : '';
+  const provName = prov ? providerLabel(prov, provs) : '';
   const showProv = provs.length > 1 && !!provName;
   el.innerHTML = `<span class="model-label">${escapeHtml(label)}</span>` +
     (showProv ? `<span class="model-provider">· ${escapeHtml(provName)}</span>` : '') +
@@ -3453,7 +3465,7 @@ function updateModelCaret(open) {
 
 /* ---------- 账户余额：设置内查询（按当前 Provider 走阿里云 AccessKey 或 DeepSeek API Key） ----------
    2026-12 一度按「不用的功能就删了」删掉，用户当场要回（「不然我怎么看余额，每次等着用完才发现」）
-   → 原样恢复，界面挪到「接口」卡尾部（余额跟着接口走，比埋在高级区更顺）。 */
+   → 原样恢复，界面挪到「模型服务」卡尾部（余额跟着模型服务走，比埋在高级区更顺）。 */
 async function queryBalanceInSettings() {
   const out = $('#balance-result');
   out.className = 'hint';
@@ -3502,7 +3514,7 @@ function updateBalanceUI() {
    与阿里云百炼上都有，单价/限流/数据条款都不一样，光列模型名分不清发给谁。所以这一处下拉摆的是
    **全部服务商的模型**、按服务商分节，选一只模型 = 同时选定这一家（会话绑定随之写回）。
    「发给哪一家」不再有藏在会话菜单里的第二处设置：同一个动作、同一个地方、一眼看清。
-   —— 原先那组「接口 / 跟随全局（某家）/ …」已整组撤掉（用户原话「这个功能放在这里不是好方法」
+   —— 原先那组「模型服务 / 跟随全局（某家）/ …」已整组撤掉（用户原话「这个功能放在这里不是好方法」
    「太乱了，开始我都找不到这个切换模型的功能在哪里」）。 */
 let modelMenuItems = [];
 let modelMenuActive = -1;
@@ -3569,7 +3581,7 @@ function modelMenuFoot(p, id) {
   const foot = $('#model-menu-foot');
   if (!foot) return;
   if (!id) { foot.textContent = ''; return; }
-  const bits = [p ? String(p.name || p.id) + ' · ' + id : String(id)];
+  const bits = [p ? providerLabel(p) + ' · ' + id : String(id)];
   const ctx = (typeof ContextGuard !== 'undefined' && ContextGuard && ContextGuard.contextWindowFor)
     ? ContextGuard.contextWindowFor(id) : 0;
   if (ctx) bits.push('上下文 ' + (ctx >= 1000 ? Math.round(ctx / 1000) + 'K' : String(ctx)));
@@ -3599,7 +3611,7 @@ function renderModelMenuList() {
   let selectedBtn = null;
   provs.forEach((p) => {
     if (!p) return;
-    const pname = String(p.name || p.id);
+    const pname = providerLabel(p, provs);
     // 这一节的清单 = 拉回来的全量 + 这一家当前记着的那只（可能是手填的、/models 不返回的别名）
     const ids = Array.isArray(state.providerModels[p.id]) ? state.providerModels[p.id].slice() : [];
     if (p.model && ids.indexOf(p.model) < 0) ids.unshift(p.model);
@@ -3654,7 +3666,7 @@ function paintModelMenuActive() {
   modelMenuFoot(b ? provs.find((x) => x && String(x.id) === b.dataset.pid) : null, b ? b.dataset.id : '');
 }
 
-/* 选中一只模型 = 同时选定它属于哪一家服务商（「接口」不再有第二处设置）。
+/* 选中一只模型 = 同时选定它属于哪一家服务商（「模型服务」不再有第二处设置）。
    · 模型记在这一家自己头上（p.model）—— 切走再回来各自记得；不这样，绑定的会话会拿着 A 的
      模型名去发 B（轻则 400，重则静默换个同名的便宜模型 = 串号）；
    · 选的就是全局激活那一家 → 不写会话绑定（等同跟随全局，老会话零迁移，行为逐字节同旧）；
@@ -3686,14 +3698,14 @@ async function pickModel(id, pid) {
   closeModelMenu();
   const cur = sessionProvider(sess);
   if (cur && (!cur.baseUrl || !providerHasKey(cur))) {
-    showComposerWarn(`⚠ 「${cur.name || cur.id}」还没配全（缺 Base URL 或 API Key）—— 先在设置里补上，不然这条会话发不出去。`);
+    showComposerWarn(`⚠ 「${providerLabel(cur)}」还没配全（缺 Base URL 或 API Key）—— 先在设置里补上，不然这条会话发不出去。`);
   } else {
     clearComposerWarn();
   }
   $('#composer-model').focus();
 }
 
-// 「这个接口配过密钥了吗」——渲染层不再持有明文（隐私批次 8，见 ipc.js 的 maskSecrets），
+// 「这个模型服务配过密钥了吗」——渲染层不再持有明文（隐私批次 8，见 ipc.js 的 maskSecrets），
 // 所以判据是 hasApiKey 布尔；本会话里刚手填、还没保存的那份也算（syncFieldsToProvider 会补上标记）。
 // ⚠ 发送前那道闸门必须用它，不能直接看 p.apiKey：那个字段在渲染层恒为空串，
 //   照旧写 `!provider.apiKey` 会把**每一次发送**都拦成「请先去设置里填 Key」—— 这是补丁引入的真回归，
@@ -3961,8 +3973,8 @@ function beginStream(sess, aiMsgId, prefix, opts) {
     estTokens: 0, // 本次请求的上下文估算值，供 finalizeStream 校准
     fixedTokens: 0, // 本次请求的本地固定开销估算（批③：calibrate 要先扣它，cal 只学内容侧偏差）
     reqModel: useModel, // 发起时锁定的模型：收尾记账用它，避免生成期间切模型导致记错
-    // 发起时锁定的接口：与 reqModel 同理，收尾按 pk 查价要用。
-    // 跟随**会话绑定**（绑定为空/指向已删接口 → 回落全局激活项）；生成期间把会话改绑另一家，
+    // 发起时锁定的模型服务：与 reqModel 同理，收尾按 pk 查价要用。
+    // 跟随**会话绑定**（绑定为空/指向已删模型服务 → 回落全局激活项）；生成期间把会话改绑另一家，
     // 这一条流的账与价目键仍记它发起时那一家 —— 中途换绑不许把已发出去的正文改记到别家名下。
     reqProviderId: (sessionProvider(sess) || {}).id || '',
   });
@@ -4183,8 +4195,8 @@ function finalizeStream(payload, isError) {
       msg.model = st.reqModel || '';
       msg.modelInferred = !!msg.model;
     }
-    // 接口盖章：费用按「哪个接口的哪个模型」查价（同名模型在两条接口上是两个价，见 src/shared/pricing.js）。
-    // 取**发起时锁定**的那个接口，不是收尾这一刻的当前选择——生成期间切接口不会串账。
+    // 模型服务盖章：费用按「哪个模型服务的哪个模型」查价（同名模型在两条模型服务上是两个价，见 src/shared/pricing.js）。
+    // 取**发起时锁定**的那个模型服务，不是收尾这一刻的当前选择——生成期间切模型服务不会串账。
     msg.providerId = st.reqProviderId || '';
     // ⚡ 选型留痕已退役（2026-12）：不再写 msg.route。老消息上已有的 route 字段照旧渲染
     // （buildMessageNode 的 meta-route 分支保留 = 历史如实），新消息不再产生。
@@ -5485,7 +5497,7 @@ function nextThemeMode(cur) {
    renderRetentionNote / renderPermissionList / permRowOf / paintPermRow / bindPermissions /
    bindSettingsNav / openSettings / renderKeySecurityNote / checkBaseUrlHint /
    insecureBaseUrl / warnInsecureTransport + activeSettingsProviderId / insecureWarned 两个状态。
-   「切接口串号」「留空=不改动」「增删立即落盘+拒绝要说话」「分段值语义一致+对不上当场喊」
+   「切模型服务串号」「留空=不改动」「增删立即落盘+拒绝要说话」「分段值语义一致+对不上当场喊」
    「权限失败弹回+只重画一行」「回环不警告+每 URL 只提示一次」论证随实现住那个文件的头注释。
    别名形状照陷阱 93/94/95 三件套：函数挂 globalThis（bind()/boot/e2e 调用点不动）；
    state 活引用 / $ / document / requestAnimationFrame / window.api / THEME_MODES / ICON_CARET
@@ -5632,6 +5644,8 @@ SettingsCore.configure({
   resetDataSummary: () => PrivacyUsage.resetDataSummary(),
   ensureDataSummary: () => PrivacyUsage.ensureDataSummary(),
   router: () => (typeof window !== 'undefined' ? window.SanchoRouter : null), // getter：热加载途中可能换
+  // 显示名真源（2026-12）：设置页的服务商下拉与「显示名」那一行都走它（index.html 在 app.js 之前加载）
+  providerNames: (typeof window !== 'undefined' ? window.SanchoProviderNames : null) || null,
 });
 
 /* ---------------- 模型列表 + 罚项解析 + 保存（2026-11-30 第十三刀起住在 settings-core.js） ----------------
@@ -5853,7 +5867,9 @@ function bind() {
     }
   });
   $('#fetch-models').addEventListener('click', fetchModelList);
-  $('#set-baseurl').addEventListener('input', () => { checkBaseUrlHint(); updateBalanceUI(); });
+  // 显示名是**边打边变**的（由 Base URL 推，2026-12）：敲地址的那一刻名字就该跟着走，
+  // 而不是点保存之后才改 —— 后者等于让用户猜「保存后它叫什么」。
+  $('#set-baseurl').addEventListener('input', () => { checkBaseUrlHint(); updateBalanceUI(); SettingsCore.refreshProviderNameField(); });
   // 协议下拉（2026-12 多协议）：切换即刷新两条提示（/v1 提示只对 openai 有意义；官方协议给填法提示）
   $('#set-protocol').addEventListener('change', () => { SettingsCore.checkProtocolHint(); checkBaseUrlHint(); });
   // 模型框：触碰（聚焦/输入）时展开已缓存的列表；点选后列表自动收起（renderModelPicker 的点击分支）
@@ -5884,10 +5900,12 @@ function bind() {
   $('#add-provider').addEventListener('click', async () => {
     syncFieldsToProvider(); // 先写回旧 provider 的编辑
     const id = 'p' + Date.now();
-    state.settings.providers.push({ id, name: '新建', baseUrl: '', apiKey: '', model: '', protocol: 'openai' });
+    // name 只是老库里的遗留字段（2026-12 起显示名由 Base URL 推，见 shared/provider-names.js）：
+    // 新加的这家先留空，等用户填了 Base URL，界面上自然就有名字了（不编一个「新建」当名字）。
+    state.settings.providers.push({ id, name: '', baseUrl: '', apiKey: '', model: '', protocol: 'openai' });
     state.settings.activeProviderId = id;
     SettingsCore.setFetchedModels([]);
-    syncProviderToFields(id); // 显式传入新 id：编辑目标已是新接口
+    syncProviderToFields(id); // 显式传入新 id：编辑目标已是新模型服务
     renderModelPicker();
     updateComposerModel();
     await persistProviderChanges(); // 立即落盘：新增后即使直接点取消，provider 也不会丢
@@ -5897,7 +5915,7 @@ function bind() {
     const idx = state.settings.providers.findIndex(p => p.id === state.settings.activeProviderId);
     if (idx < 0) return;
     const goneId = state.settings.providers[idx].id; // 删前记下：后面要靠它数「哪些会话绑着它」
-    const goneName = state.settings.providers[idx].name || goneId;
+    const goneName = providerLabel(state.settings.providers[idx], state.settings.providers);
     state.settings.providers.splice(idx, 1);
     /* 会话级服务商绑定：被删掉的服务商上可能还挂着会话的绑定。
        回落方向是安全的（boundProvider 认不出 id → 当没绑 → 回落全局激活项，不会发给一家

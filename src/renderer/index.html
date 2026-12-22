@@ -202,9 +202,9 @@
         <nav class="settings-nav" aria-label="设置分区">
           <div class="settings-head">
             <h2>设置</h2>
-            <p class="settings-sub">接口与模型常改，其余按需</p>
+            <p class="settings-sub">模型服务与模型常改，其余按需</p>
           </div>
-          <button type="button" class="setnav-item active" data-goto="provider-section">接口</button>
+          <button type="button" class="setnav-item active" data-goto="provider-section">模型服务</button>
           <button type="button" class="setnav-item" data-goto="model-section">模型</button>
           <button type="button" class="setnav-item" data-goto="perm-section">权限</button>
           <button type="button" class="setnav-item" data-goto="settings-advanced">高级设置</button>
@@ -212,35 +212,40 @@
         </nav>
         <div class="settings-main">
           <div class="settings-body">
-      <!-- 接口：整组一张卡，与「模型」卡同款几何，避免一半有框一半裸奔的割裂感 -->
+      <!-- 模型服务：整组一张卡，与「模型」卡同款几何，避免一半有框一半裸奔的割裂感。
+           （2026-12 文案统一：界面上一律说「模型服务」，不说「接口」—— 模型服务 > 模型，
+            与下方「模型」卡是同一条链上的两层，「接口」是行话、用户听不懂。） -->
       <section id="provider-section" class="set-group">
         <div class="set-group-head">
-          <span class="set-group-title">接口</span>
+          <span class="set-group-title">模型服务</span>
           <span class="set-group-tools">
-            <button id="add-provider" type="button" class="mini-btn" aria-label="添加接口">＋</button>
-            <button id="del-provider" type="button" class="mini-btn danger" aria-label="删除当前接口">删除</button>
+            <button id="add-provider" type="button" class="mini-btn" aria-label="添加模型服务">＋</button>
+            <button id="del-provider" type="button" class="mini-btn danger" aria-label="删除当前模型服务">删除</button>
           </span>
         </div>
         <div class="provider-select-wrap">
-          <button id="provider-select" type="button" class="mini-select" aria-haspopup="listbox" aria-label="切换接口">
-            <span id="provider-select-label" class="mini-select-label">选择接口</span>
+          <button id="provider-select" type="button" class="mini-select" aria-haspopup="listbox" aria-label="切换模型服务">
+            <span id="provider-select-label" class="mini-select-label">选择模型服务</span>
             <span class="mini-select-caret"></span>
           </button>
           <div id="provider-menu" class="mini-menu" hidden></div>
         </div>
-        <label class="set-row field"><span class="field-name">名称</span>
-          <input id="set-provider-name" type="text" placeholder="如：百炼、DeepSeek、OpenAI" />
-        </label>
         <label class="set-row field"><span class="field-name">Base URL</span>
           <input id="set-baseurl" type="text" placeholder="https://api.example.com/v1" />
         </label>
+        <!-- 显示名（2026-12 用户拍板「模型服务的名称不要给用户自己输了」）：从文本框改成只读一行 ——
+             名字由 Base URL 推（内置服务商给规范名、其余显示域名、本机回环显示「本机」），
+             唯一规则在 src/shared/provider-names.js。改地址即改名，不再有「同一家三种写法」。 -->
+        <div class="set-row field"><span class="field-name">显示名</span>
+          <span id="set-provider-name" class="provider-name-ro" title="由 Base URL 自动识别 —— 要改名字就改 Base URL"></span>
+        </div>
         <div id="baseurl-hint" class="hint" hidden>多数 OpenAI 兼容服务需要以 /v1 结尾</div>
         <!-- 明文 http：请求内容与 API Key 明文过网。只警示不拦（本机回环地址不算，见 app.js insecureBaseUrl） -->
         <div id="baseurl-warn" class="hint err" hidden></div>
-        <!-- 协议（2026-12 多协议）：openai = 兼容接口（默认，老行为）；anthropic / gemini = 官方 API 直连。
+        <!-- 协议（2026-12 多协议）：openai = 兼容协议（默认，老行为）；anthropic / gemini = 官方 API 直连。
              真源在 provider.protocol，主进程 settings:save 归一化；翻译层 src/shared/protocol.js。 -->
         <label class="set-row field"><span class="field-name">协议</span>
-          <select id="set-protocol" aria-label="接口协议">
+          <select id="set-protocol" aria-label="协议">
             <option value="openai">OpenAI 兼容（默认，多数中转/网关）</option>
             <option value="anthropic">Anthropic 官方（Claude）</option>
             <option value="gemini">Google 官方（Gemini）</option>
@@ -251,9 +256,9 @@
           <input id="set-apikey" type="password" placeholder="sk-..." />
         </label>
         <!-- 账户余额（2026-12 恢复：用户明确要「不然我怎么看余额，每次等着用完才发现」）。
-             放在「接口」卡尾部而不是高级区：余额是当前接口的属性，跟着接口切换显隐
+             放在「模型服务」卡尾部而不是高级区：余额是当前模型服务的属性，跟着切换显隐
              （updateBalanceUI）：DeepSeek → 用 API Key 查；阿里云/百炼 → 用 AccessKey 查
-             （下面两框仅阿里云显示）；其他接口整块隐藏。字段样式与本卡 label 同款，不再另起一套行式。 -->
+             （下面两框仅阿里云显示）；其他模型服务整块隐藏。字段样式与本卡 label 同款，不再另起一套行式。 -->
         <div id="balance-section">
           <div id="balance-aliyun-fields">
             <label class="set-row field"><span class="field-name">AccessKey ID</span>
@@ -272,7 +277,7 @@
           </div>
         </div>
       </section>
-      <!-- 模型：与「接口」同款卡片；获取列表放卡头右上，列表就地摊在卡内 -->
+      <!-- 模型：与「模型服务」同款卡片；获取列表放卡头右上，列表就地摊在卡内 -->
       <section id="model-section" class="set-group">
         <div class="set-group-head">
           <span class="set-group-title">模型</span>
@@ -300,7 +305,7 @@
       <!-- 高级（2026-12 设置重设计）：不再是折叠区 —— 用户原话「设置滑块还是要点一下才能滑到
            高级设置」。左导航点它=滚到这段，滚轮一路滑到底，没有「先展开」这道闸。
            同批删掉两个没人用的功能：两个罚项（frequency/presence_penalty，说明自己都写着
-           「不推荐」）——「不用的功能就删了」。余额查询**保留**（用户明确要），挪去「接口」卡尾部。
+           「不推荐」）——「不用的功能就删了」。余额查询**保留**（用户明确要），挪去「模型服务」卡尾部。
            老库里已存的罚项值保存时按 null 归一（= 不发），主进程 chat-service 只认 number，天然兼容。 -->
       <section id="settings-advanced" class="set-group">
         <div class="set-group-head"><span class="set-group-title">高级</span></div>
@@ -393,7 +398,7 @@
       </div>
       <!-- 自定义路由规则已随 ⚡ 退役（2026-12）；视觉能力声明保留（离线标定工具还在用这份声明） -->
       <div class="set-row stack">
-        <div class="set-txt"><span class="set-name">视觉能力声明</span><span class="set-desc">一行一个模型名 = 它支持看图；写 providerId::模型名 则只对该接口生效；前缀 ! 表示明确不支持（全角 ！ 同样认）。名字里带 vl/vision/omni 的无需填</span></div>
+        <div class="set-txt"><span class="set-name">视觉能力声明</span><span class="set-desc">一行一个模型名 = 它支持看图；写 providerId::模型名 则只对该模型服务生效；前缀 ! 表示明确不支持（全角 ！ 同样认）。名字里带 vl/vision/omni 的无需填</span></div>
         <textarea id="set-vision" class="code" rows="2" placeholder="my-gateway-alias&#10;!text-only-model&#10;p1789368660480::qwen3.8-max"></textarea>
       </div>
       <div id="debug-panel" hidden>
@@ -597,6 +602,7 @@
   <script src="../../node_modules/dompurify/dist/purify.min.js"></script>
   <script src="../../node_modules/@highlightjs/cdn-assets/highlight.min.js"></script>
     <script src="../shared/pricing.js"></script>
+<script src="../shared/provider-names.js"></script>
   <script src="../shared/router.js"></script>
   <script src="../shared/sensitive.js"></script>
 <script src="../shared/session-search.js"></script>

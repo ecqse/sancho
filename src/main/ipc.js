@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const store = require('./store');
 const sessionSearch = require('../shared/session-search'); // 侧栏搜索取词/判定单一真源（渲染层兜底共用同一份，谁也不许抄第二份）
+const providerNames = require('../shared/provider-names'); // 模型服务显示名真源（2026-12：名字由 Base URL 推，主进程报错也要说同一个名字）
 const balance = require('./balance');
 const priceSync = require('./price-sync'); // 同步官方价（2026-12）：拉定价页+只补缺键，解析在 shared/aliyun-pricing
 const fresh = require('./fresh');
@@ -213,8 +214,9 @@ function register(getWin) {
           const t = p.baseUrl.trim().replace(/\/+$/, '');
           if (t) {
             let u;
-            try { u = new URL(t); } catch { return { ok: false, error: `Provider「${p.name || p.id}」: 无效的 Base URL` }; }
-            if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, error: `Provider「${p.name || p.id}」: Base URL 必须是 http(s) 地址` };
+            // 报错里说人话：名字与界面上显示的那个一致（由 Base URL 推，2026-12），不再回显用户胡写的旧 name
+            try { u = new URL(t); } catch { return { ok: false, error: `模型服务「${providerNames.labelOf(p, s.providers)}」: 无效的 Base URL` }; }
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, error: `模型服务「${providerNames.labelOf(p, s.providers)}」: Base URL 必须是 http(s) 地址` };
           }
           p.baseUrl = t;
         }
@@ -250,7 +252,7 @@ function register(getWin) {
     delete s.hasLegacyApiKey;
     // 保存期限（清单第 5 条）：只认四档，其余（脏数据/未知值）回落永久。
     // ⚠ **只在字段真的存在时才归一化** —— persistProviderChanges 之类的「部分保存」（只带 providers）
-    // 走的也是这条通道；无脑补一个默认值等于「加个接口」顺手把用户的保存期限改成永久。
+    // 走的也是这条通道；无脑补一个默认值等于「加个模型服务」顺手把用户的保存期限改成永久。
     // 同一个坑在本文件里已有一处先例：「空 Key 不等于清空」（见下面那段密钥保留语义）。
     if (Object.prototype.hasOwnProperty.call(s, 'retention')) s.retention = retention.normalize(s.retention);
     if (Object.prototype.hasOwnProperty.call(s, 'retentionSessions')) s.retentionSessions = s.retentionSessions === true;
@@ -274,9 +276,9 @@ function register(getWin) {
     const encGuard = store.checkSessionsEncryptable(s);
     if (!encGuard.ok) return { ok: false, error: encGuard.error };
     store.setSettings(s);
-    /* 孤儿余额快照清理（2026-12）：删掉接口后 usageBalance 里那一行没人再刷新（刷新只遍历现存
+    /* 孤儿余额快照清理（2026-12）：删掉模型服务后 usageBalance 里那一行没人再刷新（刷新只遍历现存
        providers），时间戳停在删除前，看板却照画 —— 用户看到一行「名字是 p1797335720912 的 ¥31.53」，
-       根本认不出是什么服务商。设置是唯一写入口，清理就挂在这条路上：写完立刻按「现存接口白名单」摘。 */
+       根本认不出是什么服务商。设置是唯一写入口，清理就挂在这条路上：写完立刻按「现存模型服务白名单」摘。 */
     try { store.pruneBalanceSnapshots(); } catch { /* 清理失败不影响本次保存 */ }
     // 屏幕共享遮挡（隐私批次 8）：即时生效，不必重启
     try {
@@ -358,7 +360,7 @@ function register(getWin) {
     const provider = getProvider(params.providerId);
     const st = store.get().settings;
     // protocol（2026-12 多协议）：与 baseUrl/apiKey 同一套解析 —— provider 优先、settings 兜底。
-    // 放 cred 里而不是信 params.protocol：方言选择是「这个接口是谁」这件事的一部分，真源在设置。
+    // 放 cred 里而不是信 params.protocol：方言选择是「这个模型服务是谁」这件事的一部分，真源在设置。
     const cred = provider
       ? { baseUrl: provider.baseUrl, apiKey: provider.apiKey, protocol: provider.protocol }
       : { baseUrl: st.baseUrl, apiKey: st.apiKey, protocol: st.protocol };
@@ -371,7 +373,7 @@ function register(getWin) {
     // 放在主进程而不是只信渲染层带过来的 params.autoTitle：设置项是「要不要悄悄多出一次出网请求」这件事的
     // 唯一真源，主进程这里再与一次，渲染层的旧缓存/漏传都翻不了案（手动「总结标题」走 session:summarize，不经过这里）。
     // debugTextLimit / debugResponseLimit 同理：调试日志截多少是主进程的事，不该要求渲染层每次发送都带。
-    // 生效接口 id 注入（批次 31 收尾）：台账里的 prov= 必须是**真正生效的那一个**。
+    // 生效模型服务 id 注入（批次 31 收尾）：台账里的 prov= 必须是**真正生效的那一个**。
     // 渲染层报上来的 params.providerId 可能失效、可能漏传（未传时 getProvider 用 activeProviderId），
     // 所以在这里用解析结果覆盖一次：解析到了就是它的 id，没解析到（回落 settings 的 baseUrl/apiKey）
     // 就老实写 '(settings)'，绝不写一个「渲染层以为生效」的 id 去骗对账的人。
@@ -793,7 +795,7 @@ function register(getWin) {
 
     // 工具输出进会话那一刻掩（隐私批次 11）：**必须在主进程这一层**，而且必须在「回传渲染层」
     // 与「resumeChat」之前 —— 掩在这一处，同一条串既不会进内存历史（也就不会在下一轮被重发给
-    // 服务商，包括用户换了接口/模型之后的那一家），也不必指望写库掩码兜住。
+    // 服务商，包括用户换了模型服务/模型之后的那一家），也不必指望写库掩码兜住。
     // 只掩工具输出，**不掩用户自己打的字**：那是用户的选择（「帮我把这把钥匙写进配置」），
     // 掩掉它会把一个正当用法变成不可能 —— 而工具输出是机器替你看的内容，本来就不该由你替它兜底。
     if (st.maskSecretsInToolOutput !== false) {
@@ -821,10 +823,10 @@ function register(getWin) {
     if (!fr.ok) return { ok: false, error: fr.error || '会话不存在' };
     const sess = fr.session;
     if (!sess || !sess.messages || !sess.messages.length) return { ok: false };
-    /* 接口跟着**会话绑定**走（2026-12 A 方案）：这条通道原先裸调 getProvider() 拿全局激活项 ——
-       用户绑了 DeepSeek 的会话点「总结标题」，正文会悄悄发给另一个接口；台账 `prov=` 对得上，
+    /* 模型服务跟着**会话绑定**走（2026-12 A 方案）：这条通道原先裸调 getProvider() 拿全局激活项 ——
+       用户绑了 DeepSeek 的会话点「总结标题」，正文会悄悄发给另一个模型服务；台账 `prov=` 对得上，
        但用户预期对不上（隐私承诺是「每一步出网都有账可查」，可查的前提是发给了你以为的那家）。
-       绑定为空/指向已删接口时 getProvider 回落激活项，与渲染层 sessionProvider 同一口径。 */
+       绑定为空/指向已删模型服务时 getProvider 回落激活项，与渲染层 sessionProvider 同一口径。 */
     const provider = getProvider(sess.providerId);
     const cred = provider
       ? { baseUrl: provider.baseUrl, apiKey: provider.apiKey, protocol: provider.protocol }
