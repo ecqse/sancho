@@ -2138,10 +2138,14 @@
      两个 mock 服务商同主机同端口 ⇒ 基础名都是「本机:8791」，撞名规则给出「本机:8791 #2」——
      两节标题**必须**分得开（同名 = 又回到「分不清发给谁」，那正是这一批要消灭的东西）。 */
   report.modelMenuGroups = [...document.querySelectorAll('#model-menu-list .pick-group')].map((n) => n.textContent);
-  report.modelMenuGroupsAllProviders = report.modelMenuGroups.length === 2
-    && report.modelMenuGroups.every((t) => /^本机:8791/.test(t))
-    && report.modelMenuGroups.indexOf(lbl2(provMock)) >= 0 && report.modelMenuGroups.indexOf(lbl2(provDs)) >= 0
-    && report.modelMenuGroups.indexOf(lbl2(provMock)) !== report.modelMenuGroups.indexOf(lbl2(provDs));
+  /* ⚠ 分组标题可能 3 节：2026-12 降噪批（aec5c32）加了「最近用过」置顶节。本键判的是
+     「**全部服务商**各有一节」，所以先摘掉置顶节再数 —— 量具跟上设计，不是放宽判据。
+     （该批没同步 e2e，这两键从那时起就红；判据本身没毛病，是数法过期。） */
+  const provGroups2 = report.modelMenuGroups.filter((t) => t !== '最近用过');
+  report.modelMenuGroupsAllProviders = provGroups2.length === 2
+    && provGroups2.every((t) => /^本机:8791/.test(t))
+    && provGroups2.indexOf(lbl2(provMock)) >= 0 && provGroups2.indexOf(lbl2(provDs)) >= 0
+    && provGroups2.indexOf(lbl2(provMock)) !== provGroups2.indexOf(lbl2(provDs));
   /* ⚠ 快照时序：**另一个**服务商的清单是这一轮打开菜单才现拉的（设置里只缓存了在编辑的那家），
      菜单先摆「这一家记着的那只」（DeepSeek 那节的 deepseek-chat），/models 回来再整节重画 ——
      所以这里必须等它落定，并且**重取**按钮（重画换掉了节点）。不等就读，「同名模型分属两家」
@@ -2151,17 +2155,32 @@
   } catch { /* 拉不到清单也继续，下面的断言会照实红 */ }
   menuBtns = [...document.querySelectorAll('#model-menu-list button')]; // 重画过 → 旧节点作废
   report.modelMenuItemPids = menuBtns.map((b) => b.dataset.pid + '/' + b.dataset.id).join(',');
+  /* 「最近用过」置顶节会把当前模型**再摆一次**，且两处都打 .selected —— 这是设计：
+     renderModelMenuList 的 addItem 按 (pid === curPid && id === cur) 打标，注释写明
+     「同名同家可能出现两次（最近用过置顶一次、分组里一次）」。所以按 (pid,id) 去重后再判，
+     判据本身不变：**唯一那一只**必须属于当前会话那家。 */
+  const uniq2 = (arr) => {
+    const seen = new Set();
+    return arr.filter((b) => {
+      const k = b.dataset.pid + '/' + b.dataset.id;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  };
   // 同名模型分属两家（mock 服务器对 /models 只回这两个 id ⇒ 两家各回同一批）：两条、各带各的 pid
-  const sameName2 = menuBtns.filter((b) => b.dataset.id === 'mock-model');
+  const sameName2 = uniq2(menuBtns).filter((b) => b.dataset.id === 'mock-model');
   report.modelMenuSameNameTwoProviders = sameName2.length === 2
     && sameName2[0].dataset.pid !== sameName2[1].dataset.pid
     && !!sameName2.find((b) => b.dataset.pid === provMockId)
     && !!sameName2.find((b) => b.dataset.pid === provDsId);
   // 选中只勾当前那一家（新会话跟随全局 → Mock），两家都勾 = 告诉用户「两家都行」
-  const selBtns2 = menuBtns.filter((b) => b.classList.contains('selected'));
+  const rawSel2 = menuBtns.filter((b) => b.classList.contains('selected'));
+  const selBtns2 = uniq2(rawSel2); // 去重只为数：置顶节 + 分组节同一条会各打一次
   const curPid2 = (sessionProvider(activeSession()) || {}).id || '';
   report.modelMenuSelectedOnlyOne = selBtns2.length === 1 && String(selBtns2[0].dataset.pid) === String(curPid2);
-  report.modelMenuSelectedInfo = 'sel=' + selBtns2.map((b) => b.dataset.pid + '/' + b.dataset.id).join(',')
+  report.modelMenuSelectedInfo = 'sel=' + rawSel2.map((b) => b.dataset.pid + '/' + b.dataset.id).join(',')
+    + ' uniq=' + selBtns2.map((b) => b.dataset.pid + '/' + b.dataset.id).join(',')
     + ' curPid=' + curPid2;
   // 底栏副信息：服务商 + 完整 id（真正区分同名同货的是「这次花的谁的钱、窗口多大」）
   report.modelMenuFoot = document.querySelector('#model-menu-foot').textContent;
